@@ -44,6 +44,14 @@ export interface DreStudioDrillStep {
   value: string;
 }
 
+export type DreStudioDimensionFilters = Partial<Record<DreStudioDimensionKey, string[]>>;
+
+export interface DreStudioDimensionOption {
+  value: string;
+  count: number;
+  total: number;
+}
+
 export interface DreStudioImpostosRetidos {
   ir: number;
   iss: number;
@@ -323,6 +331,8 @@ export interface DreStudioSummaryResponse {
       rows: DreStudioHeatmapRow[];
     };
   };
+  dimensionOptions: Record<DreStudioDimensionKey, DreStudioDimensionOption[]>;
+  parity?: DreStudioParityResponse;
 }
 
 export interface DreStudioLedgerResponse {
@@ -346,6 +356,7 @@ export interface DreStudioSavedView {
   excludeSharedExpenses: boolean;
   activeDimensions: DreStudioDimensionKey[];
   drillPath: DreStudioDrillStep[];
+  dimensionFilters?: DreStudioDimensionFilters;
   conciliadoFilter: DreStudioConciliacaoFilter;
   chartType: DreStudioChartType;
   activeTab: 'canvas' | 'dre' | 'conciliacao' | 'indicadores' | 'lancamentos' | 'validacao';

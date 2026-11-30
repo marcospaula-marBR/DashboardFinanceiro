@@ -1,13 +1,15 @@
 import type {
   DreGerencialResult,
+  DreStudioDimensionFilters,
   DreStudioDimensionKey,
+  DreStudioDimensionOption,
   DreStudioHeatmapRow,
   DreStudioPivotRow,
   DreStudioSerieMensalPoint,
   DreStudioWaterfallPoint,
   LancamentoUnificado,
 } from '@/types/dre-studio';
-import { comparePeriodoLabels } from './cutover.config';
+import { comparePeriodoLabels, normalizeCompanyName } from './cutover.config';
 import { getDimensionValue } from './ledger.service';
 
 function round2(n: number): number {
@@ -254,4 +256,63 @@ export function buildHeatmapMatrix(
     periodos: orderedPeriodos,
     rows: matrixRows,
   };
+}
+
+export function buildFacetedDimensionOptions(
+  baseRows: LancamentoUnificado[],
+  dimensionFilters: DreStudioDimensionFilters = {}
+): Record<DreStudioDimensionKey, DreStudioDimensionOption[]> {
+  const activeFilterSets = new Map<DreStudioDimensionKey, Set<string>>();
+  for (const [dim, vals] of Object.entries(dimensionFilters)) {
+    if (!Array.isArray(vals) || vals.length === 0) continue;
+    const normVals =
+      dim === 'empresa'
+        ? vals.map((v) => normalizeCompanyName(v)).filter(Boolean)
+        : vals.map((v) => String(v));
+    if (normVals.length > 0) {
+      activeFilterSets.set(dim as DreStudioDimensionKey, new Set(normVals));
+    }
+  }
+
+  const out = {} as Record<DreStudioDimensionKey, DreStudioDimensionOption[]>;
+
+  for (const targetDim of ALL_DIMENSIONS) {
+    const agg = new Map<string, { count: number; total: number }>();
+
+    for (const r of baseRows || []) {
+      if (r.classe === 'EXCLUIDO') continue;
+
+      let passesOtherFilters = true;
+      for (const [filterDim, allowedSet] of activeFilterSets.entries()) {
+        if (filterDim === targetDim) continue;
+        if (!allowedSet.has(getDimensionValue(r, filterDim))) {
+          passesOtherFilters = false;
+          break;
+        }
+      }
+      if (!passesOtherFilters) continue;
+
+      const val = getDimensionValue(r, targetDim) || 'Não informado';
+      const cur = agg.get(val) || { count: 0, total: 0 };
+      cur.count += 1;
+      cur.total = round2(cur.total + Math.abs(r.valor));
+      agg.set(val, cur);
+    }
+
+    const list: DreStudioDimensionOption[] = Array.from(agg.entries()).map(([value, st]) => ({
+      value,
+      count: st.count,
+      total: st.total,
+    }));
+
+    if (targetDim === 'periodo') {
+      list.sort((a, b) => comparePeriodoLabels(a.value, b.value));
+    } else {
+      list.sort((a, b) => b.total - a.total || a.value.localeCompare(b.value, 'pt-BR'));
+    }
+
+    out[targetDim] = targetDim === 'fornecedor' ? list.slice(0, 150) : list;
+  }
+
+  return out;
 }

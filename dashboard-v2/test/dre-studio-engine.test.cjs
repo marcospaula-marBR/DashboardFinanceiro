@@ -745,4 +745,78 @@ console.log('Running dre-studio-engine unit tests...');
   console.log('12. Tolerância a entradas inválidas e cancelados: OK');
 }
 
-console.log('ALL DRE STUDIO ENGINE TESTS PASSED (12/12)!');
+// 13. Filtros multi-seleção (dimensionFilters) + opções facetadas (buildFacetedDimensionOptions)
+{
+  const rowsMulti = [
+    {
+      id: 'df1',
+      empresa_id: '8w7sxfya',
+      empresa_nome: 'Mar Brasil',
+      omie_id: 9501,
+      tipo_registro: 'RECEBER',
+      status: 'RECEBIDO',
+      valor_alocado_bruto: 10000,
+      valor_alocado: 10000,
+      sinal: 1,
+      data_registro: '2026-07-10',
+      categoria_nome: 'Clientes - Serviços B2G',
+      conta_dre: 'Receita Bruta de Vendas',
+      projeto_nome: 'Projeto Mar A',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+    {
+      id: 'df2',
+      empresa_id: '8w7t3s0f',
+      empresa_nome: 'DZM',
+      omie_id: 9502,
+      tipo_registro: 'RECEBER',
+      status: 'RECEBIDO',
+      valor_alocado_bruto: 5000,
+      valor_alocado: 5000,
+      sinal: 1,
+      data_registro: '2026-07-12',
+      categoria_nome: 'Locação de Imóvel - Receita',
+      conta_dre: 'Receita Bruta de Vendas',
+      projeto_nome: 'Projeto DZM B',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+    {
+      id: 'df3',
+      empresa_id: 'g2',
+      empresa_nome: 'G2',
+      omie_id: 9503,
+      tipo_registro: 'PAGAR',
+      status: 'PAGO',
+      valor_alocado_bruto: 2000,
+      valor_alocado: 2000,
+      sinal: -1,
+      data_registro: '2026-07-15',
+      categoria_nome: 'Despesas Administrativas',
+      conta_dre: 'Despesas Administrativas',
+      projeto_nome: 'Projeto G2 C',
+      nao_exibir_dre: false,
+      conciliado: false,
+    },
+  ];
+  const ledger = ds.buildUnifiedLedger([], rowsMulti, { regime: 'competencia' });
+  const dimFilters = {
+    empresa: ['Mar Brasil', 'DZM'],
+    categoria: ['Clientes - Serviços B2G', 'Locação de Imóvel - Receita'],
+  };
+  const filtered = ds.filterUnifiedLedger(ledger, { dimensionFilters: dimFilters });
+  assert.strictEqual(filtered.length, 2);
+  const dre = ds.calculateDreGerencial(filtered, { selectedEmpresas: ['Mar Brasil', 'DZM'] });
+  approxEqual(dre.totais['Total Entradas Operacionais'], 15000);
+
+  // Opções facetadas: filtrar empresa = ['DZM'] restringe projeto a ['Projeto DZM B'],
+  // mas mantém Mar Brasil / G2 visíveis nas opções da própria dimensão empresa
+  const facets = ds.buildFacetedDimensionOptions(ledger, { empresa: ['DZM'] });
+  assert.strictEqual(facets.empresa.length, 3);
+  assert.strictEqual(facets.projeto.length, 1);
+  assert.strictEqual(facets.projeto[0].value, 'Projeto DZM B');
+  console.log('13. Filtros multi-seleção por dimensão + facetas dinâmicas: OK');
+}
+
+console.log('ALL DRE STUDIO ENGINE TESTS PASSED (13/13)!');

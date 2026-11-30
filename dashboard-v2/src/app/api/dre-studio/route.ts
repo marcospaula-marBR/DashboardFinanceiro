@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import {
+  buildFacetedDimensionOptions,
   buildHeatmapMatrix,
   buildPivotGroups,
   buildSeriesMensal,
@@ -13,11 +14,13 @@ import {
   comparePeriodoLabels,
   COMPANY_CONFIGS,
   filterUnifiedLedger,
+  getCompanyCutoverIso,
   getSuggestedNextDimensions,
   normalizeCompanyName,
 } from '@/services/dre-studio';
 import type {
   DreStudioConciliacaoFilter,
+  DreStudioDimensionFilters,
   DreStudioDimensionKey,
   DreStudioDrillStep,
   DreStudioLedgerResponse,
@@ -31,6 +34,8 @@ import type {
 } from '@/types/dre-studio';
 
 export const dynamic = 'force-dynamic';
+
+const OMIE_COMPANY_NAMES = ['Mar Brasil', 'DZM', 'G2', 'Conectius'] as const;
 
 const LIGHT_OMIE_COLUMNS = [
   'id',
@@ -83,12 +88,13 @@ interface CacheEntry<T> {
 }
 
 const MANUAL_TTL_MS = 5 * 60 * 1000;
-const OMIE_TTL_MS = 90 * 1000;
+const OMIE_TTL_MS = 5 * 60 * 1000;
 const SNAPSHOT_TTL_MS = 30 * 60 * 1000;
-const MAX_OMIE_CACHE_KEYS = 10;
+const MAX_OMIE_CACHE_KEYS = 40;
 
 let manualCache: CacheEntry<RawManualDreRow[]> | null = null;
-const omieSliceCache = new Map<string, CacheEntry<RawOmieStudioRow[]>>();
+const omieCompanyCache = new Map<string, CacheEntry<RawOmieStudioRow[]>>();
+const inFlightCompanyFetches = new Map<string, Promise<RawOmieStudioRow[]>>();
 let snapshotCache: CacheEntry<{
   id: number | null;
   createdAt: string | null;
@@ -97,7 +103,7 @@ let snapshotCache: CacheEntry<{
 
 function clearCaches() {
   manualCache = null;
-  omieSliceCache.clear();
+  omieCompanyCache.clear();
   snapshotCache = null;
 }
 
@@ -181,6 +187,28 @@ function sanitizeConcFilter(raw: unknown): DreStudioConciliacaoFilter {
   return 'all';
 }
 
+function sanitizeDimensionFilters(raw: unknown): DreStudioDimensionFilters {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: DreStudioDimensionFilters = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!VALID_DIMS.has(k as DreStudioDimensionKey)) continue;
+    if (!Array.isArray(v)) continue;
+    const cleaned = Array.from(
+      new Set(
+        v
+          .map((item) =>
+            k === 'empresa' ? normalizeCompanyName(String(item || '')) : String(item || '').trim()
+          )
+          .filter(Boolean)
+      )
+    );
+    if (cleaned.length > 0) {
+      out[k as DreStudioDimensionKey] = cleaned;
+    }
+  }
+  return out;
+}
+
 async function fetchManualBase(forceRefresh: boolean): Promise<{ rows: RawManualDreRow[]; cached: boolean }> {
   const now = Date.now();
   if (!forceRefresh && manualCache && manualCache.expiresAt > now) {
@@ -210,86 +238,205 @@ async function fetchManualBase(forceRefresh: boolean): Promise<{ rows: RawManual
   return { rows, cached: false };
 }
 
-function buildOmieQueryForSlice(regime: DreStudioRegime, dateStart: string, dateEnd: string, withCount: boolean) {
+function buildDateWindows(
+  startIso: string,
+  endIso: string,
+  monthsPerWindow: number
+): Array<{ start: string; end: string }> {
+  if (startIso > endIso) return [];
+  const startParts = startIso.split('-').map(Number);
+  const endParts = endIso.split('-').map(Number);
+  if (startParts.length !== 3 || endParts.length !== 3) return [];
+
+  const windows: Array<{ start: string; end: string }> = [];
+  let curYear = startParts[0];
+  let curMonth = startParts[1] - 1; // 0-indexed
+  let first = true;
+
+  while (true) {
+    const winStartDate = first
+      ? startIso
+      : `${String(curYear)}-${String(curMonth + 1).padStart(2, '0')}-01`;
+    first = false;
+    if (winStartDate > endIso) break;
+
+    const endMonthIdxTotal = curYear * 12 + curMonth + monthsPerWindow - 1;
+    const winEndYear = Math.floor(endMonthIdxTotal / 12);
+    const winEndMonth = endMonthIdxTotal % 12;
+    const lastDay = new Date(Date.UTC(winEndYear, winEndMonth + 1, 0)).getUTCDate();
+    const rawEnd = `${String(winEndYear)}-${String(winEndMonth + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    const winEndDate = rawEnd < endIso ? rawEnd : endIso;
+
+    windows.push({ start: winStartDate, end: winEndDate });
+
+    const nextIdxTotal = endMonthIdxTotal + 1;
+    curYear = Math.floor(nextIdxTotal / 12);
+    curMonth = nextIdxTotal % 12;
+  }
+
+  return windows;
+}
+
+function buildIndexedCompanyWindowQuery(
+  empresaNome: string,
+  regime: DreStudioRegime,
+  winStart: string,
+  winEnd: string
+) {
   let q = supabase
     .from('dre_studio_lancamentos')
-    .select(LIGHT_OMIE_COLUMNS, withCount ? { count: 'exact' } : undefined);
+    .select(LIGHT_OMIE_COLUMNS)
+    .eq('empresa_nome', empresaNome);
 
   if (regime === 'caixa') {
     q = q
       .in('status', ['RECEBIDO', 'PAGO', 'LIQUIDADO', 'RECEBIDO PARCIAL', 'PAGO PARCIAL'])
-      .gte('data_pagamento', dateStart)
-      .lte('data_pagamento', dateEnd)
-      .order('data_pagamento', { ascending: false })
+      .gte('data_pagamento', winStart)
+      .lte('data_pagamento', winEnd)
+      .order('data_pagamento', { ascending: true })
       .order('id', { ascending: true });
   } else if (regime === 'previsao') {
     q = q
       .not('status', 'in', '("RECEBIDO","PAGO","LIQUIDADO","CANCELADO")')
-      .or(
-        `and(data_previsao.gte.${dateStart},data_previsao.lte.${dateEnd}),and(data_previsao.is.null,data_vencimento.gte.${dateStart},data_vencimento.lte.${dateEnd})`
-      )
+      .gte('data_vencimento', winStart)
+      .lte('data_vencimento', winEnd)
       .order('data_vencimento', { ascending: true })
       .order('id', { ascending: true });
   } else {
     q = q
-      .gte('data_registro', dateStart)
-      .lte('data_registro', dateEnd)
-      .order('data_registro', { ascending: false })
+      .gte('data_registro', winStart)
+      .lte('data_registro', winEnd)
+      .order('data_registro', { ascending: true })
       .order('id', { ascending: true });
   }
 
   return q;
 }
 
-async function fetchOmieSlice(
+async function fetchCompanyWindowRows(
+  empresaNome: string,
+  regime: DreStudioRegime,
+  winStart: string,
+  winEnd: string
+): Promise<RawOmieStudioRow[]> {
+  const pageSize = 1000;
+  const rows: RawOmieStudioRow[] = [];
+  for (let page = 0; page < 15; page += 1) {
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    const { data, error } = await buildIndexedCompanyWindowQuery(
+      empresaNome,
+      regime,
+      winStart,
+      winEnd
+    ).range(from, to);
+
+    if (error) {
+      throw new Error(`Erro consultando ${empresaNome} (${winStart}..${winEnd}): ${error.message}`);
+    }
+    const batch = (data || []) as unknown as RawOmieStudioRow[];
+    rows.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+  return rows;
+}
+
+async function fetchOmieForCompany(
+  empresaNome: string,
   regime: DreStudioRegime,
   dateStart: string,
   dateEnd: string,
   forceRefresh: boolean
 ): Promise<{ rows: RawOmieStudioRow[]; cached: boolean }> {
-  const key = `${regime}|${dateStart}|${dateEnd}`;
+  const cutover = getCompanyCutoverIso(empresaNome);
+  let clampedStart = dateStart;
+  if (regime === 'competencia' && cutover && clampedStart < cutover) {
+    clampedStart = cutover;
+  }
+  if (clampedStart > dateEnd) {
+    return { rows: [], cached: true };
+  }
+
+  const cacheKey = `${regime}|${empresaNome}|${clampedStart}|${dateEnd}`;
   const now = Date.now();
-  const hit = omieSliceCache.get(key);
+  const hit = omieCompanyCache.get(cacheKey);
   if (!forceRefresh && hit && hit.expiresAt > now) {
     return { rows: hit.data, cached: true };
   }
 
-  const pageSize = 1000;
-  const firstRes = await buildOmieQueryForSlice(regime, dateStart, dateEnd, true).range(0, pageSize - 1);
-  if (firstRes.error) {
-    throw new Error(`Erro ao ler dre_studio_lancamentos: ${firstRes.error.message}`);
-  }
-
-  const rows: RawOmieStudioRow[] = [...((firstRes.data || []) as unknown as RawOmieStudioRow[])];
-  const totalCount = firstRes.count ?? rows.length;
-  const totalPages = Math.min(60, Math.ceil(totalCount / pageSize));
-
-  if (totalPages > 1) {
-    const pageIndexes = Array.from({ length: totalPages - 1 }, (_, i) => i + 1);
-    for (let i = 0; i < pageIndexes.length; i += 5) {
-      const chunk = pageIndexes.slice(i, i + 5);
-      const responses = await Promise.all(
-        chunk.map((p) => {
-          const from = p * pageSize;
-          const to = from + pageSize - 1;
-          return buildOmieQueryForSlice(regime, dateStart, dateEnd, false).range(from, to);
-        })
-      );
-      for (const r of responses) {
-        if (r.error) {
-          throw new Error(`Erro paginando dre_studio_lancamentos: ${r.error.message}`);
-        }
-        rows.push(...((r.data || []) as unknown as RawOmieStudioRow[]));
-      }
+  if (!forceRefresh) {
+    const inFlight = inFlightCompanyFetches.get(cacheKey);
+    if (inFlight) {
+      const rows = await inFlight;
+      return { rows, cached: false };
     }
   }
 
-  if (omieSliceCache.size >= MAX_OMIE_CACHE_KEYS) {
-    const oldestKey = omieSliceCache.keys().next().value;
-    if (oldestKey) omieSliceCache.delete(oldestKey);
-  }
-  omieSliceCache.set(key, { expiresAt: now + OMIE_TTL_MS, data: rows });
+  const runFetch = async (): Promise<RawOmieStudioRow[]> => {
+    // Mar Brasil tem ~2.500 linhas/mês: janelas mensais mantêm index scan em ~3 ms sem OFFSET alto
+    const monthsPerWindow = empresaNome === 'Mar Brasil' ? 1 : 3;
+    const windows = buildDateWindows(clampedStart, dateEnd, monthsPerWindow);
+    const dedup = new Map<string, RawOmieStudioRow>();
+
+    for (let i = 0; i < windows.length; i += 6) {
+      const chunk = windows.slice(i, i + 6);
+      const batchResults = await Promise.all(
+        chunk.map((w) => fetchCompanyWindowRows(empresaNome, regime, w.start, w.end))
+      );
+      for (const rows of batchResults) {
+        for (const r of rows) {
+          dedup.set(String(r.id), r);
+        }
+      }
+    }
+
+    const result = Array.from(dedup.values());
+    if (omieCompanyCache.size >= MAX_OMIE_CACHE_KEYS) {
+      const oldestKey = omieCompanyCache.keys().next().value;
+      if (oldestKey) omieCompanyCache.delete(oldestKey);
+    }
+    omieCompanyCache.set(cacheKey, { expiresAt: Date.now() + OMIE_TTL_MS, data: result });
+    return result;
+  };
+
+  const promise = runFetch().finally(() => {
+    inFlightCompanyFetches.delete(cacheKey);
+  });
+  inFlightCompanyFetches.set(cacheKey, promise);
+
+  const rows = await promise;
   return { rows, cached: false };
+}
+
+async function fetchOmieSliceByCompanies(
+  regime: DreStudioRegime,
+  dateStart: string,
+  dateEnd: string,
+  selectedEmpresas: string[],
+  forceRefresh: boolean
+): Promise<{ rows: RawOmieStudioRow[]; cached: boolean }> {
+  const omieSet = new Set<string>(OMIE_COMPANY_NAMES);
+  const targetCompanies =
+    selectedEmpresas.length > 0
+      ? OMIE_COMPANY_NAMES.filter((c) => selectedEmpresas.includes(c))
+      : [...omieSet];
+
+  if (targetCompanies.length === 0) {
+    return { rows: [], cached: true };
+  }
+
+  const results = await Promise.all(
+    targetCompanies.map((emp) => fetchOmieForCompany(emp, regime, dateStart, dateEnd, forceRefresh))
+  );
+
+  const allRows: RawOmieStudioRow[] = [];
+  let allCached = true;
+  for (const res of results) {
+    allRows.push(...res.rows);
+    if (!res.cached) allCached = false;
+  }
+
+  return { rows: allRows, cached: allCached };
 }
 
 async function enrichLedgerPageWithDetails(items: LancamentoUnificado[]): Promise<LancamentoUnificado[]> {
@@ -341,11 +488,13 @@ async function enrichLedgerPageWithDetails(items: LancamentoUnificado[]): Promis
 
 interface ParsedRequestParams {
   mode: 'summary' | 'ledger' | 'parity';
+  includeParity: boolean;
   regime: DreStudioRegime;
   valueMode: DreStudioValueMode;
   dateStart: string;
   dateEnd: string;
   empresas: string[];
+  dimensionFilters: DreStudioDimensionFilters;
   excludeSharedExpenses: boolean;
   conciliadoFilter: DreStudioConciliacaoFilter;
   dimension: DreStudioDimensionKey;
@@ -372,9 +521,18 @@ function parseParamsFromObject(obj: Record<string, unknown>): ParsedRequestParam
     : typeof obj.empresas === 'string' && obj.empresas.trim()
       ? obj.empresas.split(',')
       : [];
-  const empresas = Array.from(
+  const empresasParam = Array.from(
     new Set(rawEmpresas.map((e) => normalizeCompanyName(String(e))).filter(Boolean))
   );
+
+  const dimensionFilters = sanitizeDimensionFilters(obj.dimensionFilters);
+  if (dimensionFilters.empresa && dimensionFilters.empresa.length > 0 && empresasParam.length === 0) {
+    empresasParam.push(...dimensionFilters.empresa);
+  }
+  const empresas = Array.from(new Set(empresasParam));
+  if (empresas.length > 0) {
+    dimensionFilters.empresa = empresas;
+  }
 
   const rawDrill = Array.isArray(obj.drillPath) ? obj.drillPath : [];
   const drillPath: DreStudioDrillStep[] = rawDrill
@@ -390,17 +548,22 @@ function parseParamsFromObject(obj: Record<string, unknown>): ParsedRequestParam
     .map((d) => sanitizeDim(d))
     .filter((d, idx, arr) => arr.indexOf(d) === idx);
 
-  const dimension = sanitizeDim(obj.dimension, activeDimensions[activeDimensions.length - 1] || 'empresa');
+  const dimension = sanitizeDim(
+    obj.dimension,
+    activeDimensions[activeDimensions.length - 1] || 'empresa'
+  );
   const page = Math.max(1, Number(obj.page || 1) || 1);
   const pageSize = Math.min(100, Math.max(10, Number(obj.pageSize || 50) || 50));
 
   return {
     mode: obj.mode === 'ledger' ? 'ledger' : obj.mode === 'parity' ? 'parity' : 'summary',
+    includeParity: obj.includeParity !== false,
     regime,
     valueMode,
     dateStart,
     dateEnd,
     empresas,
+    dimensionFilters,
     excludeSharedExpenses: Boolean(obj.excludeSharedExpenses),
     conciliadoFilter: sanitizeConcFilter(obj.conciliadoFilter),
     dimension,
@@ -418,11 +581,22 @@ async function executeDreStudio(params: ParsedRequestParams) {
     clearCaches();
   }
 
+  // Para gerar opções facetadas de TODAS as empresas quando há apenas filtro de empresa,
+  // no summary carregamos a base completa do período (cacheada por empresa!); em ledger isolamos empresas.
+  const fetchCompaniesScope =
+    params.mode === 'ledger' ? params.empresas : [];
+
   const [manualRes, omieRes] = await Promise.all([
     params.regime === 'previsao'
       ? Promise.resolve({ rows: [] as RawManualDreRow[], cached: true })
       : fetchManualBase(params.refresh),
-    fetchOmieSlice(params.regime, params.dateStart, params.dateEnd, params.refresh),
+    fetchOmieSliceByCompanies(
+      params.regime,
+      params.dateStart,
+      params.dateEnd,
+      fetchCompaniesScope,
+      params.refresh
+    ),
   ]);
 
   const allRows = buildUnifiedLedger(manualRes.rows, omieRes.rows, {
@@ -432,10 +606,18 @@ async function executeDreStudio(params: ParsedRequestParams) {
     dateEnd: params.dateEnd,
   });
 
+  const baseRowsForFacets = filterUnifiedLedger(allRows, {
+    dateStart: params.dateStart,
+    dateEnd: params.dateEnd,
+    conciliadoFilter: params.conciliadoFilter,
+    search: params.search,
+  });
+
   const filtered = filterUnifiedLedger(allRows, {
     dateStart: params.dateStart,
     dateEnd: params.dateEnd,
     empresas: params.empresas,
+    dimensionFilters: params.dimensionFilters,
     conciliadoFilter: params.conciliadoFilter,
     drillPath: params.drillPath,
     search: params.search,
@@ -492,6 +674,29 @@ async function executeDreStudio(params: ParsedRequestParams) {
   const waterfall = buildWaterfallSeries(dre);
   const seriesMensal = buildSeriesMensal(dre);
   const heatmap = buildHeatmapMatrix(filtered, dre.periodos, 10);
+  const dimensionOptions = buildFacetedDimensionOptions(
+    baseRowsForFacets,
+    params.dimensionFilters
+  );
+
+  let parity = undefined;
+  if (params.includeParity) {
+    try {
+      const snap = await fetchLatestDreSnapshot(params.refresh);
+      parity = compareDreStudioWithSnapshot(filtered, snap.rawData, {
+        selectedEmpresas: params.empresas,
+        excludeSharedExpenses: params.excludeSharedExpenses,
+        snapshotId: snap.id,
+        snapshotCreatedAt: snap.createdAt,
+        conciliacaoPctValor: conciliacao.pctValor,
+        regime: params.regime,
+        cached: manualRes.cached && omieRes.cached && snap.cached,
+      });
+    } catch {
+      // Falha não bloqueante da validação paralela
+      parity = undefined;
+    }
+  }
 
   const summaryResponse: DreStudioSummaryResponse = {
     meta: {
@@ -519,6 +724,8 @@ async function executeDreStudio(params: ParsedRequestParams) {
       seriesMensal,
       heatmap,
     },
+    dimensionOptions,
+    parity,
   };
 
   return summaryResponse;
@@ -537,16 +744,28 @@ export async function GET(req: Request) {
       }
     }
 
+    let dimensionFilters: unknown = {};
+    const dimFiltersParam = searchParams.get('dimensionFilters');
+    if (dimFiltersParam) {
+      try {
+        dimensionFilters = JSON.parse(dimFiltersParam);
+      } catch {
+        dimensionFilters = {};
+      }
+    }
+
     const activeDimsParam = searchParams.get('activeDimensions');
     const activeDimensions = activeDimsParam ? activeDimsParam.split(',') : [];
 
     const parsed = parseParamsFromObject({
       mode: searchParams.get('mode'),
+      includeParity: searchParams.get('includeParity') !== 'false',
       regime: searchParams.get('regime'),
       valueMode: searchParams.get('valueMode'),
       dateStart: searchParams.get('dateStart'),
       dateEnd: searchParams.get('dateEnd'),
       empresas: searchParams.get('empresas'),
+      dimensionFilters,
       excludeSharedExpenses: searchParams.get('excludeSharedExpenses') === 'true',
       conciliadoFilter: searchParams.get('conciliadoFilter'),
       dimension: searchParams.get('dimension'),

@@ -1,5 +1,6 @@
 import type {
   DreStudioConciliacaoFilter,
+  DreStudioDimensionFilters,
   DreStudioDimensionKey,
   DreStudioDrillStep,
   DreStudioRegime,
@@ -29,6 +30,7 @@ export interface FilterUnifiedLedgerOptions {
   dateStart?: string;
   dateEnd?: string;
   empresas?: string[];
+  dimensionFilters?: DreStudioDimensionFilters;
   conciliadoFilter?: DreStudioConciliacaoFilter;
   drillPath?: DreStudioDrillStep[];
   search?: string;
@@ -297,6 +299,20 @@ export function filterUnifiedLedger(
   const drillSteps = filters.drillPath || [];
   const concFilter = filters.conciliadoFilter || 'all';
 
+  const dimFilterEntries: Array<[DreStudioDimensionKey, Set<string>]> = [];
+  if (filters.dimensionFilters) {
+    for (const [dim, vals] of Object.entries(filters.dimensionFilters)) {
+      if (!Array.isArray(vals) || vals.length === 0) continue;
+      const normVals =
+        dim === 'empresa'
+          ? vals.map((v) => normalizeCompanyName(v)).filter(Boolean)
+          : vals.map((v) => String(v));
+      if (normVals.length > 0) {
+        dimFilterEntries.push([dim as DreStudioDimensionKey, new Set(normVals)]);
+      }
+    }
+  }
+
   return (rows || []).filter((row) => {
     if (filters.dateStart && row.dataEfetiva < filters.dateStart) return false;
     if (filters.dateEnd && row.dataEfetiva > filters.dateEnd) return false;
@@ -305,6 +321,11 @@ export function filterUnifiedLedger(
     if (concFilter === 'conciliado' && row.conciliado !== true) return false;
     if (concFilter === 'pendente' && (row.conciliado === true || row.historicoConsolidado)) {
       return false;
+    }
+
+    for (const [dimKey, allowedSet] of dimFilterEntries) {
+      const val = getDimensionValue(row, dimKey);
+      if (!allowedSet.has(val)) return false;
     }
 
     for (const step of drillSteps) {

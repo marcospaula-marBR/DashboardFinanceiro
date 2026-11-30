@@ -19,6 +19,7 @@ import { APP_VERSION } from '@/version';
 import type {
   DreStudioChartType,
   DreStudioConciliacaoFilter,
+  DreStudioDimensionFilters,
   DreStudioDimensionKey,
   DreStudioDrillStep,
   DreStudioLedgerResponse,
@@ -77,9 +78,11 @@ export default function DreStudioPage() {
   const [dateStart, setDateStart] = useState<string>('2026-01-01');
   const [dateEnd, setDateEnd] = useState<string>('2026-12-31');
   const [datePreset, setDatePreset] = useState<'2026' | '2025' | '2024' | '3m' | 'all' | 'custom'>('2026');
-  const [empresas, setEmpresas] = useState<string[]>([]);
+  const [dimensionFilters, setDimensionFilters] = useState<DreStudioDimensionFilters>({});
   const [excludeSharedExpenses, setExcludeSharedExpenses] = useState<boolean>(false);
   const [conciliadoFilter, setConciliadoFilter] = useState<DreStudioConciliacaoFilter>('all');
+
+  const empresas = useMemo(() => dimensionFilters.empresa || [], [dimensionFilters]);
 
   // Canvas & navegação progressiva (começa com tela limpa!)
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('canvas');
@@ -142,17 +145,21 @@ export default function DreStudioPage() {
     async (forceRefresh = false) => {
       setSummaryLoading(true);
       setSummaryError(null);
+      setParityLoading(true);
+      setParityError(null);
       try {
         const res = await fetch('/api/dre-studio', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             mode: 'summary',
+            includeParity: true,
             regime,
             valueMode,
             dateStart,
             dateEnd,
             empresas,
+            dimensionFilters,
             excludeSharedExpenses,
             conciliadoFilter,
             dimension: currentPivotDimension,
@@ -166,11 +173,17 @@ export default function DreStudioPage() {
         if (!res.ok) {
           throw new Error(json?.error || 'Falha ao carregar dados do DRE Studio.');
         }
-        setSummaryData(json as DreStudioSummaryResponse);
+        const summaryPayload = json as DreStudioSummaryResponse;
+        setSummaryData(summaryPayload);
+        if (summaryPayload.parity) {
+          setParityData(summaryPayload.parity);
+        }
       } catch (err) {
-        setSummaryError(err instanceof Error ? err.message : 'Erro desconhecido ao consultar API.');
+        const msg = err instanceof Error ? err.message : 'Erro desconhecido ao consultar API.';
+        setSummaryError(msg);
       } finally {
         setSummaryLoading(false);
+        setParityLoading(false);
       }
     },
     [
@@ -179,6 +192,7 @@ export default function DreStudioPage() {
       dateStart,
       dateEnd,
       empresas,
+      dimensionFilters,
       excludeSharedExpenses,
       conciliadoFilter,
       currentPivotDimension,
@@ -202,6 +216,7 @@ export default function DreStudioPage() {
           dateStart,
           dateEnd,
           empresas,
+          dimensionFilters,
           excludeSharedExpenses,
           conciliadoFilter,
           drillPath,
@@ -226,6 +241,7 @@ export default function DreStudioPage() {
     dateStart,
     dateEnd,
     empresas,
+    dimensionFilters,
     excludeSharedExpenses,
     conciliadoFilter,
     drillPath,
@@ -248,6 +264,7 @@ export default function DreStudioPage() {
             dateStart,
             dateEnd,
             empresas,
+            dimensionFilters,
             excludeSharedExpenses,
             conciliadoFilter,
             refresh: forceRefresh,
@@ -264,16 +281,21 @@ export default function DreStudioPage() {
         setParityLoading(false);
       }
     },
-    [regime, valueMode, dateStart, dateEnd, empresas, excludeSharedExpenses, conciliadoFilter]
+    [
+      regime,
+      valueMode,
+      dateStart,
+      dateEnd,
+      empresas,
+      dimensionFilters,
+      excludeSharedExpenses,
+      conciliadoFilter,
+    ]
   );
 
   useEffect(() => {
     fetchSummary(false);
   }, [fetchSummary]);
-
-  useEffect(() => {
-    fetchParity(false);
-  }, [fetchParity]);
 
   useEffect(() => {
     if (activeTab === 'lancamentos') {
@@ -295,10 +317,55 @@ export default function DreStudioPage() {
     setLedgerPage(1);
   };
 
+  const setEmpresasSelection = (nextEmpresas: string[]) => {
+    setDimensionFilters((prev) => {
+      const next = { ...prev };
+      if (nextEmpresas.length === 0) {
+        delete next.empresa;
+      } else {
+        next.empresa = nextEmpresas;
+      }
+      return next;
+    });
+    setLedgerPage(1);
+  };
+
   const toggleEmpresa = (emp: string) => {
-    setEmpresas((prev) =>
-      prev.includes(emp) ? prev.filter((item) => item !== emp) : [...prev, emp]
-    );
+    const cur = dimensionFilters.empresa || [];
+    const next = cur.includes(emp) ? cur.filter((item) => item !== emp) : [...cur, emp];
+    setEmpresasSelection(next);
+  };
+
+  const handleToggleDimensionValue = (dim: DreStudioDimensionKey, value: string) => {
+    setDimensionFilters((prev) => {
+      const cur = prev[dim] || [];
+      const nextVals = cur.includes(value) ? cur.filter((v) => v !== value) : [...cur, value];
+      const next = { ...prev };
+      if (nextVals.length === 0) {
+        delete next[dim];
+      } else {
+        next[dim] = nextVals;
+      }
+      return next;
+    });
+    setLedgerPage(1);
+  };
+
+  const handleClearDimensionFilter = (dim: DreStudioDimensionKey) => {
+    setDimensionFilters((prev) => {
+      const next = { ...prev };
+      delete next[dim];
+      return next;
+    });
+    setLedgerPage(1);
+  };
+
+  const handleSelectMultipleDimensionValues = (dim: DreStudioDimensionKey, values: string[]) => {
+    if (values.length === 0) return;
+    setDimensionFilters((prev) => {
+      const merged = Array.from(new Set([...(prev[dim] || []), ...values]));
+      return { ...prev, [dim]: merged };
+    });
     setLedgerPage(1);
   };
 
@@ -323,6 +390,7 @@ export default function DreStudioPage() {
   const handleClearCanvas = () => {
     setActiveDimensions([]);
     setDrillPath([]);
+    setDimensionFilters({});
     setConciliadoFilter('all');
     setSearch('');
     setActiveTab('canvas');
@@ -418,6 +486,7 @@ export default function DreStudioPage() {
       excludeSharedExpenses,
       activeDimensions,
       drillPath,
+      dimensionFilters,
       conciliadoFilter,
       chartType,
       activeTab,
@@ -431,7 +500,11 @@ export default function DreStudioPage() {
     setDateStart(v.dateStart);
     setDateEnd(v.dateEnd);
     setDatePreset('custom');
-    setEmpresas(v.empresas);
+    const restoredDimFilters: DreStudioDimensionFilters = { ...(v.dimensionFilters || {}) };
+    if (v.empresas && v.empresas.length > 0) {
+      restoredDimFilters.empresa = v.empresas;
+    }
+    setDimensionFilters(restoredDimFilters);
     setExcludeSharedExpenses(v.excludeSharedExpenses);
     setActiveDimensions(v.activeDimensions);
     setActiveDim(v.activeDimensions[0] || 'empresa');
@@ -516,10 +589,7 @@ export default function DreStudioPage() {
 
               <button
                 type="button"
-                onClick={() => {
-                  fetchSummary(true);
-                  fetchParity(true);
-                }}
+                onClick={() => fetchSummary(true)}
                 disabled={summaryLoading}
                 className="inline-flex min-h-[44px] items-center justify-center rounded-md border border-stone-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-stone-50 disabled:opacity-50"
                 title="Atualizar dados e limpar cache"
@@ -595,10 +665,7 @@ export default function DreStudioPage() {
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    setEmpresas([]);
-                    setLedgerPage(1);
-                  }}
+                  onClick={() => setEmpresasSelection([])}
                   className={`min-h-[38px] rounded border px-2.5 text-xs font-semibold ${
                     empresas.length === 0
                       ? 'border-slate-900 bg-slate-900 text-white'
@@ -764,6 +831,11 @@ export default function DreStudioPage() {
             activeDimensions={activeDimensions}
             suggestedNext={summaryData?.pivot.suggestedNext || ['empresa', 'contaDre', 'projeto', 'conciliacao']}
             chartType={chartType}
+            dimensionOptions={summaryData?.dimensionOptions || {}}
+            dimensionFilters={dimensionFilters}
+            onToggleDimensionValue={handleToggleDimensionValue}
+            onClearDimensionFilter={handleClearDimensionFilter}
+            onSelectMultipleDimensionValues={handleSelectMultipleDimensionValues}
             mobileOpen={mobileLibOpen}
             onCloseMobile={() => setMobileLibOpen(false)}
             onOpenMobile={() => setMobileLibOpen(true)}
@@ -809,7 +881,10 @@ export default function DreStudioPage() {
                 ))}
               </div>
 
-              {(activeDimensions.length > 0 || drillPath.length > 0 || conciliadoFilter !== 'all') && (
+              {(activeDimensions.length > 0 ||
+                drillPath.length > 0 ||
+                conciliadoFilter !== 'all' ||
+                Object.keys(dimensionFilters).length > 0) && (
                 <button
                   type="button"
                   onClick={handleClearCanvas}
@@ -822,9 +897,34 @@ export default function DreStudioPage() {
             </div>
 
             {/* Breadcrumb ativo + aviso de histórico */}
-            {(drillPath.length > 0 || conciliadoFilter !== 'all') && (
+            {(drillPath.length > 0 ||
+              conciliadoFilter !== 'all' ||
+              Object.keys(dimensionFilters).length > 0) && (
               <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2 text-xs">
                 <span className="font-bold text-amber-950">Recorte ativo:</span>
+                {Object.entries(dimensionFilters).map(([dimKey, vals]) => {
+                  if (!vals || vals.length === 0) return null;
+                  const typedDim = dimKey as DreStudioDimensionKey;
+                  const labelText =
+                    vals.length <= 2 ? vals.join(', ') : `${vals.length} selecionados`;
+                  return (
+                    <span
+                      key={`dimfilter:${dimKey}`}
+                      className="inline-flex items-center gap-1 rounded border border-amber-400 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-900"
+                    >
+                      <span className="text-stone-500">{DIMENSION_LABELS[typedDim]}:</span>
+                      <span>{labelText}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleClearDimensionFilter(typedDim)}
+                        className="ml-0.5 text-stone-400 hover:text-red-700"
+                        aria-label={`Remover filtro de ${DIMENSION_LABELS[typedDim]}`}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  );
+                })}
                 {drillPath.map((step) => (
                   <span
                     key={`${step.dim}:${step.value}`}
@@ -1000,7 +1100,7 @@ export default function DreStudioPage() {
               <ConciliacaoPanel
                 resumo={summaryData.conciliacao}
                 onFilterAccountPending={(emp, conta) => {
-                  setEmpresas([emp]);
+                  setEmpresasSelection([emp]);
                   setDrillPath([{ dim: 'contaCorrente', value: conta }]);
                   setConciliadoFilter('pendente');
                   setActiveTab('lancamentos');
@@ -1043,7 +1143,7 @@ export default function DreStudioPage() {
                 error={parityError}
                 onRetry={() => fetchParity(true)}
                 onSelectEmpresa={(emp) => {
-                  setEmpresas([emp]);
+                  setEmpresasSelection([emp]);
                   setLedgerPage(1);
                 }}
               />

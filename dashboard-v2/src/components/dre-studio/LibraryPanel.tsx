@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   BarChart3,
@@ -12,14 +12,21 @@ import {
   GripVertical,
   Layers,
   Plus,
+  Search,
   Sparkles,
   X,
 } from 'lucide-react';
-import type { DreStudioChartType, DreStudioDimensionKey } from '@/types/dre-studio';
+import type {
+  DreStudioChartType,
+  DreStudioDimensionFilters,
+  DreStudioDimensionKey,
+  DreStudioDimensionOption,
+} from '@/types/dre-studio';
 import {
   CHART_CATALOG,
   DIMENSION_CATALOG,
   READY_TEMPLATES,
+  formatBrl,
   type ReadyTemplateMeta,
 } from './formatters';
 
@@ -27,6 +34,11 @@ interface LibraryPanelProps {
   activeDimensions: DreStudioDimensionKey[];
   suggestedNext: DreStudioDimensionKey[];
   chartType: DreStudioChartType;
+  dimensionOptions: Partial<Record<DreStudioDimensionKey, DreStudioDimensionOption[]>>;
+  dimensionFilters: DreStudioDimensionFilters;
+  onToggleDimensionValue: (dim: DreStudioDimensionKey, value: string) => void;
+  onClearDimensionFilter: (dim: DreStudioDimensionKey) => void;
+  onSelectMultipleDimensionValues: (dim: DreStudioDimensionKey, values: string[]) => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onOpenMobile: () => void;
@@ -40,6 +52,11 @@ export function LibraryPanel({
   activeDimensions,
   suggestedNext,
   chartType,
+  dimensionOptions,
+  dimensionFilters,
+  onToggleDimensionValue,
+  onClearDimensionFilter,
+  onSelectMultipleDimensionValues,
   mobileOpen,
   onCloseMobile,
   onOpenMobile,
@@ -50,13 +67,29 @@ export function LibraryPanel({
 }: LibraryPanelProps) {
   const [openSection, setOpenSection] = useState<'dims' | 'templates' | 'charts'>('dims');
   const [mobileTab, setMobileTab] = useState<'dims' | 'templates' | 'charts'>('dims');
+  const [expandedDim, setExpandedDim] = useState<DreStudioDimensionKey | null>('empresa');
+  const [dimSearch, setDimSearch] = useState<string>('');
 
-  const activeSet = new Set(activeDimensions);
-  const suggestedSet = new Set(suggestedNext);
+  const activeSet = useMemo(() => new Set(activeDimensions), [activeDimensions]);
+  const suggestedSet = useMemo(() => new Set(suggestedNext), [suggestedNext]);
+
+  const totalSelectedCount = useMemo(
+    () =>
+      Object.values(dimensionFilters || {}).reduce(
+        (acc, list) => acc + (Array.isArray(list) ? list.length : 0),
+        0
+      ),
+    [dimensionFilters]
+  );
 
   const handleDragStart = (e: React.DragEvent, payload: { kind: 'dim' | 'chart'; value: string }) => {
     e.dataTransfer.setData('application/x-dre-studio', JSON.stringify(payload));
     e.dataTransfer.effectAllowed = 'copy';
+  };
+
+  const toggleExpandDim = (dim: DreStudioDimensionKey) => {
+    setExpandedDim((prev) => (prev === dim ? null : dim));
+    setDimSearch('');
   };
 
   const renderDimensionsList = (isMobile = false) => (
@@ -64,52 +97,172 @@ export function LibraryPanel({
       {DIMENSION_CATALOG.map((item) => {
         const isActive = activeSet.has(item.key);
         const isSuggested = !isActive && suggestedSet.has(item.key);
+        const isExpanded = expandedDim === item.key;
+        const selectedVals = dimensionFilters[item.key] || [];
+        const selectedSet = new Set(selectedVals);
+        const options = dimensionOptions[item.key] || [];
+        const searchLow = dimSearch.trim().toLowerCase();
+        const filteredOptions = isExpanded && searchLow
+          ? options.filter((opt) => opt.value.toLowerCase().includes(searchLow))
+          : options;
+
         return (
           <div
             key={item.key}
-            draggable={!isMobile && !isActive}
+            draggable={!isMobile && !isActive && !isExpanded}
             onDragStart={(e) => handleDragStart(e, { kind: 'dim', value: item.key })}
-            className={`group flex min-h-[44px] items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-left transition-colors ${
-              isActive
-                ? 'border-emerald-300 bg-emerald-50/70'
-                : isSuggested
-                  ? 'border-amber-300 bg-amber-50/50 hover:border-amber-500'
-                  : 'border-stone-200 bg-white hover:border-stone-400'
-            } ${!isMobile && !isActive ? 'cursor-grab active:cursor-grabbing' : ''}`}
+            className={`group rounded-md border transition-colors ${
+              selectedVals.length > 0
+                ? 'border-amber-400 bg-amber-50/40'
+                : isActive
+                  ? 'border-emerald-300 bg-emerald-50/60'
+                  : isSuggested
+                    ? 'border-amber-300 bg-amber-50/30 hover:border-amber-500'
+                    : 'border-stone-200 bg-white hover:border-stone-400'
+            }`}
           >
-            <div className="flex min-w-0 items-center gap-2">
-              {!isMobile && (
-                <GripVertical className="h-4 w-4 shrink-0 text-stone-400 group-hover:text-stone-600" />
-              )}
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="truncate text-xs font-semibold text-slate-900">{item.label}</span>
-                  {isSuggested && (
-                    <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                      Sugerida
+            <div className="flex min-h-[44px] items-center justify-between gap-1.5 px-2 py-1.5">
+              <button
+                type="button"
+                onClick={() => toggleExpandDim(item.key)}
+                className="flex min-h-[40px] min-w-0 flex-1 items-center gap-1.5 text-left"
+                title={`Abrir opções de ${item.label} para seleção individual ou múltipla`}
+                aria-expanded={isExpanded}
+              >
+                {!isMobile && (
+                  <GripVertical className="h-4 w-4 shrink-0 text-stone-400 group-hover:text-stone-600" />
+                )}
+                {isExpanded ? (
+                  <ChevronDown className="h-4 w-4 shrink-0 text-slate-700" />
+                ) : (
+                  <ChevronRight className="h-4 w-4 shrink-0 text-stone-500" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-xs font-semibold text-slate-900">
+                      {item.label}
                     </span>
-                  )}
+                    {selectedVals.length > 0 ? (
+                      <span className="shrink-0 rounded bg-amber-700 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        {selectedVals.length} sel.
+                      </span>
+                    ) : isSuggested ? (
+                      <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                        Sugerida
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="truncate text-[11px] text-stone-500">
+                    {options.length > 0
+                      ? `${options.length} ${options.length === 1 ? 'opção' : 'opções'} · toque para filtrar`
+                      : item.shortDesc}
+                  </p>
                 </div>
-                <p className="truncate text-[11px] text-stone-500">{item.shortDesc}</p>
-              </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onAddDimension(item.key);
+                  if (isMobile) onCloseMobile();
+                }}
+                className={`flex h-9 min-w-[36px] shrink-0 items-center justify-center rounded border px-2 text-xs font-medium transition-colors ${
+                  isActive
+                    ? 'border-emerald-300 bg-white text-emerald-700'
+                    : 'border-stone-300 bg-stone-50 text-slate-800 hover:border-amber-500 hover:bg-amber-50'
+                }`}
+                title={
+                  isActive
+                    ? `${item.label} já agrupa no canvas`
+                    : `Agrupar gráfico/tabela por ${item.label}`
+                }
+                aria-label={isActive ? `${item.label} ativo` : `Agrupar por ${item.label}`}
+              >
+                {isActive ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                onAddDimension(item.key);
-                if (isMobile) onCloseMobile();
-              }}
-              className={`flex h-9 min-w-[36px] shrink-0 items-center justify-center rounded border px-2 text-xs font-medium transition-colors ${
-                isActive
-                  ? 'border-emerald-300 bg-white text-emerald-700'
-                  : 'border-stone-300 bg-stone-50 text-slate-800 hover:border-amber-500 hover:bg-amber-50'
-              }`}
-              title={isActive ? `${item.label} já está no canvas` : `Adicionar ${item.label} ao canvas`}
-              aria-label={isActive ? `${item.label} ativo` : `Adicionar ${item.label}`}
-            >
-              {isActive ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-            </button>
+            {/* Accordion de seleção individual ou múltipla */}
+            {isExpanded && (
+              <div className="border-t border-stone-200/80 bg-white/95 px-2.5 py-2">
+                {options.length > 5 && (
+                  <div className="relative mb-2">
+                    <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-stone-400" />
+                    <input
+                      type="text"
+                      value={dimSearch}
+                      onChange={(e) => setDimSearch(e.target.value)}
+                      placeholder={`Buscar em ${item.label}...`}
+                      aria-label={`Buscar em ${item.label}`}
+                      className="min-h-[36px] w-full rounded border border-stone-300 bg-white pl-7 pr-2 text-[11px] text-slate-900 placeholder:text-stone-400 focus:border-amber-600 focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                {options.length > 0 && (
+                  <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSelectMultipleDimensionValues(
+                          item.key,
+                          filteredOptions.slice(0, 25).map((o) => o.value)
+                        )
+                      }
+                      className="font-semibold text-slate-700 hover:text-amber-800 hover:underline"
+                    >
+                      Marcar {filteredOptions.length > 25 ? '25 primeiros' : 'visíveis'}
+                    </button>
+                    {selectedVals.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onClearDimensionFilter(item.key)}
+                        className="font-semibold text-red-700 hover:underline"
+                      >
+                        Limpar ({selectedVals.length})
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {filteredOptions.length === 0 ? (
+                  <p className="py-2 text-center text-[11px] text-stone-500">
+                    Nenhuma opção encontrada neste período.
+                  </p>
+                ) : (
+                  <div className="max-h-56 space-y-1 overflow-y-auto pr-0.5">
+                    {filteredOptions.map((opt) => {
+                      const checked = selectedSet.has(opt.value);
+                      return (
+                        <label
+                          key={opt.value}
+                          className={`flex min-h-[38px] cursor-pointer items-center justify-between gap-2 rounded border px-2 py-1 text-[11px] transition-colors ${
+                            checked
+                              ? 'border-amber-400 bg-amber-50/70 font-semibold text-slate-900'
+                              : 'border-stone-100 bg-stone-50/50 text-slate-800 hover:border-stone-300'
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => onToggleDimensionValue(item.key, opt.value)}
+                              className="h-4 w-4 shrink-0 accent-amber-700"
+                            />
+                            <span className="truncate" title={opt.value}>
+                              {opt.value}
+                            </span>
+                          </span>
+                          <span className="shrink-0 text-[10px] text-stone-500 tabular-nums">
+                            {formatBrl(opt.total, true)}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         );
       })}
@@ -183,7 +336,9 @@ export function LibraryPanel({
                 Biblioteca de Análise
               </h2>
             </div>
-            <span className="text-[11px] text-stone-500">Arraste ou +</span>
+            <span className="text-[11px] text-stone-500">
+              {totalSelectedCount > 0 ? `${totalSelectedCount} filtro(s)` : 'Abrir ou +'}
+            </span>
           </div>
 
           {/* 1. Dimensões */}
@@ -273,7 +428,9 @@ export function LibraryPanel({
           className="flex min-h-[48px] items-center gap-2 rounded-full border border-stone-800 bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-lg active:scale-95"
         >
           <Plus className="h-4 w-4 text-amber-400" />
-          <span>Adicionar ao Canvas</span>
+          <span>
+            Dimensões & Filtros{totalSelectedCount > 0 ? ` (${totalSelectedCount})` : ''}
+          </span>
         </button>
       </div>
 
