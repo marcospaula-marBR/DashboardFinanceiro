@@ -1,0 +1,446 @@
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const ts = require('typescript');
+
+function loadDreStudioModules() {
+  const baseDir = path.resolve(__dirname, '../src/services/dre-studio');
+  const typesPath = path.resolve(__dirname, '../src/types/dre-studio.ts');
+
+  const filesOrder = [
+    { key: '@/types/dre-studio', file: typesPath },
+    { key: './cutover.config', file: path.join(baseDir, 'cutover.config.ts') },
+    { key: './classificacao', file: path.join(baseDir, 'classificacao.ts') },
+    { key: './ledger.service', file: path.join(baseDir, 'ledger.service.ts') },
+    { key: './dre-gerencial.engine', file: path.join(baseDir, 'dre-gerencial.engine.ts') },
+    { key: './indicadores.engine', file: path.join(baseDir, 'indicadores.engine.ts') },
+    { key: './pivot.engine', file: path.join(baseDir, 'pivot.engine.ts') },
+    { key: './parity.engine', file: path.join(baseDir, 'parity.engine.ts') },
+    { key: './index', file: path.join(baseDir, 'index.ts') },
+  ];
+
+  const cache = {};
+  for (const item of filesOrder) {
+    const source = fs.readFileSync(item.file, 'utf8');
+    const transpiled = ts.transpileModule(source, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2020,
+        esModuleInterop: true,
+      },
+    });
+    const mod = { exports: {} };
+    const customRequire = (reqPath) => {
+      if (cache[reqPath]) return cache[reqPath];
+      throw new Error(`Unexpected require in dre-studio parity test: ${reqPath}`);
+    };
+    vm.runInNewContext(transpiled.outputText, {
+      module: mod,
+      exports: mod.exports,
+      require: customRequire,
+      Date,
+      Math,
+      Number,
+      String,
+      Boolean,
+      Array,
+      Object,
+      Set,
+      Map,
+      RegExp,
+      Error,
+      Promise,
+    });
+    cache[item.key] = mod.exports;
+  }
+
+  return cache['./index'];
+}
+
+const ds = loadDreStudioModules();
+
+function approxEqual(actual, expected, tol = 0.01, msg = '') {
+  assert.ok(
+    Math.abs(actual - expected) <= tol,
+    `${msg ? `${msg}: ` : ''}expected ${expected}, got ${actual}`
+  );
+}
+
+console.log('Running dre-studio-parity unit tests...');
+
+// 1. Paridade exata (<= R$ 1,00 -> CONFERIDO)
+{
+  const studioOmie = [
+    {
+      id: 'p1',
+      empresa_id: 'conectius',
+      empresa_nome: 'Conectius',
+      omie_id: 1,
+      tipo_registro: 'RECEBER',
+      status: 'RECEBIDO',
+      valor_alocado_bruto: 16022.65,
+      valor_alocado: 16022.65,
+      sinal: 1,
+      data_registro: '2026-07-10',
+      categoria_nome: 'Clientes - Serviços',
+      conta_dre: 'Receita Bruta de Vendas',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+    {
+      id: 'p2',
+      empresa_id: 'conectius',
+      empresa_nome: 'Conectius',
+      omie_id: 2,
+      tipo_registro: 'PAGAR',
+      status: 'PAGO',
+      valor_alocado_bruto: 9154.03,
+      valor_alocado: 9154.03,
+      sinal: -1,
+      data_registro: '2026-07-15',
+      categoria_nome: 'Despesas Administrativas',
+      conta_dre: 'Despesas Administrativas',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+  ];
+  const ledger = ds.buildUnifiedLedger([], studioOmie, { regime: 'competencia', valueMode: 'bruto' });
+  const snap = [
+    {
+      Empresa: 'Conectius',
+      ContaDRE: 'Receita Bruta de Vendas',
+      Categoria: 'Clientes - Serviços',
+      'Jul/26': 16022.65,
+    },
+    {
+      Empresa: 'Conectius',
+      ContaDRE: 'Despesas Administrativas',
+      Categoria: 'Despesas Administrativas',
+      'Jul/26': '9154,03',
+    },
+  ];
+
+  const res = ds.compareDreStudioWithSnapshot(ledger, snap, {
+    selectedEmpresas: ['Conectius'],
+    excludeSharedExpenses: false,
+    snapshotId: 35,
+    snapshotCreatedAt: '2026-10-21T20:01:34Z',
+    conciliacaoPctValor: 100,
+    regime: 'competencia',
+  });
+
+  assert.strictEqual(res.status, 'CONFERIDO');
+  assert.strictEqual(res.snapshotId, 35);
+  assert.strictEqual(JSON.stringify(res.periodosComuns), JSON.stringify(['Jul/26']));
+  assert.ok(res.linhas.every((l) => l.dentroTolerancia));
+  approxEqual(res.resumoDivergencia.receitaAbs, 0);
+  approxEqual(res.resumoDivergencia.lucroAbs, 0);
+  console.log('1. Paridade exata CONFERIDO (0,00 diff): OK');
+}
+
+// 2. CMC no snapshot ignorado e contabilizado em cmcIgnoradoSnapshot
+{
+  const studioOmie = [
+    {
+      id: 'c1',
+      empresa_id: '8w7sxfya',
+      empresa_nome: 'Mar Brasil',
+      omie_id: 10,
+      tipo_registro: 'RECEBER',
+      status: 'RECEBIDO',
+      valor_alocado_bruto: 50000,
+      valor_alocado: 50000,
+      sinal: 1,
+      data_registro: '2026-09-05',
+      categoria_nome: 'Receita Bruta de Vendas',
+      conta_dre: 'Receita Bruta de Vendas',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+  ];
+  const ledger = ds.buildUnifiedLedger([], studioOmie, { regime: 'competencia' });
+  const snap = [
+    { Empresa: 'MarBR', ContaDRE: 'Receita Bruta de Vendas', Categoria: 'Receita Bruta de Vendas', 'Set/26': 50000 },
+    { Empresa: 'MarBR', ContaDRE: 'Custo Médio (CMC) das Vendas', Categoria: 'Custo Médio (CMC) das Vendas', 'Set/26': 55000 },
+  ];
+  const res = ds.compareDreStudioWithSnapshot(ledger, snap, {
+    selectedEmpresas: [],
+    excludeSharedExpenses: false,
+    snapshotId: 35,
+    snapshotCreatedAt: null,
+    regime: 'competencia',
+  });
+  assert.strictEqual(res.status, 'CONFERIDO');
+  approxEqual(res.cmcIgnoradoSnapshot, 55000);
+  const custosLine = res.linhas.find((l) => l.key === 'Total Custos Operacionais');
+  approxEqual(custosLine.legacyVal, 0);
+  console.log('2. CMC ignorado no snapshot CSV: OK');
+}
+
+// 3. Dividendos consistente entre consolidado vs individual nos dois lados
+{
+  const studioOmie = [
+    {
+      id: 'd1',
+      empresa_id: '8w7t3s0f',
+      empresa_nome: 'DZM',
+      omie_id: 21,
+      tipo_registro: 'RECEBER',
+      status: 'RECEBIDO',
+      valor_alocado_bruto: 80000,
+      valor_alocado: 80000,
+      sinal: 1,
+      data_registro: '2026-09-10',
+      categoria_nome: 'Receita Bruta de Vendas',
+      conta_dre: 'Receita Bruta de Vendas',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+    {
+      id: 'd2',
+      empresa_id: '8w7t3s0f',
+      empresa_nome: 'DZM',
+      omie_id: 22,
+      tipo_registro: 'PAGAR',
+      status: 'PAGO',
+      valor_alocado_bruto: 40000,
+      valor_alocado: 40000,
+      sinal: -1,
+      data_registro: '2026-09-12',
+      categoria_codigo: '2.03.93',
+      categoria_nome: 'Distribuição de Dividendos',
+      conta_dre: null,
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+  ];
+  const ledger = ds.buildUnifiedLedger([], studioOmie, { regime: 'competencia' });
+  const snap = [
+    { Empresa: 'DZM', ContaDRE: 'Receita Bruta de Vendas', Categoria: 'Receita Bruta de Vendas', 'Set/26': 80000 },
+    { Empresa: 'DZM', ContaDRE: 'Distribuição Lucro', Categoria: 'Distribuição de Dividendos', 'Set/26': 40000 },
+  ];
+
+  const consRes = ds.compareDreStudioWithSnapshot(ledger, snap, {
+    selectedEmpresas: [],
+    excludeSharedExpenses: false,
+    snapshotId: 35,
+    snapshotCreatedAt: null,
+    regime: 'competencia',
+  });
+  const indivRes = ds.compareDreStudioWithSnapshot(ledger, snap, {
+    selectedEmpresas: ['DZM'],
+    excludeSharedExpenses: false,
+    snapshotId: 35,
+    snapshotCreatedAt: null,
+    regime: 'competencia',
+  });
+
+  approxEqual(consRes.linhas.find((l) => l.key === 'FCL após Retiradas dos Sócios').studioVal, 40000);
+  approxEqual(consRes.linhas.find((l) => l.key === 'FCL após Retiradas dos Sócios').legacyVal, 40000);
+  approxEqual(indivRes.linhas.find((l) => l.key === 'FCL após Retiradas dos Sócios').studioVal, 80000);
+  approxEqual(indivRes.linhas.find((l) => l.key === 'FCL após Retiradas dos Sócios').legacyVal, 80000);
+  assert.strictEqual(consRes.status, 'CONFERIDO');
+  assert.strictEqual(indivRes.status, 'CONFERIDO');
+  console.log('3. Regra de Dividendos (Consolidado vs Individual) consistente na paridade: OK');
+}
+
+// 4. Toggle excludeSharedExpenses consistente em ambos os lados
+{
+  const studioOmie = [
+    {
+      id: 'e1',
+      empresa_id: 'g2',
+      empresa_nome: 'G2',
+      omie_id: 31,
+      tipo_registro: 'RECEBER',
+      status: 'RECEBIDO',
+      valor_alocado_bruto: 30000,
+      valor_alocado: 30000,
+      sinal: 1,
+      data_registro: '2026-08-10',
+      categoria_nome: 'Receita Bruta de Vendas',
+      conta_dre: 'Receita Bruta de Vendas',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+    {
+      id: 'e2',
+      empresa_id: 'g2',
+      empresa_nome: 'G2',
+      omie_id: 32,
+      tipo_registro: 'PAGAR',
+      status: 'PAGO',
+      valor_alocado_bruto: 7000,
+      valor_alocado: 7000,
+      sinal: -1,
+      data_registro: '2026-08-12',
+      categoria_nome: 'Despesas Administrativas',
+      conta_dre: 'Despesas Administrativas',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+  ];
+  const ledger = ds.buildUnifiedLedger([], studioOmie, { regime: 'competencia' });
+  const snap = [
+    { Empresa: 'G2', ContaDRE: 'Receita Bruta de Vendas', Categoria: 'Receita Bruta de Vendas', 'Ago/26': 30000 },
+    { Empresa: 'G2', ContaDRE: 'Despesas Administrativas', Categoria: 'Despesas Administrativas', 'Ago/26': 7000 },
+  ];
+  const resSemRateio = ds.compareDreStudioWithSnapshot(ledger, snap, {
+    selectedEmpresas: ['G2'],
+    excludeSharedExpenses: true,
+    snapshotId: 35,
+    snapshotCreatedAt: null,
+    regime: 'competencia',
+  });
+  approxEqual(resSemRateio.linhas.find((l) => l.key === 'Total Despesas Rateadas').studioVal, 0);
+  approxEqual(resSemRateio.linhas.find((l) => l.key === 'Total Despesas Rateadas').legacyVal, 0);
+  approxEqual(resSemRateio.linhas.find((l) => l.key === 'Lucro antes do FCL').studioVal, 30000);
+  assert.strictEqual(resSemRateio.status, 'CONFERIDO');
+  console.log('4. Toggle excludeSharedExpenses consistente na paridade: OK');
+}
+
+// 5. Interseção parcial de meses (Set/26 comum + Out/26 somente Studio)
+{
+  const studioOmie = [
+    {
+      id: 'm1',
+      empresa_id: 'g2',
+      empresa_nome: 'G2',
+      omie_id: 41,
+      tipo_registro: 'RECEBER',
+      status: 'RECEBIDO',
+      valor_alocado_bruto: 40000,
+      valor_alocado: 40000,
+      sinal: 1,
+      data_registro: '2026-09-10',
+      categoria_nome: 'Receita Bruta de Vendas',
+      conta_dre: 'Receita Bruta de Vendas',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+    {
+      id: 'm2',
+      empresa_id: 'g2',
+      empresa_nome: 'G2',
+      omie_id: 42,
+      tipo_registro: 'RECEBER',
+      status: 'RECEBIDO',
+      valor_alocado_bruto: 45000,
+      valor_alocado: 45000,
+      sinal: 1,
+      data_registro: '2026-10-10',
+      categoria_nome: 'Receita Bruta de Vendas',
+      conta_dre: 'Receita Bruta de Vendas',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+  ];
+  const ledger = ds.buildUnifiedLedger([], studioOmie, { regime: 'competencia' });
+  const snap = [
+    { Empresa: 'G2', ContaDRE: 'Receita Bruta de Vendas', Categoria: 'Receita Bruta de Vendas', 'Set/26': 40000 },
+  ];
+  const res = ds.compareDreStudioWithSnapshot(ledger, snap, {
+    selectedEmpresas: ['G2'],
+    excludeSharedExpenses: false,
+    snapshotId: 35,
+    snapshotCreatedAt: null,
+    regime: 'competencia',
+  });
+  assert.strictEqual(JSON.stringify(res.periodosComuns), JSON.stringify(['Set/26']));
+  assert.strictEqual(JSON.stringify(res.periodosSomenteStudio), JSON.stringify(['Out/26']));
+  assert.strictEqual(res.status, 'CONFERIDO');
+  console.log('5. Interseção parcial + meses exclusivos pós-CSV: OK');
+}
+
+// 6. Períodos disjuntos e regime Previsão -> SEM_INTERSECAO
+{
+  const studioOmie = [
+    {
+      id: 's1',
+      empresa_id: 'g2',
+      empresa_nome: 'G2',
+      omie_id: 51,
+      tipo_registro: 'RECEBER',
+      status: 'RECEBIDO',
+      valor_alocado_bruto: 20000,
+      valor_alocado: 20000,
+      sinal: 1,
+      data_registro: '2026-11-10',
+      categoria_nome: 'Receita Bruta de Vendas',
+      conta_dre: 'Receita Bruta de Vendas',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+  ];
+  const ledger = ds.buildUnifiedLedger([], studioOmie, { regime: 'competencia' });
+  const snap = [
+    { Empresa: 'G2', ContaDRE: 'Receita Bruta de Vendas', Categoria: 'Receita Bruta de Vendas', 'Set/26': 40000 },
+  ];
+  const resDisjoint = ds.compareDreStudioWithSnapshot(ledger, snap, {
+    selectedEmpresas: ['G2'],
+    excludeSharedExpenses: false,
+    snapshotId: 35,
+    snapshotCreatedAt: null,
+    regime: 'competencia',
+  });
+  assert.strictEqual(resDisjoint.status, 'SEM_INTERSECAO');
+
+  const resPrevisao = ds.compareDreStudioWithSnapshot(ledger, snap, {
+    selectedEmpresas: [],
+    excludeSharedExpenses: false,
+    snapshotId: 35,
+    snapshotCreatedAt: null,
+    regime: 'previsao',
+  });
+  assert.strictEqual(resPrevisao.status, 'SEM_INTERSECAO');
+  console.log('6. Sem interseção e regime Previsão -> SEM_INTERSECAO: OK');
+}
+
+// 7. Detecção de DIVERGENCIA e tolerância a snapshot vazio
+{
+  const studioOmie = [
+    {
+      id: 'x1',
+      empresa_id: 'conectius',
+      empresa_nome: 'Conectius',
+      omie_id: 61,
+      tipo_registro: 'RECEBER',
+      status: 'RECEBIDO',
+      valor_alocado_bruto: 20000,
+      valor_alocado: 20000,
+      sinal: 1,
+      data_registro: '2026-07-10',
+      categoria_nome: 'Receita Bruta de Vendas',
+      conta_dre: 'Receita Bruta de Vendas',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+  ];
+  const ledger = ds.buildUnifiedLedger([], studioOmie, { regime: 'competencia' });
+  const snapDiv = [
+    { Empresa: 'Conectius', ContaDRE: 'Receita Bruta de Vendas', Categoria: 'Receita Bruta de Vendas', 'Jul/26': 16000 },
+  ];
+  const resDiv = ds.compareDreStudioWithSnapshot(ledger, snapDiv, {
+    selectedEmpresas: ['Conectius'],
+    excludeSharedExpenses: false,
+    snapshotId: 35,
+    snapshotCreatedAt: null,
+    regime: 'competencia',
+  });
+  assert.strictEqual(resDiv.status, 'DIVERGENCIA');
+  approxEqual(resDiv.resumoDivergencia.receitaAbs, 4000);
+  approxEqual(resDiv.resumoDivergencia.receitaPct, 25);
+
+  const resEmptySnap = ds.compareDreStudioWithSnapshot(ledger, [], {
+    selectedEmpresas: [],
+    excludeSharedExpenses: false,
+    snapshotId: null,
+    snapshotCreatedAt: null,
+    regime: 'competencia',
+  });
+  assert.strictEqual(resEmptySnap.status, 'SEM_INTERSECAO');
+  console.log('7. Detecção de DIVERGENCIA + snapshot vazio: OK');
+}
+
+console.log('ALL DRE STUDIO PARITY TESTS PASSED (7/7)!');

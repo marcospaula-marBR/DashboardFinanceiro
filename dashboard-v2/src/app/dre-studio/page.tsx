@@ -22,6 +22,7 @@ import type {
   DreStudioDimensionKey,
   DreStudioDrillStep,
   DreStudioLedgerResponse,
+  DreStudioParityResponse,
   DreStudioPivotRow,
   DreStudioRegime,
   DreStudioSavedView,
@@ -37,6 +38,8 @@ import { ConciliacaoPanel } from '@/components/dre-studio/ConciliacaoPanel';
 import { IndicadoresPanel } from '@/components/dre-studio/IndicadoresPanel';
 import { LedgerTable } from '@/components/dre-studio/LedgerTable';
 import { SavedViewsModal } from '@/components/dre-studio/SavedViewsModal';
+import { ParityBadge } from '@/components/dre-studio/ParityBadge';
+import { ParityPanel } from '@/components/dre-studio/ParityPanel';
 import {
   DIMENSION_LABELS,
   READY_TEMPLATES,
@@ -44,7 +47,7 @@ import {
   type ReadyTemplateMeta,
 } from '@/components/dre-studio/formatters';
 
-type WorkspaceTab = 'canvas' | 'dre' | 'conciliacao' | 'indicadores' | 'lancamentos';
+type WorkspaceTab = 'canvas' | 'dre' | 'conciliacao' | 'indicadores' | 'lancamentos' | 'validacao';
 
 const EMPRESAS_LIST = ['Mar Brasil', 'DZM', 'G2', 'Conectius', 'Ybox'];
 const SAVED_VIEWS_STORAGE_KEY = 'dre_studio_saved_views_v1';
@@ -103,6 +106,10 @@ export default function DreStudioPage() {
   const [ledgerData, setLedgerData] = useState<DreStudioLedgerResponse | null>(null);
   const [ledgerLoading, setLedgerLoading] = useState<boolean>(false);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
+
+  const [parityData, setParityData] = useState<DreStudioParityResponse | null>(null);
+  const [parityLoading, setParityLoading] = useState<boolean>(false);
+  const [parityError, setParityError] = useState<string | null>(null);
 
   // Carregar visões salvas do localStorage
   useEffect(() => {
@@ -226,9 +233,47 @@ export default function DreStudioPage() {
     ledgerPage,
   ]);
 
+  const fetchParity = useCallback(
+    async (forceRefresh = false) => {
+      setParityLoading(true);
+      setParityError(null);
+      try {
+        const res = await fetch('/api/dre-studio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'parity',
+            regime,
+            valueMode,
+            dateStart,
+            dateEnd,
+            empresas,
+            excludeSharedExpenses,
+            conciliadoFilter,
+            refresh: forceRefresh,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          throw new Error(json?.error || 'Falha ao executar validação paralela com /dre.');
+        }
+        setParityData(json as DreStudioParityResponse);
+      } catch (err) {
+        setParityError(err instanceof Error ? err.message : 'Erro desconhecido na validação paralela.');
+      } finally {
+        setParityLoading(false);
+      }
+    },
+    [regime, valueMode, dateStart, dateEnd, empresas, excludeSharedExpenses, conciliadoFilter]
+  );
+
   useEffect(() => {
     fetchSummary(false);
   }, [fetchSummary]);
+
+  useEffect(() => {
+    fetchParity(false);
+  }, [fetchParity]);
 
   useEffect(() => {
     if (activeTab === 'lancamentos') {
@@ -436,6 +481,12 @@ export default function DreStudioPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              <ParityBadge
+                parity={parityData}
+                loading={parityLoading}
+                onClick={() => setActiveTab('validacao')}
+              />
+
               <button
                 type="button"
                 onClick={() => setShowFiltersBar((prev) => !prev)}
@@ -465,7 +516,10 @@ export default function DreStudioPage() {
 
               <button
                 type="button"
-                onClick={() => fetchSummary(true)}
+                onClick={() => {
+                  fetchSummary(true);
+                  fetchParity(true);
+                }}
                 disabled={summaryLoading}
                 className="inline-flex min-h-[44px] items-center justify-center rounded-md border border-stone-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-stone-50 disabled:opacity-50"
                 title="Atualizar dados e limpar cache"
@@ -737,6 +791,7 @@ export default function DreStudioPage() {
                     { id: 'conciliacao', label: 'Conciliação' },
                     { id: 'indicadores', label: 'Indicadores' },
                     { id: 'lancamentos', label: 'Lançamentos' },
+                    { id: 'validacao', label: 'Validação (/dre)' },
                   ] as const
                 ).map((t) => (
                   <button
@@ -978,6 +1033,19 @@ export default function DreStudioPage() {
                 page={ledgerPage}
                 onPageChange={setLedgerPage}
                 onRetry={fetchLedger}
+              />
+            )}
+
+            {activeTab === 'validacao' && (
+              <ParityPanel
+                parity={parityData}
+                loading={parityLoading}
+                error={parityError}
+                onRetry={() => fetchParity(true)}
+                onSelectEmpresa={(emp) => {
+                  setEmpresas([emp]);
+                  setLedgerPage(1);
+                }}
               />
             )}
           </section>

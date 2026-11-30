@@ -9,6 +9,7 @@ import {
   calculateConciliacaoResumo,
   calculateDreGerencial,
   calculateIndicadores,
+  compareDreStudioWithSnapshot,
   comparePeriodoLabels,
   COMPANY_CONFIGS,
   filterUnifiedLedger,
@@ -24,6 +25,7 @@ import type {
   DreStudioSummaryResponse,
   DreStudioValueMode,
   LancamentoUnificado,
+  RawDreSnapshotRow,
   RawManualDreRow,
   RawOmieStudioRow,
 } from '@/types/dre-studio';
@@ -82,14 +84,53 @@ interface CacheEntry<T> {
 
 const MANUAL_TTL_MS = 5 * 60 * 1000;
 const OMIE_TTL_MS = 90 * 1000;
+const SNAPSHOT_TTL_MS = 30 * 60 * 1000;
 const MAX_OMIE_CACHE_KEYS = 10;
 
 let manualCache: CacheEntry<RawManualDreRow[]> | null = null;
 const omieSliceCache = new Map<string, CacheEntry<RawOmieStudioRow[]>>();
+let snapshotCache: CacheEntry<{
+  id: number | null;
+  createdAt: string | null;
+  rawData: RawDreSnapshotRow[];
+}> | null = null;
 
 function clearCaches() {
   manualCache = null;
   omieSliceCache.clear();
+  snapshotCache = null;
+}
+
+async function fetchLatestDreSnapshot(forceRefresh: boolean): Promise<{
+  id: number | null;
+  createdAt: string | null;
+  rawData: RawDreSnapshotRow[];
+  cached: boolean;
+}> {
+  const now = Date.now();
+  if (!forceRefresh && snapshotCache && snapshotCache.expiresAt > now) {
+    return { ...snapshotCache.data, cached: true };
+  }
+
+  const { data, error } = await supabase
+    .from('dre_snapshots')
+    .select('id, created_at, raw_data')
+    .order('id', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Erro ao ler dre_snapshots: ${error.message}`);
+  }
+
+  const resolved = {
+    id: data?.id ? Number(data.id) : null,
+    createdAt: data?.created_at ? String(data.created_at) : null,
+    rawData: Array.isArray(data?.raw_data) ? (data.raw_data as RawDreSnapshotRow[]) : [],
+  };
+
+  snapshotCache = { expiresAt: now + SNAPSHOT_TTL_MS, data: resolved };
+  return { ...resolved, cached: false };
 }
 
 function defaultDateRange(): { start: string; end: string } {
@@ -299,7 +340,7 @@ async function enrichLedgerPageWithDetails(items: LancamentoUnificado[]): Promis
 }
 
 interface ParsedRequestParams {
-  mode: 'summary' | 'ledger';
+  mode: 'summary' | 'ledger' | 'parity';
   regime: DreStudioRegime;
   valueMode: DreStudioValueMode;
   dateStart: string;
@@ -354,7 +395,7 @@ function parseParamsFromObject(obj: Record<string, unknown>): ParsedRequestParam
   const pageSize = Math.min(100, Math.max(10, Number(obj.pageSize || 50) || 50));
 
   return {
-    mode: obj.mode === 'ledger' ? 'ledger' : 'summary',
+    mode: obj.mode === 'ledger' ? 'ledger' : obj.mode === 'parity' ? 'parity' : 'summary',
     regime,
     valueMode,
     dateStart,
@@ -422,6 +463,20 @@ async function executeDreStudio(params: ParsedRequestParams) {
       items: enrichedItems,
     };
     return ledgerResponse;
+  }
+
+  if (params.mode === 'parity') {
+    const snap = await fetchLatestDreSnapshot(params.refresh);
+    const concResumo = calculateConciliacaoResumo(filtered);
+    return compareDreStudioWithSnapshot(filtered, snap.rawData, {
+      selectedEmpresas: params.empresas,
+      excludeSharedExpenses: params.excludeSharedExpenses,
+      snapshotId: snap.id,
+      snapshotCreatedAt: snap.createdAt,
+      conciliacaoPctValor: concResumo.pctValor,
+      regime: params.regime,
+      cached: manualRes.cached && omieRes.cached && snap.cached,
+    });
   }
 
   const dre = calculateDreGerencial(filtered, {

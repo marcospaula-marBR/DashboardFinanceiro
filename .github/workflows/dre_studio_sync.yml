@@ -1,0 +1,72 @@
+name: DRE Studio Omie Isolated Sync
+
+on:
+  schedule:
+    # Roda 2x ao dia em horario defasado (30 min apos o sync legado) para evitar colisao SOAP Client-8020
+    - cron: '30 9,21 * * *'
+  workflow_dispatch:
+    inputs:
+      empresa:
+        description: 'Empresa alvo (all, Mar Brasil, DZM, G2, Conectius)'
+        required: false
+        default: 'all'
+      days:
+        description: 'Janela incremental em dias (ex: 30). Vazio sincroniza desde a data de corte'
+        required: false
+        default: '30'
+      skip_extrato:
+        description: 'Preservar conciliacoes existentes sem consultar ListarExtrato'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  sync_dre_studio:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run DRE Studio Isolated Sync
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          OMIE_APP_1_KEY: ${{ secrets.OMIE_APP_1_KEY }}
+          OMIE_APP_1_SECRET: ${{ secrets.OMIE_APP_1_SECRET }}
+          OMIE_APP_1_EMPRESA_ID: ${{ secrets.OMIE_APP_1_EMPRESA_ID }}
+          OMIE_APP_1_EMPRESA_NOME: ${{ secrets.OMIE_APP_1_EMPRESA_NOME }}
+          OMIE_APP_2_KEY: ${{ secrets.OMIE_APP_2_KEY }}
+          OMIE_APP_2_SECRET: ${{ secrets.OMIE_APP_2_SECRET }}
+          OMIE_APP_2_EMPRESA_ID: ${{ secrets.OMIE_APP_2_EMPRESA_ID }}
+          OMIE_APP_2_EMPRESA_NOME: ${{ secrets.OMIE_APP_2_EMPRESA_NOME }}
+          OMIE_APP_KEY_MARBRASIL: ${{ secrets.OMIE_APP_KEY_MARBRASIL }}
+          OMIE_APP_SECRET_MARBRASIL: ${{ secrets.OMIE_APP_SECRET_MARBRASIL }}
+          OMIE_APP_KEY_DZM: ${{ secrets.OMIE_APP_KEY_DZM }}
+          OMIE_APP_SECRET_DZM: ${{ secrets.OMIE_APP_SECRET_DZM }}
+          OMIE_APP_KEY_G2: ${{ secrets.OMIE_APP_KEY_G2 }}
+          OMIE_APP_SECRET_G2: ${{ secrets.OMIE_APP_SECRET_G2 }}
+          OMIE_APP_KEY_CONECTIUS: ${{ secrets.OMIE_APP_KEY_CONECTIUS }}
+          OMIE_APP_SECRET_CONECTIUS: ${{ secrets.OMIE_APP_SECRET_CONECTIUS }}
+        shell: bash
+        run: |
+          EMPRESA="${{ github.event.inputs.empresa || 'all' }}"
+          DAYS_INPUT="${{ github.event.inputs.days || '30' }}"
+          DAYS_FLAG=""
+          if [ -n "$DAYS_INPUT" ]; then
+            DAYS_FLAG="--days $DAYS_INPUT"
+          fi
+          EXTRATO_FLAG=""
+          if [ "${{ github.event.inputs.skip_extrato }}" = "true" ]; then
+            EXTRATO_FLAG="--skip-extrato"
+          fi
+          python sync_dre_studio.py --empresa "$EMPRESA" $DAYS_FLAG $EXTRATO_FLAG

@@ -16,6 +16,7 @@ function loadDreStudioModules() {
     { key: './dre-gerencial.engine', file: path.join(baseDir, 'dre-gerencial.engine.ts') },
     { key: './indicadores.engine', file: path.join(baseDir, 'indicadores.engine.ts') },
     { key: './pivot.engine', file: path.join(baseDir, 'pivot.engine.ts') },
+    { key: './parity.engine', file: path.join(baseDir, 'parity.engine.ts') },
     { key: './index', file: path.join(baseDir, 'index.ts') },
   ];
 

@@ -348,5 +348,85 @@ export interface DreStudioSavedView {
   drillPath: DreStudioDrillStep[];
   conciliadoFilter: DreStudioConciliacaoFilter;
   chartType: DreStudioChartType;
-  activeTab: 'canvas' | 'dre' | 'conciliacao' | 'indicadores' | 'lancamentos';
+  activeTab: 'canvas' | 'dre' | 'conciliacao' | 'indicadores' | 'lancamentos' | 'validacao';
+}
+
+export type DreStudioParityStatus =
+  | 'CONFERIDO'
+  | 'CONFERIDO_COM_RESSALVAS'
+  | 'DIVERGENCIA'
+  | 'SEM_INTERSECAO';
+
+export type RawDreSnapshotRow = Record<string, string | number | null | undefined>;
+
+export interface DreStudioParityLine {
+  key: string;
+  titulo: string;
+  studioVal: number;
+  legacyVal: number;
+  diffAbs: number;
+  diffPct: number | null;
+  dentroTolerancia: boolean;
+  destaque?: boolean;
+}
+
+export interface DreStudioParityCompanyRow {
+  empresa: string;
+  receitaStudio: number;
+  receitaLegacy: number;
+  diffReceitaAbs: number;
+  lucroStudio: number;
+  lucroLegacy: number;
+  diffLucroAbs: number;
+  fclStudio: number;
+  fclLegacy: number;
+  diffFclAbs: number;
+  fclPosStudio: number;
+  fclPosLegacy: number;
+  diffFclPosAbs: number;
+  status: DreStudioParityStatus;
+}
+
+export interface DreStudioParityMonthRow {
+  periodo: string;
+  receitaStudio: number;
+  receitaLegacy: number;
+  diffReceitaAbs: number;
+  lucroStudio: number;
+  lucroLegacy: number;
+  diffLucroAbs: number;
+  fclStudio: number;
+  fclLegacy: number;
+  diffFclAbs: number;
+}
+
+export interface DreStudioReadinessItem {
+  id: string;
+  label: string;
+  ok: boolean;
+  detalhe: string;
+}
+
+export interface DreStudioParityResponse {
+  status: DreStudioParityStatus;
+  snapshotId: number | null;
+  snapshotCreatedAt: string | null;
+  periodosComuns: string[];
+  periodosSomenteStudio: string[];
+  cmcIgnoradoSnapshot: number;
+  toleranciaReais: number;
+  resumoDivergencia: {
+    receitaAbs: number;
+    receitaPct: number | null;
+    lucroAbs: number;
+    fclAbs: number;
+    fclPosAbs: number;
+  };
+  linhas: DreStudioParityLine[];
+  porEmpresa: DreStudioParityCompanyRow[];
+  porMes: DreStudioParityMonthRow[];
+  observacoes: string[];
+  checklistProntidao: DreStudioReadinessItem[];
+  cached: boolean;
+  generatedAt: string;
 }
