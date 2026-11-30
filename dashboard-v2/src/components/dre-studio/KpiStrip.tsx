@@ -1,0 +1,261 @@
+'use client';
+
+import React from 'react';
+import {
+  ArrowDownRight,
+  ArrowUpRight,
+  CheckCircle2,
+  Landmark,
+  ShieldAlert,
+  TrendingUp,
+  Wallet,
+} from 'lucide-react';
+import type {
+  DreGerencialResult,
+  DreStudioConciliacaoResumo,
+  DreStudioIndicador,
+} from '@/types/dre-studio';
+import { formatBrl, formatPercent } from './formatters';
+
+interface KpiStripProps {
+  dre: DreGerencialResult;
+  conciliacao: DreStudioConciliacaoResumo;
+  indicadores: DreStudioIndicador[];
+  loading?: boolean;
+  onOpenConciliacao?: () => void;
+  onOpenDre?: () => void;
+}
+
+export function KpiStrip({
+  dre,
+  conciliacao,
+  indicadores,
+  loading = false,
+  onOpenConciliacao,
+  onOpenDre,
+}: KpiStripProps) {
+  const receitaOp = dre.totais['Total Entradas Operacionais'] || 0;
+  const lucroAntesFcl = dre.totais['Lucro antes do FCL'] || 0;
+  const fcl = dre.totais['Fluxo de Caixa Livre FCL'] || 0;
+  const fclApos = dre.totais['FCL após Retiradas dos Sócios'] || 0;
+  const impostos = dre.totais['Total de Impostos'] || 0;
+  const custos = dre.totais['Total Custos Operacionais'] || 0;
+  const despesas = dre.totais['Total Despesas Rateadas'] || 0;
+  const saidasOp = impostos + custos + despesas;
+
+  const margemLucro = dre.totais['Margem s/ Receita'] || 0;
+  const margemFcl = dre.totais['FCL s/ Receita'] || 0;
+  const momInd = indicadores.find((i) => i.id === 'variacao_mom_receita');
+  const margemBrutaInd = indicadores.find((i) => i.id === 'margem_bruta');
+
+  const fclB = dre.fclBreakdown;
+
+  if (loading) {
+    return (
+      <div className="flex gap-3 overflow-x-auto pb-1 no-scrollbar xl:grid xl:grid-cols-6">
+        {Array.from({ length: 6 }).map((_, idx) => (
+          <div
+            key={idx}
+            className="min-w-[230px] flex-1 animate-pulse rounded-lg border border-stone-200 bg-white p-3.5"
+          >
+            <div className="h-3 w-24 rounded bg-stone-200" />
+            <div className="mt-2.5 h-6 w-32 rounded bg-stone-200" />
+            <div className="mt-2 h-3 w-28 rounded bg-stone-100" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-1 no-scrollbar xl:grid xl:grid-cols-6">
+      {/* 1. Receita Operacional */}
+      <button
+        type="button"
+        onClick={onOpenDre}
+        className="min-w-[232px] flex-1 snap-start rounded-lg border border-stone-200 bg-white p-3.5 text-left transition-colors hover:border-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+            Receita Operacional
+          </span>
+          <TrendingUp className="h-4 w-4 text-emerald-700" />
+        </div>
+        <div className="mt-1.5 text-lg font-bold tracking-tight text-slate-900 tabular-nums sm:text-xl">
+          {formatBrl(receitaOp)}
+        </div>
+        <div className="mt-1.5 flex items-center gap-1 text-[11px] text-stone-600 tabular-nums">
+          {momInd && momInd.variacaoPct !== null && momInd.variacaoPct !== undefined ? (
+            <>
+              {momInd.variacaoPct >= 0 ? (
+                <ArrowUpRight className="h-3.5 w-3.5 text-emerald-700" />
+              ) : (
+                <ArrowDownRight className="h-3.5 w-3.5 text-red-700" />
+              )}
+              <span
+                className={
+                  momInd.variacaoPct >= 0 ? 'font-semibold text-emerald-700' : 'font-semibold text-red-700'
+                }
+              >
+                {formatPercent(momInd.variacaoPct, true)}
+              </span>
+              <span className="truncate text-stone-500">({momInd.detalhe})</span>
+            </>
+          ) : (
+            <span className="text-stone-500">Bruta + Indiretas</span>
+          )}
+        </div>
+      </button>
+
+      {/* 2. Custos + Impostos + Despesas */}
+      <button
+        type="button"
+        onClick={onOpenDre}
+        className="min-w-[232px] flex-1 snap-start rounded-lg border border-stone-200 bg-white p-3.5 text-left transition-colors hover:border-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+            Saídas Operacionais
+          </span>
+          {dre.excludeSharedExpenses && (
+            <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+              Sem Rateio
+            </span>
+          )}
+        </div>
+        <div className="mt-1.5 text-lg font-bold tracking-tight text-red-800 tabular-nums sm:text-xl">
+          {formatBrl(saidasOp)}
+        </div>
+        <div className="mt-1.5 text-[11px] text-stone-600 tabular-nums">
+          Margem Bruta:{' '}
+          <span className="font-semibold text-slate-800">
+            {formatPercent(margemBrutaInd?.valor)}
+          </span>
+        </div>
+      </button>
+
+      {/* 3. Lucro antes do FCL */}
+      <button
+        type="button"
+        onClick={onOpenDre}
+        className="min-w-[232px] flex-1 snap-start rounded-lg border border-stone-200 bg-white p-3.5 text-left transition-colors hover:border-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+            Lucro antes do FCL
+          </span>
+          <span
+            className={`rounded px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+              margemLucro >= 0
+                ? 'bg-emerald-50 text-emerald-800'
+                : 'bg-red-50 text-red-800'
+            }`}
+          >
+            {formatPercent(margemLucro)}
+          </span>
+        </div>
+        <div
+          className={`mt-1.5 text-lg font-bold tracking-tight tabular-nums sm:text-xl ${
+            lucroAntesFcl >= 0 ? 'text-slate-900' : 'text-red-700'
+          }`}
+        >
+          {formatBrl(lucroAntesFcl)}
+        </div>
+        <div className="mt-1.5 truncate text-[11px] text-stone-500">
+          Sem dividendos, mútuos e interm.
+        </div>
+      </button>
+
+      {/* 4. Fluxo de Caixa Livre (FCL) */}
+      <button
+        type="button"
+        onClick={onOpenDre}
+        className="min-w-[232px] flex-1 snap-start rounded-lg border border-stone-200 bg-white p-3.5 text-left transition-colors hover:border-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+            Fluxo de Caixa Livre (FCL)
+          </span>
+          <Wallet className="h-4 w-4 text-slate-700" />
+        </div>
+        <div
+          className={`mt-1.5 text-lg font-bold tracking-tight tabular-nums sm:text-xl ${
+            fcl >= 0 ? 'text-emerald-800' : 'text-red-700'
+          }`}
+        >
+          {formatBrl(fcl)}
+        </div>
+        <div className="mt-1.5 truncate text-[11px] text-stone-600 tabular-nums">
+          {formatPercent(margemFcl)} s/ Rec · +Entr {formatBrl(fclB.totalOutrasEntradas, true)}
+        </div>
+      </button>
+
+      {/* 5. FCL após Retiradas dos Sócios (padrão oficial DRE Gerencial) */}
+      <button
+        type="button"
+        onClick={onOpenDre}
+        className="min-w-[248px] flex-1 snap-start rounded-lg border border-stone-300 bg-stone-50/70 p-3.5 text-left transition-colors hover:border-stone-500 focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+        title={`Retiradas consideradas (${dre.isConsolidado ? 'Consolidado' : 'Individual'}): Dividendos ${formatBrl(fclB.dividendosConsiderados)} + Intermediação ${formatBrl(fclB.intermediacaoSaidas)} + Mútuos ${formatBrl(fclB.mutuoSaidas)}`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-700">
+            FCL Pós-Retiradas
+          </span>
+          <Landmark className="h-4 w-4 text-amber-700" />
+        </div>
+        <div
+          className={`mt-1.5 text-lg font-bold tracking-tight tabular-nums sm:text-xl ${
+            fclApos >= 0 ? 'text-slate-900' : 'text-red-700'
+          }`}
+        >
+          {formatBrl(fclApos)}
+        </div>
+        <div className="mt-1.5 truncate text-[11px] text-stone-600 tabular-nums">
+          Retiradas: {formatBrl(fclB.totalRetiradas, true)}{' '}
+          <span className="text-stone-500">
+            ({dre.isConsolidado ? 'c/ Divid.' : 'Indiv. sem Divid.'})
+          </span>
+        </div>
+      </button>
+
+      {/* 6. Conciliação Bancária Real (Omie Extrato) */}
+      <button
+        type="button"
+        onClick={onOpenConciliacao}
+        className="min-w-[232px] flex-1 snap-start rounded-lg border border-stone-200 bg-white p-3.5 text-left transition-colors hover:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+            Conciliação Omie
+          </span>
+          {conciliacao.pendentesQtd > 0 ? (
+            <ShieldAlert className="h-4 w-4 text-amber-700" />
+          ) : (
+            <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+          )}
+        </div>
+        <div className="mt-1.5 flex items-baseline gap-2">
+          <span className="text-lg font-bold tracking-tight text-slate-900 tabular-nums sm:text-xl">
+            {conciliacao.totalElegiveis > 0 ? formatPercent(conciliacao.pctValor) : 'Histórico'}
+          </span>
+          {conciliacao.totalElegiveis > 0 && (
+            <span className="text-[11px] text-stone-500 tabular-nums">
+              ({conciliacao.conciliadosQtd}/{conciliacao.totalElegiveis})
+            </span>
+          )}
+        </div>
+        <div className="mt-1.5 truncate text-[11px] text-stone-600 tabular-nums">
+          {conciliacao.pendentesQtd > 0 ? (
+            <span className="font-medium text-amber-800">
+              {conciliacao.pendentesQtd} pendente(s) · {formatBrl(conciliacao.valorPendente, true)}
+            </span>
+          ) : conciliacao.totalElegiveis > 0 ? (
+            <span className="font-medium text-emerald-800">100% conciliado no extrato</span>
+          ) : (
+            <span>Período em base fixa</span>
+          )}
+        </div>
+      </button>
+    </div>
+  );
+}

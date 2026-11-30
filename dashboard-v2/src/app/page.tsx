@@ -10,7 +10,8 @@ import {
   Landmark,
   WalletCards,
   Tv,
-  CheckSquare
+  CheckSquare,
+  Layers
 } from "lucide-react";
 
 export const metadata: Metadata = {
@@ -21,6 +22,7 @@ export const metadata: Metadata = {
 const SATELLITES = [
   { href: "/minhas-atividades", icon: CheckSquare, title: "Portal da Equipe", sub: "Minhas Atividades & Notificações" },
   { href: "/lousa-operacional", icon: Tv, title: "Lousa Operacional", sub: "War Room Modo TV" },
+  { href: "/dre-studio", icon: Layers, title: "DRE Studio", sub: "Unificado • Interativo • Conciliação" },
   { href: "/dre", icon: TrendingUp, title: "DRE Gerencial", sub: "Visão Financeira" },
   { href: "/dre-painel", icon: TrendingUp, title: "DRE Multivisão", sub: "Competência • Caixa • Previsão" },
   { href: "/dre-caixa", icon: WalletCards, title: "DRE-Caixa", sub: "Regime de Pagamentos" },
