@@ -18,6 +18,7 @@ function loadDreStudioModules() {
     { key: './indicadores.engine', file: path.join(baseDir, 'indicadores.engine.ts') },
     { key: './pivot.engine', file: path.join(baseDir, 'pivot.engine.ts') },
     { key: './parity.engine', file: path.join(baseDir, 'parity.engine.ts') },
+    { key: './calculator.engine', file: path.join(baseDir, 'calculator.engine.ts') },
     { key: './index', file: path.join(baseDir, 'index.ts') },
     { key: './formatters', file: formattersPath },
   ];
@@ -872,4 +873,118 @@ console.log('Running dre-studio-engine unit tests...');
   console.log('15. Dimensão e gráfico iniciais ao selecionar filtros no Canvas vazio: OK');
 }
 
-console.log('ALL DRE STUDIO ENGINE TESTS PASSED (15/15)!');
+// 16. Calculadora Express (entradas, saídas, misto, negativo, vazio e sincronização ao vivo)
+{
+  // Caso vazio e zerado
+  const emptySum = ds.computeExpressCalculator([]);
+  assert.strictEqual(emptySum.count, 0);
+  assert.strictEqual(emptySum.finalDisplayTotal, 0);
+
+  const zeroSum = ds.computeExpressCalculator([
+    { id: 'z1', title: 'Zero', value: 0, type: 'entrada', source: 'dre' },
+  ]);
+  assert.strictEqual(zeroSum.finalDisplayTotal, 0);
+
+  // Somente saídas acumula valor positivo (total desembolsado)
+  const onlySaidas = ds.computeExpressCalculator([
+    { id: 'dre-Impostos', title: 'Impostos', value: 1500.5, type: 'saida', source: 'dre' },
+    { id: 'dre-CLTs', title: 'CLTs', value: 4200.25, type: 'saida', source: 'dre' },
+  ]);
+  assert.strictEqual(onlySaidas.isMixed, false);
+  approxEqual(onlySaidas.finalDisplayTotal, 5700.75);
+
+  // Somente entradas (incluindo subtotal negativo)
+  const negEntrada = ds.computeExpressCalculator([
+    { id: 'card-lucro', title: 'Lucro antes do FCL', value: -3200, type: 'entrada', source: 'card' },
+  ]);
+  approxEqual(negEntrada.finalDisplayTotal, -3200);
+
+  // Misto (Entradas - Saídas) + Soma Absoluta
+  const mixed = ds.computeExpressCalculator([
+    { id: 'card-receita', title: 'Receita Operacional', value: 10000, type: 'entrada', source: 'card' },
+    { id: 'dre-CLTs', title: 'CLTs', value: 3500, type: 'saida', source: 'dre' },
+  ]);
+  assert.strictEqual(mixed.isMixed, true);
+  approxEqual(mixed.totalSumAbs, 13500);
+  approxEqual(mixed.runningTotal, 6500);
+  approxEqual(mixed.finalDisplayTotal, 6500);
+
+  // getDreLineCalcType
+  assert.strictEqual(ds.getDreLineCalcType({ sinalDisplay: 1 }), 'entrada');
+  assert.strictEqual(ds.getDreLineCalcType({ sinalDisplay: 0 }), 'entrada');
+  assert.strictEqual(ds.getDreLineCalcType({ sinalDisplay: -1 }), 'saida');
+
+  // syncCalcItemsWithLiveData atualiza cards, linhas DRE e linhas Pivot ao vivo
+  const fakeDre = {
+    linhas: [],
+    totais: {
+      'Total Entradas Operacionais': 25000,
+      'Total de Impostos': 2000,
+      'Total Custos Operacionais': 5000,
+      'Total Despesas Rateadas': 3000,
+      'Lucro antes do FCL': 15000,
+      'Fluxo de Caixa Livre FCL': 16000,
+      'FCL após Retiradas dos Sócios': 14000,
+      CLTs: 4500,
+    },
+    mensal: {},
+    periodos: [],
+    isConsolidado: true,
+    excludeSharedExpenses: false,
+    fclBreakdown: {
+      lucroAntesFcl: 15000,
+      outrasEntradasOperacionais: 1000,
+      intermediacaoReceitas: 0,
+      mutuoEntradas: 0,
+      totalOutrasEntradas: 1000,
+      totalInvestimentos: 0,
+      fcl: 16000,
+      dividendosTotal: 2000,
+      dividendosConsiderados: 2000,
+      intermediacaoSaidas: 0,
+      mutuoSaidas: 0,
+      totalRetiradas: 2000,
+      fclAposRetiradas: 14000,
+    },
+  };
+  const fakePivot = [
+    {
+      dimension: 'projeto',
+      key: 'Galpão Ribeirópolis - 643',
+      label: 'Galpão Ribeirópolis - 643',
+      entradas: 0,
+      saidas: 8542.28,
+      liquido: -8542.28,
+      qtd: 10,
+      conciliadosQtd: 10,
+      pendentesQtd: 0,
+      historicoQtd: 0,
+      valorConciliado: 8542.28,
+      valorPendente: 0,
+      pctConciliado: 100,
+      participacaoPct: 50,
+      hasHistoricalOnly: false,
+    },
+  ];
+  const initialSelection = [
+    { id: 'card-saidas', title: 'Saídas Operacionais', value: 1, type: 'saida', source: 'card' },
+    { id: 'dre-CLTs', title: 'CLTs', value: 2, type: 'saida', source: 'dre', syncKey: 'CLTs' },
+    {
+      id: 'pivot-projeto-Galpão Ribeirópolis - 643',
+      title: 'Galpão Ribeirópolis - 643',
+      value: 3,
+      type: 'saida',
+      source: 'pivot',
+      syncKey: 'Galpão Ribeirópolis - 643',
+      pivotDimension: 'projeto',
+    },
+  ];
+  const synced = ds.syncCalcItemsWithLiveData(initialSelection, fakeDre, fakePivot, 'projeto');
+  approxEqual(synced[0].value, 10000);
+  approxEqual(synced[1].value, 4500);
+  approxEqual(synced[2].value, 8542.28);
+
+  console.log('16. Calculadora Express (motor puro + sincronização ao vivo): OK');
+}
+
+console.log('ALL DRE STUDIO ENGINE TESTS PASSED (16/16)!');

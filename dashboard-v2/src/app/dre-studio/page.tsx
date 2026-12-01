@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { APP_VERSION } from '@/version';
 import type {
+  DreStudioCalcItem,
   DreStudioChartType,
   DreStudioConciliacaoFilter,
   DreStudioDimensionFilters,
@@ -30,6 +31,7 @@ import type {
   DreStudioSummaryResponse,
   DreStudioValueMode,
 } from '@/types/dre-studio';
+import { syncCalcItemsWithLiveData } from '@/services/dre-studio/calculator.engine';
 import { KpiStrip } from '@/components/dre-studio/KpiStrip';
 import { LibraryPanel } from '@/components/dre-studio/LibraryPanel';
 import { ChartFactory } from '@/components/dre-studio/ChartFactory';
@@ -41,6 +43,7 @@ import { LedgerTable } from '@/components/dre-studio/LedgerTable';
 import { SavedViewsModal } from '@/components/dre-studio/SavedViewsModal';
 import { ParityBadge } from '@/components/dre-studio/ParityBadge';
 import { ParityPanel } from '@/components/dre-studio/ParityPanel';
+import { ExpressCalculator } from '@/components/dre-studio/ExpressCalculator';
 import {
   DIMENSION_LABELS,
   READY_TEMPLATES,
@@ -102,6 +105,18 @@ export default function DreStudioPage() {
   const [savedViewsOpen, setSavedViewsOpen] = useState<boolean>(false);
   const [savedViews, setSavedViews] = useState<DreStudioSavedView[]>([]);
   const [isDragOverCanvas, setIsDragOverCanvas] = useState<boolean>(false);
+  const [selectedCalcItems, setSelectedCalcItems] = useState<DreStudioCalcItem[]>([]);
+
+  const handleToggleCalcItem = useCallback((item: DreStudioCalcItem) => {
+    setSelectedCalcItems((prev) => {
+      const exists = prev.some((i) => i.id === item.id);
+      return exists ? prev.filter((i) => i.id !== item.id) : [...prev, item];
+    });
+  }, []);
+
+  const handleClearCalcItems = useCallback(() => {
+    setSelectedCalcItems([]);
+  }, []);
 
   // Dados da API low-egress
   const [summaryData, setSummaryData] = useState<DreStudioSummaryResponse | null>(null);
@@ -115,6 +130,17 @@ export default function DreStudioPage() {
   const [parityData, setParityData] = useState<DreStudioParityResponse | null>(null);
   const [parityLoading, setParityLoading] = useState<boolean>(false);
   const [parityError, setParityError] = useState<string | null>(null);
+
+  const syncedCalcItems = useMemo(
+    () =>
+      syncCalcItemsWithLiveData(
+        selectedCalcItems,
+        summaryData?.dre || null,
+        summaryData?.pivot.rows,
+        summaryData?.pivot.dimension
+      ),
+    [selectedCalcItems, summaryData]
+  );
 
   // Carregar visões salvas do localStorage
   useEffect(() => {
@@ -825,6 +851,8 @@ export default function DreStudioPage() {
             loading={summaryLoading}
             onOpenConciliacao={() => setActiveTab('conciliacao')}
             onOpenDre={() => setActiveTab('dre')}
+            selectedCalcItems={syncedCalcItems}
+            onToggleCalcItem={handleToggleCalcItem}
           />
         ) : (
           <KpiStrip
@@ -1129,6 +1157,8 @@ export default function DreStudioPage() {
                         onRemoveDim={handleRemoveDimension}
                         onAddSuggestedDim={handleAddDimension}
                         onDrillRow={handleDrillRow}
+                        selectedCalcItems={syncedCalcItems}
+                        onToggleCalcItem={handleToggleCalcItem}
                       />
                     </>
                   )
@@ -1137,7 +1167,12 @@ export default function DreStudioPage() {
             )}
 
             {activeTab === 'dre' && summaryData && (
-              <DreTableExecutive dre={summaryData.dre} onDrillBucket={handleDrillBucketFromDre} />
+              <DreTableExecutive
+                dre={summaryData.dre}
+                onDrillBucket={handleDrillBucketFromDre}
+                selectedCalcItems={syncedCalcItems}
+                onToggleCalcItem={handleToggleCalcItem}
+              />
             )}
 
             {activeTab === 'conciliacao' && summaryData && (
@@ -1204,6 +1239,12 @@ export default function DreStudioPage() {
         onSaveCurrent={handleSaveCurrentView}
         onApplyView={handleApplySavedView}
         onDeleteView={handleDeleteSavedView}
+      />
+
+      <ExpressCalculator
+        items={syncedCalcItems}
+        onToggleItem={handleToggleCalcItem}
+        onClearAll={handleClearCalcItems}
       />
     </div>
   );

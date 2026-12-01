@@ -1,9 +1,10 @@
 'use client';
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
+  Calculator,
   CheckCircle2,
   Landmark,
   ShieldAlert,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import type {
   DreGerencialResult,
+  DreStudioCalcItem,
   DreStudioConciliacaoResumo,
   DreStudioIndicador,
 } from '@/types/dre-studio';
@@ -24,6 +26,8 @@ interface KpiStripProps {
   loading?: boolean;
   onOpenConciliacao?: () => void;
   onOpenDre?: () => void;
+  selectedCalcItems?: DreStudioCalcItem[];
+  onToggleCalcItem?: (item: DreStudioCalcItem) => void;
 }
 
 export function KpiStrip({
@@ -33,7 +37,14 @@ export function KpiStrip({
   loading = false,
   onOpenConciliacao,
   onOpenDre,
+  selectedCalcItems,
+  onToggleCalcItem,
 }: KpiStripProps) {
+  const selectedIds = useMemo(
+    () => new Set((selectedCalcItems || []).map((it) => it.id)),
+    [selectedCalcItems]
+  );
+
   const receitaOp = dre.totais['Total Entradas Operacionais'] || 0;
   const lucroAntesFcl = dre.totais['Lucro antes do FCL'] || 0;
   const fcl = dre.totais['Fluxo de Caixa Livre FCL'] || 0;
@@ -49,6 +60,37 @@ export function KpiStrip({
   const margemBrutaInd = indicadores.find((i) => i.id === 'margem_bruta');
 
   const fclB = dre.fclBreakdown;
+
+  const handleCardKeyDown = (e: React.KeyboardEvent, action?: () => void) => {
+    if (action && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      action();
+    }
+  };
+
+  const renderCalcButton = (item: DreStudioCalcItem) => {
+    if (!onToggleCalcItem) return null;
+    const active = selectedIds.has(item.id);
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleCalcItem(item);
+        }}
+        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border transition-colors ${
+          active
+            ? 'border-amber-700 bg-amber-600 text-white shadow-xs'
+            : 'border-stone-200 bg-stone-50 text-stone-400 hover:border-amber-400 hover:bg-amber-50 hover:text-amber-700'
+        }`}
+        title={active ? `Remover "${item.title}" da Calculadora Express` : `Somar "${item.title}" na Calculadora Express`}
+        aria-label={active ? `Remover ${item.title} da calculadora` : `Adicionar ${item.title} na calculadora`}
+        aria-pressed={active}
+      >
+        <Calculator className="h-3.5 w-3.5" />
+      </button>
+    );
+  };
 
   if (loading) {
     return (
@@ -70,16 +112,32 @@ export function KpiStrip({
   return (
     <div className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-1 no-scrollbar xl:grid xl:grid-cols-6">
       {/* 1. Receita Operacional */}
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={0}
         onClick={onOpenDre}
-        className="min-w-[232px] flex-1 snap-start rounded-lg border border-stone-200 bg-white p-3.5 text-left transition-colors hover:border-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+        onKeyDown={(e) => handleCardKeyDown(e, onOpenDre)}
+        className={`min-w-[232px] flex-1 snap-start cursor-pointer rounded-lg border bg-white p-3.5 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-amber-600/40 ${
+          selectedIds.has('card-receita')
+            ? 'border-amber-500 ring-2 ring-amber-500/20'
+            : 'border-stone-200 hover:border-stone-400'
+        }`}
       >
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
             Receita Operacional
           </span>
-          <TrendingUp className="h-4 w-4 text-emerald-700" />
+          <div className="flex items-center gap-1.5">
+            <TrendingUp className="h-4 w-4 text-emerald-700" />
+            {renderCalcButton({
+              id: 'card-receita',
+              title: 'Receita Operacional',
+              value: receitaOp,
+              type: 'entrada',
+              source: 'card',
+              syncKey: 'Total Entradas Operacionais',
+            })}
+          </div>
         </div>
         <div className="mt-1.5 text-lg font-bold tracking-tight text-slate-900 tabular-nums sm:text-xl">
           {formatBrl(receitaOp)}
@@ -105,23 +163,38 @@ export function KpiStrip({
             <span className="text-stone-500">Bruta + Indiretas</span>
           )}
         </div>
-      </button>
+      </div>
 
       {/* 2. Custos + Impostos + Despesas */}
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={0}
         onClick={onOpenDre}
-        className="min-w-[232px] flex-1 snap-start rounded-lg border border-stone-200 bg-white p-3.5 text-left transition-colors hover:border-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+        onKeyDown={(e) => handleCardKeyDown(e, onOpenDre)}
+        className={`min-w-[232px] flex-1 snap-start cursor-pointer rounded-lg border bg-white p-3.5 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-amber-600/40 ${
+          selectedIds.has('card-saidas')
+            ? 'border-amber-500 ring-2 ring-amber-500/20'
+            : 'border-stone-200 hover:border-stone-400'
+        }`}
       >
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
             Saídas Operacionais
           </span>
-          {dre.excludeSharedExpenses && (
-            <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-              Sem Rateio
-            </span>
-          )}
+          <div className="flex items-center gap-1.5">
+            {dre.excludeSharedExpenses && (
+              <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                Sem Rateio
+              </span>
+            )}
+            {renderCalcButton({
+              id: 'card-saidas',
+              title: 'Saídas Operacionais',
+              value: saidasOp,
+              type: 'saida',
+              source: 'card',
+            })}
+          </div>
         </div>
         <div className="mt-1.5 text-lg font-bold tracking-tight text-red-800 tabular-nums sm:text-xl">
           {formatBrl(saidasOp)}
@@ -132,27 +205,43 @@ export function KpiStrip({
             {formatPercent(margemBrutaInd?.valor)}
           </span>
         </div>
-      </button>
+      </div>
 
       {/* 3. Lucro antes do FCL */}
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={0}
         onClick={onOpenDre}
-        className="min-w-[232px] flex-1 snap-start rounded-lg border border-stone-200 bg-white p-3.5 text-left transition-colors hover:border-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+        onKeyDown={(e) => handleCardKeyDown(e, onOpenDre)}
+        className={`min-w-[232px] flex-1 snap-start cursor-pointer rounded-lg border bg-white p-3.5 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-amber-600/40 ${
+          selectedIds.has('card-lucro')
+            ? 'border-amber-500 ring-2 ring-amber-500/20'
+            : 'border-stone-200 hover:border-stone-400'
+        }`}
       >
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
             Lucro antes do FCL
           </span>
-          <span
-            className={`rounded px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
-              margemLucro >= 0
-                ? 'bg-emerald-50 text-emerald-800'
-                : 'bg-red-50 text-red-800'
-            }`}
-          >
-            {formatPercent(margemLucro)}
-          </span>
+          <div className="flex items-center gap-1.5">
+            <span
+              className={`rounded px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                margemLucro >= 0
+                  ? 'bg-emerald-50 text-emerald-800'
+                  : 'bg-red-50 text-red-800'
+              }`}
+            >
+              {formatPercent(margemLucro)}
+            </span>
+            {renderCalcButton({
+              id: 'card-lucro',
+              title: 'Lucro antes do FCL',
+              value: lucroAntesFcl,
+              type: 'entrada',
+              source: 'card',
+              syncKey: 'Lucro antes do FCL',
+            })}
+          </div>
         </div>
         <div
           className={`mt-1.5 text-lg font-bold tracking-tight tabular-nums sm:text-xl ${
@@ -164,19 +253,35 @@ export function KpiStrip({
         <div className="mt-1.5 truncate text-[11px] text-stone-500">
           Sem dividendos, mútuos e interm.
         </div>
-      </button>
+      </div>
 
       {/* 4. Fluxo de Caixa Livre (FCL) */}
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={0}
         onClick={onOpenDre}
-        className="min-w-[232px] flex-1 snap-start rounded-lg border border-stone-200 bg-white p-3.5 text-left transition-colors hover:border-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+        onKeyDown={(e) => handleCardKeyDown(e, onOpenDre)}
+        className={`min-w-[232px] flex-1 snap-start cursor-pointer rounded-lg border bg-white p-3.5 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-amber-600/40 ${
+          selectedIds.has('card-fcl')
+            ? 'border-amber-500 ring-2 ring-amber-500/20'
+            : 'border-stone-200 hover:border-stone-400'
+        }`}
       >
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
             Fluxo de Caixa Livre (FCL)
           </span>
-          <Wallet className="h-4 w-4 text-slate-700" />
+          <div className="flex items-center gap-1.5">
+            <Wallet className="h-4 w-4 text-slate-700" />
+            {renderCalcButton({
+              id: 'card-fcl',
+              title: 'Fluxo de Caixa Livre (FCL)',
+              value: fcl,
+              type: 'entrada',
+              source: 'card',
+              syncKey: 'Fluxo de Caixa Livre FCL',
+            })}
+          </div>
         </div>
         <div
           className={`mt-1.5 text-lg font-bold tracking-tight tabular-nums sm:text-xl ${
@@ -188,20 +293,36 @@ export function KpiStrip({
         <div className="mt-1.5 truncate text-[11px] text-stone-600 tabular-nums">
           {formatPercent(margemFcl)} s/ Rec · +Entr {formatBrl(fclB.totalOutrasEntradas, true)}
         </div>
-      </button>
+      </div>
 
       {/* 5. FCL após Retiradas dos Sócios (padrão oficial DRE Gerencial) */}
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={0}
         onClick={onOpenDre}
-        className="min-w-[248px] flex-1 snap-start rounded-lg border border-stone-300 bg-stone-50/70 p-3.5 text-left transition-colors hover:border-stone-500 focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+        onKeyDown={(e) => handleCardKeyDown(e, onOpenDre)}
+        className={`min-w-[248px] flex-1 snap-start cursor-pointer rounded-lg border bg-stone-50/70 p-3.5 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-amber-600/40 ${
+          selectedIds.has('card-fcl-pos')
+            ? 'border-amber-500 ring-2 ring-amber-500/20'
+            : 'border-stone-300 hover:border-stone-500'
+        }`}
         title={`Retiradas consideradas (${dre.isConsolidado ? 'Consolidado' : 'Individual'}): Dividendos ${formatBrl(fclB.dividendosConsiderados)} + Intermediação ${formatBrl(fclB.intermediacaoSaidas)} + Mútuos ${formatBrl(fclB.mutuoSaidas)}`}
       >
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-700">
             FCL Pós-Retiradas
           </span>
-          <Landmark className="h-4 w-4 text-amber-700" />
+          <div className="flex items-center gap-1.5">
+            <Landmark className="h-4 w-4 text-amber-700" />
+            {renderCalcButton({
+              id: 'card-fcl-pos',
+              title: 'FCL Pós-Retiradas',
+              value: fclApos,
+              type: 'entrada',
+              source: 'card',
+              syncKey: 'FCL após Retiradas dos Sócios',
+            })}
+          </div>
         </div>
         <div
           className={`mt-1.5 text-lg font-bold tracking-tight tabular-nums sm:text-xl ${
@@ -216,7 +337,7 @@ export function KpiStrip({
             ({dre.isConsolidado ? 'c/ Divid.' : 'Indiv. sem Divid.'})
           </span>
         </div>
-      </button>
+      </div>
 
       {/* 6. Conciliação Bancária Real (Omie Extrato) */}
       <button

@@ -5,3 +5,4 @@ export * from './dre-gerencial.engine';
 export * from './indicadores.engine';
 export * from './pivot.engine';
 export * from './parity.engine';
+export * from './calculator.engine';

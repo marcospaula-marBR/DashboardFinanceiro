@@ -443,3 +443,23 @@ export interface DreStudioParityResponse {
   cached: boolean;
   generatedAt: string;
 }
+
+export interface DreStudioCalcItem {
+  id: string;
+  title: string;
+  value: number;
+  type: 'entrada' | 'saida';
+  source: 'card' | 'dre' | 'pivot';
+  syncKey?: string;
+  pivotDimension?: DreStudioDimensionKey;
+}
+
+export interface DreStudioCalcSummary {
+  count: number;
+  runningTotal: number;
+  totalSumAbs: number;
+  hasEntrada: boolean;
+  hasSaida: boolean;
+  isMixed: boolean;
+  finalDisplayTotal: number;
+}

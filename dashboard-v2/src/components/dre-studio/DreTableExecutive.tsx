@@ -1,13 +1,20 @@
 'use client';
 
-import React, { useState } from 'react';
-import { CalendarDays, ChevronRight, Info } from 'lucide-react';
-import type { DreGerencialLinha, DreGerencialResult } from '@/types/dre-studio';
+import React, { useMemo, useState } from 'react';
+import { Calculator, CalendarDays, ChevronRight, Info } from 'lucide-react';
+import type {
+  DreGerencialLinha,
+  DreGerencialResult,
+  DreStudioCalcItem,
+} from '@/types/dre-studio';
+import { getDreLineCalcType } from '@/services/dre-studio/calculator.engine';
 import { formatBrl, formatPercent } from './formatters';
 
 interface DreTableExecutiveProps {
   dre: DreGerencialResult;
   onDrillBucket: (bucket: string) => void;
+  selectedCalcItems?: DreStudioCalcItem[];
+  onToggleCalcItem?: (item: DreStudioCalcItem) => void;
 }
 
 const SECTION_TITLES: Record<DreGerencialLinha['secao'], string> = {
@@ -22,8 +29,22 @@ const SECTION_TITLES: Record<DreGerencialLinha['secao'], string> = {
   ABAIXO_LINHA_RETIRADAS: 'Abaixo da Linha — Retiradas dos Sócios (FCL)',
 };
 
-export function DreTableExecutive({ dre, onDrillBucket }: DreTableExecutiveProps) {
+export function DreTableExecutive({
+  dre,
+  onDrillBucket,
+  selectedCalcItems,
+  onToggleCalcItem,
+}: DreTableExecutiveProps) {
   const [showMonthly, setShowMonthly] = useState(false);
+
+  const selectedIds = useMemo(
+    () => new Set((selectedCalcItems || []).map((it) => it.id)),
+    [selectedCalcItems]
+  );
+  const selectedDreCount = useMemo(
+    () => (selectedCalcItems || []).filter((it) => it.source === 'dre').length,
+    [selectedCalcItems]
+  );
 
   const visibleLinhas = dre.linhas;
   const periodos = showMonthly ? dre.periodos : [];
@@ -41,9 +62,19 @@ export function DreTableExecutive({ dre, onDrillBucket }: DreTableExecutiveProps
     <div className="rounded-lg border border-stone-200 bg-white">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 px-4 py-3">
         <div>
-          <h3 className="text-sm font-bold text-slate-900">
-            DRE Gerencial Estrutural + Faixa FCL
-          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-bold text-slate-900">
+              DRE Gerencial Estrutural + Faixa FCL
+            </h3>
+            {selectedDreCount > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                <Calculator className="h-3 w-3" />
+                <span>
+                  {selectedDreCount} {selectedDreCount === 1 ? 'rubrica na calculadora' : 'rubricas na calculadora'}
+                </span>
+              </span>
+            )}
+          </div>
           <p className="text-xs text-stone-500">
             {dre.isConsolidado
               ? 'Visão Consolidada: Distribuição de Dividendos incluída em Retiradas dos Sócios.'
@@ -72,7 +103,18 @@ export function DreTableExecutive({ dre, onDrillBucket }: DreTableExecutiveProps
           lastSecao = l.secao;
           const isBelowLine = l.secao === 'ABAIXO_LINHA_RETIRADAS';
           const isSubtotal = l.tipo === 'subtotal';
+          const isPercent = l.tipo === 'indicador';
           const canDrill = Boolean(l.drillBucket);
+          const itemId = `dre-${l.key}`;
+          const isSelectedForCalc = selectedIds.has(itemId);
+          const calcPayload: DreStudioCalcItem = {
+            id: itemId,
+            title: l.titulo,
+            value: l.total,
+            type: getDreLineCalcType(l),
+            source: 'dre',
+            syncKey: l.key,
+          };
 
           return (
             <React.Fragment key={l.key}>
@@ -87,37 +129,72 @@ export function DreTableExecutive({ dre, onDrillBucket }: DreTableExecutiveProps
                   {SECTION_TITLES[l.secao]}
                 </div>
               )}
-              <button
-                type="button"
-                disabled={!canDrill}
-                onClick={() => l.drillBucket && onDrillBucket(l.drillBucket)}
-                className={`flex min-h-[44px] w-full items-center justify-between gap-3 px-3 py-2.5 text-left ${
-                  isSubtotal ? 'bg-stone-50 font-bold' : 'bg-white'
-                } ${canDrill ? 'hover:bg-stone-50 active:bg-stone-100' : 'cursor-default'}`}
+              <div
+                className={`flex min-h-[44px] items-center gap-2 px-3 py-2 ${
+                  isSelectedForCalc
+                    ? 'bg-amber-50/70 ring-1 ring-inset ring-amber-400/70'
+                    : isSubtotal
+                      ? 'bg-stone-50 font-bold'
+                      : 'bg-white'
+                }`}
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-xs text-slate-900">
-                    <span className="truncate">{l.titulo}</span>
-                    {canDrill && <ChevronRight className="h-3.5 w-3.5 shrink-0 text-stone-400" />}
-                  </div>
-                  {l.nota && <p className="mt-0.5 text-[10px] text-amber-800">{l.nota}</p>}
-                </div>
-                <span
-                  className={`shrink-0 text-xs font-semibold tabular-nums ${
-                    l.tipo === 'indicador'
-                      ? 'text-slate-700'
-                      : l.sinalDisplay < 0
-                        ? 'text-red-700'
-                        : l.total < 0
-                          ? 'text-red-700'
-                          : l.sinalDisplay > 0 || isSubtotal
-                            ? 'text-emerald-800'
-                            : 'text-slate-900'
+                <button
+                  type="button"
+                  disabled={!canDrill}
+                  onClick={() => l.drillBucket && onDrillBucket(l.drillBucket)}
+                  className={`flex min-h-[38px] min-w-0 flex-1 items-center justify-between gap-2 text-left ${
+                    canDrill ? 'hover:text-amber-900' : 'cursor-default'
                   }`}
                 >
-                  {renderValue(l, l.total)}
-                </span>
-              </button>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs text-slate-900">
+                      <span className="truncate">{l.titulo}</span>
+                      {canDrill && <ChevronRight className="h-3.5 w-3.5 shrink-0 text-stone-400" />}
+                    </div>
+                    {l.nota && <p className="mt-0.5 text-[10px] text-amber-800">{l.nota}</p>}
+                  </div>
+                  <span
+                    className={`shrink-0 text-xs font-semibold tabular-nums ${
+                      isPercent
+                        ? 'text-slate-700'
+                        : l.sinalDisplay < 0
+                          ? 'text-red-700'
+                          : l.total < 0
+                            ? 'text-red-700'
+                            : l.sinalDisplay > 0 || isSubtotal
+                              ? 'text-emerald-800'
+                              : 'text-slate-900'
+                    }`}
+                  >
+                    {renderValue(l, l.total)}
+                  </span>
+                </button>
+
+                {onToggleCalcItem && !isPercent && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleCalcItem(calcPayload)}
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                      isSelectedForCalc
+                        ? 'border-amber-700 bg-amber-600 text-white shadow-xs'
+                        : 'border-stone-200 bg-stone-50 text-stone-400 hover:border-amber-400 hover:bg-amber-50 hover:text-amber-700'
+                    }`}
+                    title={
+                      isSelectedForCalc
+                        ? 'Remover da Calculadora Express'
+                        : 'Selecionar para Calculadora Express'
+                    }
+                    aria-label={
+                      isSelectedForCalc
+                        ? `Remover ${l.titulo} da calculadora`
+                        : `Somar ${l.titulo} na calculadora`
+                    }
+                    aria-pressed={isSelectedForCalc}
+                  >
+                    <Calculator className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
             </React.Fragment>
           );
         })}
@@ -147,10 +224,21 @@ export function DreTableExecutive({ dre, onDrillBucket }: DreTableExecutiveProps
                 secTracker = l.secao;
                 const isBelowLine = l.secao === 'ABAIXO_LINHA_RETIRADAS';
                 const isSubtotal = l.tipo === 'subtotal';
+                const isPercent = l.tipo === 'indicador';
                 const canDrill = Boolean(l.drillBucket);
+                const itemId = `dre-${l.key}`;
+                const isSelectedForCalc = selectedIds.has(itemId);
+                const calcPayload: DreStudioCalcItem = {
+                  id: itemId,
+                  title: l.titulo,
+                  value: l.total,
+                  type: getDreLineCalcType(l),
+                  source: 'dre',
+                  syncKey: l.key,
+                };
 
                 const valColor =
-                  l.tipo === 'indicador'
+                  isPercent
                     ? 'text-slate-700'
                     : l.sinalDisplay < 0
                       ? 'text-red-700'
@@ -177,17 +265,25 @@ export function DreTableExecutive({ dre, onDrillBucket }: DreTableExecutiveProps
                       </tr>
                     )}
                     <tr
-                      className={`${
-                        isSubtotal
-                          ? 'bg-stone-50 font-bold text-slate-900'
-                          : isBelowLine
-                            ? 'bg-amber-50/20 hover:bg-amber-50/50'
-                            : 'bg-white hover:bg-stone-50'
+                      className={`group ${
+                        isSelectedForCalc
+                          ? 'bg-amber-50/60 ring-1 ring-inset ring-amber-400/60'
+                          : isSubtotal
+                            ? 'bg-stone-50 font-bold text-slate-900'
+                            : isBelowLine
+                              ? 'bg-amber-50/20 hover:bg-amber-50/50'
+                              : 'bg-white hover:bg-stone-50'
                       }`}
                     >
                       <td
                         className={`sticky left-0 z-10 px-4 py-2 ${
-                          isSubtotal ? 'bg-stone-50' : isBelowLine ? 'bg-[#FFFDF7]' : 'bg-white'
+                          isSelectedForCalc
+                            ? 'bg-amber-50'
+                            : isSubtotal
+                              ? 'bg-stone-50'
+                              : isBelowLine
+                                ? 'bg-[#FFFDF7]'
+                                : 'bg-white'
                         }`}
                       >
                         {canDrill ? (
@@ -212,7 +308,36 @@ export function DreTableExecutive({ dre, onDrillBucket }: DreTableExecutiveProps
                         )}
                       </td>
                       <td className={`px-4 py-2 text-right tabular-nums ${valColor}`}>
-                        {renderValue(l, l.total)}
+                        <div className="flex items-center justify-end gap-2">
+                          {onToggleCalcItem && !isPercent && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleCalcItem(calcPayload);
+                              }}
+                              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded border transition-all ${
+                                isSelectedForCalc
+                                  ? 'border-amber-700 bg-amber-600 text-white shadow-xs'
+                                  : 'border-stone-300 bg-white text-stone-400 opacity-70 hover:border-amber-400 hover:bg-amber-50 hover:text-amber-700 group-hover:opacity-100'
+                              }`}
+                              title={
+                                isSelectedForCalc
+                                  ? 'Remover da Calculadora Express'
+                                  : 'Somar na Calculadora Express'
+                              }
+                              aria-label={
+                                isSelectedForCalc
+                                  ? `Remover ${l.titulo} da calculadora`
+                                  : `Somar ${l.titulo} na calculadora`
+                              }
+                              aria-pressed={isSelectedForCalc}
+                            >
+                              <Calculator className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <span>{renderValue(l, l.total)}</span>
+                        </div>
                       </td>
                       {periodos.map((p) => {
                         const mv = l.mensal[p] ?? 0;
