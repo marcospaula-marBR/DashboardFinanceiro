@@ -6,6 +6,7 @@ const ts = require('typescript');
 
 function loadDreStudioModules() {
   const baseDir = path.resolve(__dirname, '../src/services/dre-studio');
+  const formattersPath = path.resolve(__dirname, '../src/components/dre-studio/formatters.ts');
   const typesPath = path.resolve(__dirname, '../src/types/dre-studio.ts');
 
   const filesOrder = [
@@ -18,6 +19,7 @@ function loadDreStudioModules() {
     { key: './pivot.engine', file: path.join(baseDir, 'pivot.engine.ts') },
     { key: './parity.engine', file: path.join(baseDir, 'parity.engine.ts') },
     { key: './index', file: path.join(baseDir, 'index.ts') },
+    { key: './formatters', file: formattersPath },
   ];
 
   const cache = {};
@@ -55,7 +57,7 @@ function loadDreStudioModules() {
     cache[item.key] = mod.exports;
   }
 
-  return cache['./index'];
+  return { ...cache['./index'], ...cache['./formatters'] };
 }
 
 const ds = loadDreStudioModules();
@@ -819,4 +821,40 @@ console.log('Running dre-studio-engine unit tests...');
   console.log('13. Filtros multi-seleção por dimensão + facetas dinâmicas: OK');
 }
 
-console.log('ALL DRE STUDIO ENGINE TESTS PASSED (13/13)!');
+// 14. Desambiguação de rótulos no eixo X (ex: Galpão Ribeirópolis - 643 vs 647)
+{
+  const realCase = [
+    'Galpão Ribeirópolis - 643',
+    'Galpão Ribeirópolis - 647',
+    'Administrativo',
+  ];
+  const mapReal = ds.buildUniqueAxisLabels(realCase, 22);
+  const label643 = mapReal.get('Galpão Ribeirópolis - 643');
+  const label647 = mapReal.get('Galpão Ribeirópolis - 647');
+  const labelAdm = mapReal.get('Administrativo');
+
+  assert.ok(label643 && label643.includes('643') && label643.length <= 22, `Expected 643 preserved: ${label643}`);
+  assert.ok(label647 && label647.includes('647') && label647.length <= 22, `Expected 647 preserved: ${label647}`);
+  assert.notStrictEqual(label643, label647);
+  assert.strictEqual(labelAdm, 'Administrativo');
+
+  // Divergência no meio de strings longas
+  const midDiffA = 'Contrato Prefeitura Municipal Alpha Lote 12';
+  const midDiffB = 'Contrato Prefeitura Municipal Beta  Lote 12';
+  const mapMid = ds.buildUniqueAxisLabels([midDiffA, midDiffB], 22);
+  const outA = mapMid.get(midDiffA);
+  const outB = mapMid.get(midDiffB);
+  assert.ok(outA && outB && outA !== outB);
+  assert.ok(outA.length <= 22 && outB.length <= 22);
+
+  // Caso vazio e rótulos curtos
+  const mapEmpty = ds.buildUniqueAxisLabels([]);
+  assert.strictEqual(mapEmpty.size, 0);
+  const mapShort = ds.buildUniqueAxisLabels(['TI', 'DZM']);
+  assert.strictEqual(mapShort.get('TI'), 'TI');
+  assert.strictEqual(mapShort.get('DZM'), 'DZM');
+
+  console.log('14. Rótulos únicos no eixo X sem colisão no Tooltip: OK');
+}
+
+console.log('ALL DRE STUDIO ENGINE TESTS PASSED (14/14)!');

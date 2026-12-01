@@ -25,7 +25,13 @@ import type {
   DreStudioSerieMensalPoint,
   DreStudioWaterfallPoint,
 } from '@/types/dre-studio';
-import { CHART_CATALOG, DIMENSION_LABELS, formatBrl, formatIsoDateBr } from './formatters';
+import {
+  buildUniqueAxisLabels,
+  CHART_CATALOG,
+  DIMENSION_LABELS,
+  formatBrl,
+  formatIsoDateBr,
+} from './formatters';
 
 interface ChartFactoryProps {
   chartType: DreStudioChartType;
@@ -108,8 +114,12 @@ export function ChartFactory({
   const periodContext = `${formatIsoDateBr(dateStart)} até ${formatIsoDateBr(dateEnd)}`;
   const activeMeta = CHART_CATALOG.find((c) => c.type === chartType) || CHART_CATALOG[0];
 
-  const barData = pivotRows.slice(0, 10).map((r) => ({
-    name: r.label.length > 22 ? `${r.label.slice(0, 20)}…` : r.label,
+  const barRows = pivotRows.slice(0, 10);
+  const axisLabelMap = buildUniqueAxisLabels(
+    barRows.map((r) => r.label),
+    22
+  );
+  const barData = barRows.map((r) => ({
     fullName: r.label,
     Entradas: r.entradas,
     Saídas: r.saidas,
@@ -230,12 +240,13 @@ export function ChartFactory({
               <BarChart data={barData} margin={{ top: 10, right: 12, left: 4, bottom: 24 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E7E5E4" vertical={false} />
                 <XAxis
-                  dataKey="name"
+                  dataKey="fullName"
+                  tickFormatter={(val) => axisLabelMap.get(String(val ?? '')) ?? String(val ?? '')}
                   tick={{ fontSize: 10, fill: '#475569' }}
                   interval={0}
                   angle={-18}
                   textAnchor="end"
-                  height={52}
+                  height={56}
                 />
                 <YAxis
                   tickFormatter={(v) => formatBrl(Number(v ?? 0), true)}
@@ -243,6 +254,7 @@ export function ChartFactory({
                   width={76}
                 />
                 <Tooltip
+                  labelFormatter={(label) => String(label ?? '')}
                   formatter={(v, name) => [formatBrl(Number(v ?? 0)), String(name ?? '')]}
                 />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
@@ -345,7 +357,12 @@ export function ChartFactory({
                 aspectRatio={4 / 3}
                 content={<TreemapTile />}
               >
-                <Tooltip formatter={(v) => [formatBrl(Number(v ?? 0)), 'Volume']} />
+                <Tooltip
+                  formatter={(v, _name, item) => [
+                    formatBrl(Number(v ?? 0)),
+                    String((item?.payload as { name?: string } | undefined)?.name || 'Volume'),
+                  ]}
+                />
               </Treemap>
             </ResponsiveContainer>
           </div>

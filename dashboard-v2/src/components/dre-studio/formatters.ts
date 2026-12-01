@@ -42,6 +42,115 @@ export function computeDaysDiff(fromIso?: string | null, toIso?: string | null):
   return Math.round((b - a) / 86400000);
 }
 
+function simpleTruncateAxisLabel(label: string, maxLen: number): string {
+  if (label.length <= maxLen) return label;
+  return `${label.slice(0, Math.max(1, maxLen - 2)).trimEnd()}…`;
+}
+
+function longestCommonPrefixLength(items: string[]): number {
+  if (items.length === 0) return 0;
+  let prefixLen = items[0].length;
+  for (let i = 1; i < items.length; i++) {
+    const cur = items[i];
+    let j = 0;
+    const limit = Math.min(prefixLen, cur.length);
+    while (j < limit && items[0][j] === cur[j]) j++;
+    prefixLen = j;
+    if (prefixLen === 0) break;
+  }
+  return prefixLen;
+}
+
+function extractTailWithSeparator(label: string, lcp: number, maxLen: number): string {
+  const maxTail = Math.max(4, maxLen - 8);
+  const rawSep = Math.max(
+    label.lastIndexOf(' - ', lcp),
+    label.lastIndexOf(' ', Math.max(0, lcp - 1)),
+    label.lastIndexOf('/', Math.max(0, lcp - 1)),
+    label.lastIndexOf('-', Math.max(0, lcp - 1))
+  );
+  if (rawSep > 4 && label.length - rawSep <= maxTail) {
+    return label.slice(rawSep);
+  }
+  const tail = label.slice(lcp);
+  return tail.length <= maxTail ? tail : tail.slice(-maxTail);
+}
+
+function disambiguateAxisLabel(label: string, lcp: number, maxLen: number): string {
+  if (label.length <= maxLen) return label;
+
+  if (label.length - lcp <= Math.max(4, maxLen - 10)) {
+    const tail = extractTailWithSeparator(label, lcp, maxLen);
+    const sep = tail.startsWith(' ') || tail.startsWith('-') || tail.startsWith('/') ? '' : ' ';
+    const prefixBudget = Math.max(3, maxLen - tail.length - sep.length - 1);
+    const prefix = label.slice(0, prefixBudget).trimEnd();
+    return `${prefix}…${sep}${tail}`.slice(0, maxLen);
+  }
+
+  const headBudget = Math.max(4, Math.floor((maxLen - 4) / 3));
+  const head = `${label.slice(0, headBudget).trimEnd()}…`;
+  const midStart = Math.max(headBudget, lcp - 1);
+  const remaining = Math.max(3, maxLen - head.length);
+  const endsAtStringEnd = midStart + remaining >= label.length;
+  if (endsAtStringEnd) {
+    return `${head}${label.slice(midStart)}`.slice(0, maxLen);
+  }
+  const midSlice = label.slice(midStart, midStart + Math.max(2, remaining - 1)).trimEnd();
+  return `${head}${midSlice}…`.slice(0, maxLen);
+}
+
+/**
+ * Generates compact X-axis labels while guaranteeing uniqueness when distinct
+ * items share the same leading prefix (e.g. "Galpão Ribeirópolis - 643" vs "647").
+ */
+export function buildUniqueAxisLabels(labels: string[], maxLen = 22): Map<string, string> {
+  const uniqueLabels = Array.from(new Set(labels));
+  const result = new Map<string, string>();
+  if (uniqueLabels.length === 0) return result;
+
+  const collisionGroups = new Map<string, string[]>();
+  for (const label of uniqueLabels) {
+    const base = simpleTruncateAxisLabel(label, maxLen);
+    const group = collisionGroups.get(base);
+    if (group) group.push(label);
+    else collisionGroups.set(base, [label]);
+  }
+
+  const candidateMap = new Map<string, string>();
+  for (const [base, group] of collisionGroups.entries()) {
+    if (group.length === 1) {
+      candidateMap.set(group[0], base);
+      continue;
+    }
+    const lcp = longestCommonPrefixLength(group);
+    for (const label of group) {
+      candidateMap.set(label, disambiguateAxisLabel(label, lcp, maxLen));
+    }
+  }
+
+  const usedValues = new Set<string>();
+  for (const label of uniqueLabels) {
+    let candidate = candidateMap.get(label) || simpleTruncateAxisLabel(label, maxLen);
+    if (usedValues.has(candidate)) {
+      let counter = 2;
+      while (true) {
+        const suffix = ` (${counter})`;
+        const trimmedBase = candidate.slice(0, Math.max(1, maxLen - suffix.length)).trimEnd();
+        const attempt = `${trimmedBase}${suffix}`;
+        if (!usedValues.has(attempt)) {
+          candidate = attempt;
+          break;
+        }
+        counter += 1;
+      }
+    }
+    usedValues.add(candidate);
+    result.set(label, candidate);
+  }
+
+  return result;
+}
+
 export interface DimensionMeta {
   key: DreStudioDimensionKey;
   label: string;
