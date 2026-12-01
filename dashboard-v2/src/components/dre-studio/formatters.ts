@@ -255,3 +255,34 @@ export const READY_TEMPLATES: ReadyTemplateMeta[] = [
     chartType: 'treemap',
   },
 ];
+
+const SINGLE_FILTER_DEFAULT_AXIS: Record<DreStudioDimensionKey, DreStudioDimensionKey> = {
+  empresa: 'contaDre',
+  periodo: 'contaDre',
+  contaDre: 'categoria',
+  categoria: 'fornecedor',
+  contaCorrente: 'categoria',
+  projeto: 'categoria',
+  departamento: 'categoria',
+  fornecedor: 'categoria',
+  conciliacao: 'contaCorrente',
+};
+
+export function getDefaultCanvasDimensionForFilter(
+  dim: DreStudioDimensionKey,
+  selectedCount: number
+): DreStudioDimensionKey {
+  if (selectedCount > 1) return dim;
+  return SINGLE_FILTER_DEFAULT_AXIS[dim] || 'categoria';
+}
+
+export function shouldPreferBarChartForFilter(dim: DreStudioDimensionKey): boolean {
+  return (
+    dim === 'contaCorrente' ||
+    dim === 'projeto' ||
+    dim === 'departamento' ||
+    dim === 'fornecedor' ||
+    dim === 'categoria' ||
+    dim === 'conciliacao'
+  );
+}

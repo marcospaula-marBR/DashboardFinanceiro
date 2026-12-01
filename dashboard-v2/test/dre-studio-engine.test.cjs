@@ -857,4 +857,19 @@ console.log('Running dre-studio-engine unit tests...');
   console.log('14. Rótulos únicos no eixo X sem colisão no Tooltip: OK');
 }
 
-console.log('ALL DRE STUDIO ENGINE TESTS PASSED (14/14)!');
+// 15. Auto-abertura inteligente do Canvas ao selecionar filtros na Biblioteca
+{
+  assert.strictEqual(ds.getDefaultCanvasDimensionForFilter('contaCorrente', 1), 'categoria');
+  assert.strictEqual(ds.getDefaultCanvasDimensionForFilter('contaCorrente', 2), 'contaCorrente');
+  assert.strictEqual(ds.getDefaultCanvasDimensionForFilter('empresa', 1), 'contaDre');
+  assert.strictEqual(ds.getDefaultCanvasDimensionForFilter('empresa', 3), 'empresa');
+  assert.strictEqual(ds.getDefaultCanvasDimensionForFilter('conciliacao', 1), 'contaCorrente');
+
+  assert.strictEqual(ds.shouldPreferBarChartForFilter('contaCorrente'), true);
+  assert.strictEqual(ds.shouldPreferBarChartForFilter('projeto'), true);
+  assert.strictEqual(ds.shouldPreferBarChartForFilter('empresa'), false);
+  assert.strictEqual(ds.shouldPreferBarChartForFilter('contaDre'), false);
+  console.log('15. Dimensão e gráfico iniciais ao selecionar filtros no Canvas vazio: OK');
+}
+
+console.log('ALL DRE STUDIO ENGINE TESTS PASSED (15/15)!');

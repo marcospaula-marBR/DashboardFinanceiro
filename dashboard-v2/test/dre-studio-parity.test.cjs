@@ -443,4 +443,76 @@ console.log('Running dre-studio-parity unit tests...');
   console.log('7. Detecção de DIVERGENCIA + snapshot vazio: OK');
 }
 
-console.log('ALL DRE STUDIO PARITY TESTS PASSED (7/7)!');
+// 8. Propagação de contexto de recorte ativo no Canvas sem gerar falsa divergência
+{
+  const studioOmie = [
+    {
+      id: 'ctx1',
+      empresa_id: '8w7sxfya',
+      empresa_nome: 'Mar Brasil',
+      omie_id: 71,
+      tipo_registro: 'RECEBER',
+      status: 'RECEBIDO',
+      valor_alocado_bruto: 50000,
+      valor_alocado: 50000,
+      sinal: 1,
+      data_registro: '2026-07-10',
+      categoria_nome: 'Receita Bruta de Vendas',
+      conta_dre: 'Receita Bruta de Vendas',
+      conta_corrente_nome: 'Banco Inter',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+    {
+      id: 'ctx2',
+      empresa_id: '8w7sxfya',
+      empresa_nome: 'Mar Brasil',
+      omie_id: 72,
+      tipo_registro: 'PAGAR',
+      status: 'PAGO',
+      valor_alocado_bruto: 12000,
+      valor_alocado: 12000,
+      sinal: -1,
+      data_registro: '2026-07-12',
+      categoria_nome: 'Despesas Administrativas',
+      conta_dre: 'Despesas Administrativas',
+      conta_corrente_nome: 'Flash - Prestadores',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+  ];
+  const ledger = ds.buildUnifiedLedger([], studioOmie, { regime: 'competencia' });
+  const snap = [
+    { Empresa: 'Mar Brasil', ContaDRE: 'Receita Bruta de Vendas', Categoria: 'Receita Bruta de Vendas', 'Jul/26': 50000 },
+    { Empresa: 'Mar Brasil', ContaDRE: 'Despesas Administrativas', Categoria: 'Despesas Administrativas', 'Jul/26': 12000 },
+  ];
+
+  const resWithSliceContext = ds.compareDreStudioWithSnapshot(ledger, snap, {
+    selectedEmpresas: ['Mar Brasil'],
+    excludeSharedExpenses: false,
+    snapshotId: 35,
+    snapshotCreatedAt: '2026-10-01T12:00:00Z',
+    regime: 'competencia',
+    canvasFilterLabels: ['Conta Bancária: Flash - Prestadores'],
+  });
+
+  assert.strictEqual(resWithSliceContext.status, 'CONFERIDO');
+  assert.strictEqual(resWithSliceContext.canvasHasExtraFilters, true);
+  assert.strictEqual(
+    JSON.stringify(resWithSliceContext.canvasFilterLabels),
+    JSON.stringify(['Conta Bancária: Flash - Prestadores'])
+  );
+
+  const resWithoutSlice = ds.compareDreStudioWithSnapshot(ledger, snap, {
+    selectedEmpresas: ['Mar Brasil'],
+    excludeSharedExpenses: false,
+    snapshotId: 35,
+    snapshotCreatedAt: '2026-10-01T12:00:00Z',
+    regime: 'competencia',
+  });
+  assert.strictEqual(resWithoutSlice.canvasHasExtraFilters, false);
+  assert.strictEqual(JSON.stringify(resWithoutSlice.canvasFilterLabels), JSON.stringify([]));
+  console.log('8. Contexto de recorte ativo no Canvas + paridade na base comparável: OK');
+}
+
+console.log('ALL DRE STUDIO PARITY TESTS PASSED (8/8)!');

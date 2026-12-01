@@ -45,6 +45,8 @@ import {
   DIMENSION_LABELS,
   READY_TEMPLATES,
   formatIsoDateBr,
+  getDefaultCanvasDimensionForFilter,
+  shouldPreferBarChartForFilter,
   type ReadyTemplateMeta,
 } from '@/components/dre-studio/formatters';
 
@@ -267,6 +269,8 @@ export default function DreStudioPage() {
             dimensionFilters,
             excludeSharedExpenses,
             conciliadoFilter,
+            drillPath,
+            search: debouncedSearch,
             refresh: forceRefresh,
           }),
         });
@@ -290,6 +294,8 @@ export default function DreStudioPage() {
       dimensionFilters,
       excludeSharedExpenses,
       conciliadoFilter,
+      drillPath,
+      debouncedSearch,
     ]
   );
 
@@ -330,16 +336,36 @@ export default function DreStudioPage() {
     setLedgerPage(1);
   };
 
+  const activateCanvasForFilterIfEmpty = (dim: DreStudioDimensionKey, nextCount: number) => {
+    if (activeDimensions.length === 0 && nextCount > 0) {
+      const targetDim = getDefaultCanvasDimensionForFilter(dim, nextCount);
+      setActiveDimensions([targetDim]);
+      setActiveDim(targetDim);
+      if (chartType === 'waterfall' && shouldPreferBarChartForFilter(dim)) {
+        setChartType('bar');
+      }
+    }
+  };
+
   const toggleEmpresa = (emp: string) => {
     const cur = dimensionFilters.empresa || [];
-    const next = cur.includes(emp) ? cur.filter((item) => item !== emp) : [...cur, emp];
+    const adding = !cur.includes(emp);
+    const next = adding ? [...cur, emp] : cur.filter((item) => item !== emp);
     setEmpresasSelection(next);
+    if (adding) {
+      activateCanvasForFilterIfEmpty('empresa', next.length);
+    }
   };
 
   const handleToggleDimensionValue = (dim: DreStudioDimensionKey, value: string) => {
+    const cur = dimensionFilters[dim] || [];
+    const adding = !cur.includes(value);
+    const nextCount = adding ? cur.length + 1 : Math.max(0, cur.length - 1);
     setDimensionFilters((prev) => {
-      const cur = prev[dim] || [];
-      const nextVals = cur.includes(value) ? cur.filter((v) => v !== value) : [...cur, value];
+      const prevList = prev[dim] || [];
+      const nextVals = prevList.includes(value)
+        ? prevList.filter((v) => v !== value)
+        : [...prevList, value];
       const next = { ...prev };
       if (nextVals.length === 0) {
         delete next[dim];
@@ -348,6 +374,9 @@ export default function DreStudioPage() {
       }
       return next;
     });
+    if (adding) {
+      activateCanvasForFilterIfEmpty(dim, nextCount);
+    }
     setLedgerPage(1);
   };
 
@@ -362,10 +391,20 @@ export default function DreStudioPage() {
 
   const handleSelectMultipleDimensionValues = (dim: DreStudioDimensionKey, values: string[]) => {
     if (values.length === 0) return;
+    const mergedCount = new Set([...(dimensionFilters[dim] || []), ...values]).size;
     setDimensionFilters((prev) => {
       const merged = Array.from(new Set([...(prev[dim] || []), ...values]));
       return { ...prev, [dim]: merged };
     });
+    activateCanvasForFilterIfEmpty(dim, mergedCount);
+    setLedgerPage(1);
+  };
+
+  const handleClearCanvasSliceFilters = () => {
+    setDimensionFilters((prev) => (prev.empresa && prev.empresa.length > 0 ? { empresa: prev.empresa } : {}));
+    setDrillPath([]);
+    setConciliadoFilter('all');
+    setSearch('');
     setLedgerPage(1);
   };
 
@@ -519,8 +558,13 @@ export default function DreStudioPage() {
     persistSavedViews(savedViews.filter((v) => v.id !== id));
   };
 
+  const hasAnyDimensionFilter = Object.values(dimensionFilters).some((v) => v && v.length > 0);
   const isEmptyCanvas =
-    activeTab === 'canvas' && activeDimensions.length === 0 && drillPath.length === 0;
+    activeTab === 'canvas' &&
+    activeDimensions.length === 0 &&
+    drillPath.length === 0 &&
+    !hasAnyDimensionFilter &&
+    conciliadoFilter === 'all';
 
   return (
     <div className="min-h-screen bg-[#FAFAF8] pb-20 text-slate-900 lg:pb-10">
@@ -1146,6 +1190,7 @@ export default function DreStudioPage() {
                   setEmpresasSelection([emp]);
                   setLedgerPage(1);
                 }}
+                onClearCanvasSliceFilters={handleClearCanvasSliceFilters}
               />
             )}
           </section>

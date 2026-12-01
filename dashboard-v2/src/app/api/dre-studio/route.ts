@@ -576,6 +576,49 @@ function parseParamsFromObject(obj: Record<string, unknown>): ParsedRequestParam
   };
 }
 
+const SLICE_DIM_LABELS: Partial<Record<DreStudioDimensionKey, string>> = {
+  contaDre: 'Conta DRE',
+  categoria: 'Categoria',
+  projeto: 'Projeto',
+  departamento: 'Departamento',
+  fornecedor: 'Fornecedor / Cliente',
+  contaCorrente: 'Conta Bancária',
+  conciliacao: 'Conciliação',
+  periodo: 'Período',
+};
+
+function buildCanvasSliceFilterLabels(params: ParsedRequestParams): string[] {
+  const labels: string[] = [];
+  const coveredDims = new Set<string>();
+
+  for (const [dimKey, vals] of Object.entries(params.dimensionFilters || {})) {
+    if (dimKey === 'empresa' || !Array.isArray(vals) || vals.length === 0) continue;
+    const dimLabel = SLICE_DIM_LABELS[dimKey as DreStudioDimensionKey] || dimKey;
+    const text = vals.length <= 2 ? vals.join(', ') : `${vals.length} selecionados`;
+    labels.push(`${dimLabel}: ${text}`);
+    coveredDims.add(dimKey);
+  }
+
+  for (const step of params.drillPath || []) {
+    if (step.dim === 'empresa' || coveredDims.has(step.dim)) continue;
+    const dimLabel = SLICE_DIM_LABELS[step.dim] || step.dim;
+    labels.push(`${dimLabel}: ${step.value}`);
+    coveredDims.add(step.dim);
+  }
+
+  if (params.conciliadoFilter !== 'all') {
+    labels.push(
+      `Conciliação: ${params.conciliadoFilter === 'conciliado' ? 'Somente Conciliados' : 'Pendentes'}`
+    );
+  }
+
+  if (params.search) {
+    labels.push(`Busca: "${params.search}"`);
+  }
+
+  return labels;
+}
+
 async function executeDreStudio(params: ParsedRequestParams) {
   if (params.refresh) {
     clearCaches();
@@ -647,10 +690,17 @@ async function executeDreStudio(params: ParsedRequestParams) {
     return ledgerResponse;
   }
 
+  const parityComparableRows = filterUnifiedLedger(allRows, {
+    dateStart: params.dateStart,
+    dateEnd: params.dateEnd,
+    empresas: params.empresas,
+  });
+  const canvasFilterLabels = buildCanvasSliceFilterLabels(params);
+
   if (params.mode === 'parity') {
     const snap = await fetchLatestDreSnapshot(params.refresh);
-    const concResumo = calculateConciliacaoResumo(filtered);
-    return compareDreStudioWithSnapshot(filtered, snap.rawData, {
+    const concResumo = calculateConciliacaoResumo(parityComparableRows);
+    return compareDreStudioWithSnapshot(parityComparableRows, snap.rawData, {
       selectedEmpresas: params.empresas,
       excludeSharedExpenses: params.excludeSharedExpenses,
       snapshotId: snap.id,
@@ -658,6 +708,7 @@ async function executeDreStudio(params: ParsedRequestParams) {
       conciliacaoPctValor: concResumo.pctValor,
       regime: params.regime,
       cached: manualRes.cached && omieRes.cached && snap.cached,
+      canvasFilterLabels,
     });
   }
 
@@ -683,14 +734,19 @@ async function executeDreStudio(params: ParsedRequestParams) {
   if (params.includeParity) {
     try {
       const snap = await fetchLatestDreSnapshot(params.refresh);
-      parity = compareDreStudioWithSnapshot(filtered, snap.rawData, {
+      const parityConcPct =
+        canvasFilterLabels.length > 0
+          ? calculateConciliacaoResumo(parityComparableRows).pctValor
+          : conciliacao.pctValor;
+      parity = compareDreStudioWithSnapshot(parityComparableRows, snap.rawData, {
         selectedEmpresas: params.empresas,
         excludeSharedExpenses: params.excludeSharedExpenses,
         snapshotId: snap.id,
         snapshotCreatedAt: snap.createdAt,
-        conciliacaoPctValor: conciliacao.pctValor,
+        conciliacaoPctValor: parityConcPct,
         regime: params.regime,
         cached: manualRes.cached && omieRes.cached && snap.cached,
+        canvasFilterLabels,
       });
     } catch {
       // Falha não bloqueante da validação paralela

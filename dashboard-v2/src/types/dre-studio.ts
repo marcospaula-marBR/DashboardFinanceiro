@@ -438,6 +438,8 @@ export interface DreStudioParityResponse {
   porMes: DreStudioParityMonthRow[];
   observacoes: string[];
   checklistProntidao: DreStudioReadinessItem[];
+  canvasHasExtraFilters?: boolean;
+  canvasFilterLabels?: string[];
   cached: boolean;
   generatedAt: string;
 }

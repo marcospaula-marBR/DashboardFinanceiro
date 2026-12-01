@@ -171,6 +171,7 @@ export interface CompareParityOptions {
   conciliacaoPctValor?: number;
   regime: DreStudioRegime;
   cached?: boolean;
+  canvasFilterLabels?: string[];
 }
 
 export function compareDreStudioWithSnapshot(
@@ -200,6 +201,8 @@ export function compareDreStudioWithSnapshot(
 
   const periodosComuns = periodosStudio.filter((p) => snapPeriodSet.has(p));
   const periodosSomenteStudio = periodosStudio.filter((p) => !snapPeriodSet.has(p));
+  const canvasFilterLabels = (options.canvasFilterLabels || []).filter(Boolean);
+  const canvasHasExtraFilters = canvasFilterLabels.length > 0;
 
   const generatedAt = new Date().toISOString();
 
@@ -273,6 +276,8 @@ export function compareDreStudioWithSnapshot(
       porMes: [],
       observacoes,
       checklistProntidao,
+      canvasHasExtraFilters,
+      canvasFilterLabels,
       cached: Boolean(options.cached),
       generatedAt,
     };
@@ -495,6 +500,8 @@ export function compareDreStudioWithSnapshot(
     porMes,
     observacoes,
     checklistProntidao,
+    canvasHasExtraFilters,
+    canvasFilterLabels,
     cached: Boolean(options.cached),
     generatedAt,
   };

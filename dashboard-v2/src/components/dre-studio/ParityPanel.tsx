@@ -17,6 +17,7 @@ interface ParityPanelProps {
   error: string | null;
   onRetry: () => void;
   onSelectEmpresa?: (empresa: string) => void;
+  onClearCanvasSliceFilters?: () => void;
 }
 
 function statusPill(status: DreStudioParityStatus) {
@@ -58,6 +59,7 @@ export function ParityPanel({
   error,
   onRetry,
   onSelectEmpresa,
+  onClearCanvasSliceFilters,
 }: ParityPanelProps) {
   if (error) {
     return (
@@ -97,6 +99,39 @@ export function ParityPanel({
 
   return (
     <div className="space-y-4">
+      {parity.canvasHasExtraFilters && parity.canvasFilterLabels && parity.canvasFilterLabels.length > 0 && (
+        <div className="flex flex-col gap-3 rounded-lg border border-amber-300 bg-amber-50/70 p-3.5 text-xs text-amber-950 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <strong className="text-xs font-bold text-amber-950">
+                Recorte específico ativo no Canvas:
+              </strong>
+              {parity.canvasFilterLabels.map((lbl) => (
+                <span
+                  key={lbl}
+                  className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-900"
+                >
+                  {lbl}
+                </span>
+              ))}
+            </div>
+            <p className="text-xs leading-relaxed text-amber-900">
+              A validação abaixo compara a base integral do período e empresas selecionadas contra o snapshot oficial do{' '}
+              <code>/dre</code>, pois o <code>/dre</code> não possui filtros por conta bancária, projeto, departamento, fornecedor ou conciliação.
+            </p>
+          </div>
+          {onClearCanvasSliceFilters && (
+            <button
+              type="button"
+              onClick={onClearCanvasSliceFilters}
+              className="min-h-[44px] shrink-0 rounded-md border border-amber-400 bg-white px-3 text-xs font-semibold text-amber-950 hover:bg-amber-100"
+            >
+              Ver base completa sem recortes
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Banner executivo de status + preservação do legado */}
       <div className="rounded-lg border border-stone-200 bg-white p-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
