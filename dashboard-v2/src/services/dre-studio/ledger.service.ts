@@ -84,6 +84,40 @@ export function resolveEffectiveDate(
   return /^\d{4}-\d{2}-\d{2}$/.test(dt) ? dt : null;
 }
 
+function extractRetainedTaxTotal(impostos?: RawOmieStudioRow['impostos_retidos'] | null): number {
+  if (!impostos) return 0;
+  const totalField = parseNumericSafe(impostos.total);
+  if (totalField > 0) return Math.round(totalField * 100) / 100;
+  const sum =
+    parseNumericSafe(impostos.ir) +
+    parseNumericSafe(impostos.iss) +
+    parseNumericSafe(impostos.pis) +
+    parseNumericSafe(impostos.cofins) +
+    parseNumericSafe(impostos.csll) +
+    parseNumericSafe(impostos.inss);
+  return Math.round(sum * 100) / 100;
+}
+
+function formatRetainedTaxNote(impostos: NonNullable<RawOmieStudioRow['impostos_retidos']>): string {
+  const parts: Array<[string, number]> = [
+    ['IR', parseNumericSafe(impostos.ir)],
+    ['ISS', parseNumericSafe(impostos.iss)],
+    ['INSS', parseNumericSafe(impostos.inss)],
+    ['PIS', parseNumericSafe(impostos.pis)],
+    ['COFINS', parseNumericSafe(impostos.cofins)],
+    ['CSLL', parseNumericSafe(impostos.csll)],
+  ];
+  const nonZero = parts
+    .filter(([, val]) => val > 0)
+    .map(
+      ([label, val]) =>
+        `${label} R$ ${val.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    );
+  return nonZero.length > 0
+    ? `Impostos retidos na emissão da NF: ${nonZero.join(' · ')}`
+    : 'Impostos retidos na emissão da NF';
+}
+
 export function buildUnifiedLedger(
   manualRows: RawManualDreRow[],
   omieRows: RawOmieStudioRow[],
@@ -262,6 +296,63 @@ export function buildUnifiedLedger(
       autorInclusao: uInc,
       baixasQtd,
     });
+
+    if (
+      String(r.tipo_registro || '').trim().toUpperCase() === 'RECEBER' &&
+      valueMode === 'bruto' &&
+      classification.classe === 'OPERACIONAL' &&
+      classification.sinal === 1 &&
+      r.impostos_retidos
+    ) {
+      const retTotal = extractRetainedTaxTotal(r.impostos_retidos);
+      if (retTotal > 0) {
+        const share = doc > 0 ? Math.min(1, valorEfetivo / doc) : 1;
+        const retValor = Math.round(retTotal * share * 100) / 100;
+        if (retValor > 0) {
+          unified.push({
+            id: `omie:${String(r.id)}:retencao`,
+            origem: 'OMIE',
+            historicoConsolidado: false,
+            empresa,
+            empresaId: String(r.empresa_id || getCompanyId(empresa)),
+            omieId: typeof r.omie_id === 'number' ? r.omie_id : Number(r.omie_id) || undefined,
+            tipoRegistro: 'RETENCAO_NF',
+            dataEfetiva,
+            dataRegistro: r.data_registro ? String(r.data_registro).slice(0, 10) : undefined,
+            dataPagamento: r.data_pagamento ? String(r.data_pagamento).slice(0, 10) : undefined,
+            dataVencimento: r.data_vencimento ? String(r.data_vencimento).slice(0, 10) : undefined,
+            dataPrevisao: r.data_previsao ? String(r.data_previsao).slice(0, 10) : undefined,
+            dataEmissao: r.data_emissao ? String(r.data_emissao).slice(0, 10) : undefined,
+            periodo,
+            contaDre: 'Impostos',
+            contaDreOriginal: 'Impostos',
+            categoria: 'Impostos Retidos na NF',
+            categoriaOriginal: String(r.categoria_nome || '').trim(),
+            categoriaCodigo: r.categoria_codigo || undefined,
+            dreBucket: 'Impostos',
+            classe: 'OPERACIONAL',
+            projeto: String(r.projeto_nome || '').trim() || 'Sem Projeto',
+            departamento: String(r.departamento_nome || '').trim() || 'Sem Departamento',
+            fornecedor: String(r.cliente_fornecedor || '').trim() || 'Sem Fornecedor',
+            cnpjCpf: r.cnpj_cpf || undefined,
+            contaCorrente: String(r.conta_corrente_nome || '').trim() || 'Sem Conta Corrente',
+            status: statusUpper || 'A VENCER',
+            conciliado: null,
+            situacaoExtrato: 'Retido na NF',
+            valor: retValor,
+            valorBruto: retValor,
+            valorPago: retValor,
+            valorDocumento: retValor,
+            sinal: -1,
+            numeroDocumento: r.numero_documento || undefined,
+            chaveNfe: r.chave_nfe || undefined,
+            observacao: formatRetainedTaxNote(r.impostos_retidos),
+            impostosRetidos: r.impostos_retidos,
+            autorInclusao: uInc,
+          });
+        }
+      }
+    }
   }
 
   return unified;

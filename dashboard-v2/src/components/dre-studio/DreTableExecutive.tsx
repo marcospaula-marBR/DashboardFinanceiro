@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Calculator, CalendarDays, ChevronRight, Info } from 'lucide-react';
 import type {
   DreGerencialLinha,
@@ -8,7 +8,7 @@ import type {
   DreStudioCalcItem,
 } from '@/types/dre-studio';
 import { getDreLineCalcType } from '@/services/dre-studio/calculator.engine';
-import { formatBrl, formatPercent } from './formatters';
+import { computeDreLineAverage, formatBrl, formatPercent } from './formatters';
 
 interface DreTableExecutiveProps {
   dre: DreGerencialResult;
@@ -35,7 +35,12 @@ export function DreTableExecutive({
   selectedCalcItems,
   onToggleCalcItem,
 }: DreTableExecutiveProps) {
-  const [showMonthly, setShowMonthly] = useState(false);
+  const [showMonthly, setShowMonthly] = useState(true);
+  const topScrollRef = useRef<HTMLDivElement | null>(null);
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const bottomScrollRef = useRef<HTMLDivElement | null>(null);
+  const isSyncingScrollRef = useRef(false);
+  const [tableScrollWidth, setTableScrollWidth] = useState(0);
 
   const selectedIds = useMemo(
     () => new Set((selectedCalcItems || []).map((it) => it.id)),
@@ -47,7 +52,46 @@ export function DreTableExecutive({
   );
 
   const visibleLinhas = dre.linhas;
-  const periodos = showMonthly ? dre.periodos : [];
+  const reversedPeriodos = useMemo(() => [...dre.periodos].reverse(), [dre.periodos]);
+  const periodos = showMonthly ? reversedPeriodos : [];
+
+  useEffect(() => {
+    const el = tableScrollRef.current;
+    if (!el) return;
+    const measure = () => {
+      setTableScrollWidth(el.scrollWidth);
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      if (el.firstElementChild) {
+        ro.observe(el.firstElementChild);
+      }
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [showMonthly, reversedPeriodos.length, visibleLinhas.length]);
+
+  const syncHorizontalScroll = useCallback((source: 'top' | 'table' | 'bottom') => {
+    if (isSyncingScrollRef.current) return;
+    const targets = {
+      top: topScrollRef.current,
+      table: tableScrollRef.current,
+      bottom: bottomScrollRef.current,
+    };
+    const origin = targets[source];
+    if (!origin) return;
+    isSyncingScrollRef.current = true;
+    const nextLeft = origin.scrollLeft;
+    if (source !== 'top' && targets.top) targets.top.scrollLeft = nextLeft;
+    if (source !== 'table' && targets.table) targets.table.scrollLeft = nextLeft;
+    if (source !== 'bottom' && targets.bottom) targets.bottom.scrollLeft = nextLeft;
+    requestAnimationFrame(() => {
+      isSyncingScrollRef.current = false;
+    });
+  }, []);
 
   const renderValue = (l: DreGerencialLinha, val: number) => {
     if (l.tipo === 'indicador') {
@@ -153,21 +197,28 @@ export function DreTableExecutive({
                     </div>
                     {l.nota && <p className="mt-0.5 text-[10px] text-amber-800">{l.nota}</p>}
                   </div>
-                  <span
-                    className={`shrink-0 text-xs font-semibold tabular-nums ${
-                      isPercent
-                        ? 'text-slate-700'
-                        : l.sinalDisplay < 0
-                          ? 'text-red-700'
-                          : l.total < 0
+                  <div className="shrink-0 text-right">
+                    <span
+                      className={`block text-xs font-semibold tabular-nums ${
+                        isPercent
+                          ? 'text-slate-700'
+                          : l.sinalDisplay < 0
                             ? 'text-red-700'
-                            : l.sinalDisplay > 0 || isSubtotal
-                              ? 'text-emerald-800'
-                              : 'text-slate-900'
-                    }`}
-                  >
-                    {renderValue(l, l.total)}
-                  </span>
+                            : l.total < 0
+                              ? 'text-red-700'
+                              : l.sinalDisplay > 0 || isSubtotal
+                                ? 'text-emerald-800'
+                                : 'text-slate-900'
+                      }`}
+                    >
+                      {renderValue(l, l.total)}
+                    </span>
+                    {dre.periodos.length > 0 && (
+                      <span className="block text-[10px] text-stone-500 tabular-nums">
+                        Média: {renderValue(l, computeDreLineAverage(l, dre.periodos))}
+                      </span>
+                    )}
+                  </div>
                 </button>
 
                 {onToggleCalcItem && !isPercent && (
@@ -200,23 +251,46 @@ export function DreTableExecutive({
         })}
       </div>
 
-      {/* DESKTOP (>= md): Tabela executiva com scroll horizontal para colunas mensais */}
-      <div className="hidden overflow-x-auto md:block">
-        <table className="w-full border-collapse text-left text-xs">
-          <thead>
-            <tr className="border-b border-stone-200 bg-stone-50 text-[11px] font-semibold uppercase tracking-wider text-stone-600">
-              <th className="sticky left-0 z-10 min-w-[270px] bg-stone-50 px-4 py-2.5">
+      {/* DESKTOP (>= md): Cabeçalho e 3 primeiras colunas fixos + scroll horizontal sincronizado topo/base */}
+      {showMonthly && periodos.length > 0 && (
+        <div
+          ref={topScrollRef}
+          onScroll={() => syncHorizontalScroll('top')}
+          className="hidden overflow-x-auto border-b border-stone-200 bg-stone-50/60 md:block"
+          aria-label="Barra de rolagem horizontal superior"
+        >
+          <div style={{ width: Math.max(tableScrollWidth, 1), height: 12 }} />
+        </div>
+      )}
+
+      <div
+        ref={tableScrollRef}
+        onScroll={() => syncHorizontalScroll('table')}
+        className="relative hidden max-h-[68vh] overflow-auto md:block"
+      >
+        <table className="w-full border-separate border-spacing-0 text-left text-xs">
+          <thead className="sticky top-0 z-30">
+            <tr className="bg-stone-100 text-[11px] font-semibold uppercase tracking-wider text-stone-600">
+              <th className="sticky top-0 left-0 z-40 w-[260px] min-w-[260px] max-w-[260px] border-r border-b border-stone-200 bg-stone-100 px-4 py-2.5">
                 Conta / Estrutura DRE
               </th>
-              <th className="min-w-[130px] px-4 py-2.5 text-right">Total Período</th>
+              <th className="sticky top-0 left-[260px] z-40 w-[150px] min-w-[150px] max-w-[150px] border-r border-b border-stone-300 bg-stone-200 px-4 py-2.5 text-right font-bold text-slate-800">
+                Total Período
+              </th>
+              <th className="sticky top-0 left-[410px] z-40 w-[120px] min-w-[120px] max-w-[120px] border-r border-b border-stone-200 bg-stone-100 px-3 py-2.5 text-right">
+                Média
+              </th>
               {periodos.map((p) => (
-                <th key={p} className="min-w-[115px] px-3 py-2.5 text-right">
+                <th
+                  key={p}
+                  className="sticky top-0 z-20 min-w-[115px] whitespace-nowrap border-b border-stone-200 bg-stone-100 px-3 py-2.5 text-right"
+                >
                   {p}
                 </th>
               ))}
             </tr>
           </thead>
-          <tbody className="divide-y divide-stone-100">
+          <tbody className="text-slate-900">
             {(() => {
               let secTracker: DreGerencialLinha['secao'] | null = null;
               return visibleLinhas.map((l) => {
@@ -228,6 +302,7 @@ export function DreTableExecutive({
                 const canDrill = Boolean(l.drillBucket);
                 const itemId = `dre-${l.key}`;
                 const isSelectedForCalc = selectedIds.has(itemId);
+                const avgVal = computeDreLineAverage(l, dre.periodos);
                 const calcPayload: DreStudioCalcItem = {
                   id: itemId,
                   title: l.titulo,
@@ -248,26 +323,47 @@ export function DreTableExecutive({
                           ? 'text-emerald-800'
                           : 'text-slate-900';
 
+                const avgColor =
+                  isPercent
+                    ? 'text-slate-600'
+                    : avgVal < 0 || l.sinalDisplay < 0
+                      ? 'text-red-700'
+                      : 'text-slate-700';
+
+                const stickyBgClass = isSelectedForCalc
+                  ? 'bg-amber-50'
+                  : isSubtotal
+                    ? 'bg-stone-50'
+                    : isBelowLine
+                      ? 'bg-[#FFFDF7]'
+                      : 'bg-white';
+
+                const secBgClass = isBelowLine
+                  ? 'bg-amber-50 text-amber-900'
+                  : 'bg-stone-100 text-stone-700';
+
                 return (
                   <React.Fragment key={l.key}>
                     {showSecHeader && (
                       <tr>
                         <td
-                          colSpan={2 + periodos.length}
-                          className={`px-4 py-1.5 text-[11px] font-bold uppercase tracking-wider ${
-                            isBelowLine
-                              ? 'bg-amber-50 text-amber-900'
-                              : 'bg-stone-100/80 text-stone-700'
-                          }`}
+                          colSpan={3}
+                          className={`sticky left-0 z-10 border-b border-stone-200 px-4 py-1.5 text-[11px] font-bold uppercase tracking-wider ${secBgClass}`}
                         >
                           {SECTION_TITLES[l.secao]}
                         </td>
+                        {periodos.length > 0 && (
+                          <td
+                            colSpan={periodos.length}
+                            className={`border-b border-stone-200 py-1.5 ${secBgClass}`}
+                          />
+                        )}
                       </tr>
                     )}
                     <tr
                       className={`group ${
                         isSelectedForCalc
-                          ? 'bg-amber-50/60 ring-1 ring-inset ring-amber-400/60'
+                          ? 'bg-amber-50/60'
                           : isSubtotal
                             ? 'bg-stone-50 font-bold text-slate-900'
                             : isBelowLine
@@ -276,15 +372,7 @@ export function DreTableExecutive({
                       }`}
                     >
                       <td
-                        className={`sticky left-0 z-10 px-4 py-2 ${
-                          isSelectedForCalc
-                            ? 'bg-amber-50'
-                            : isSubtotal
-                              ? 'bg-stone-50'
-                              : isBelowLine
-                                ? 'bg-[#FFFDF7]'
-                                : 'bg-white'
-                        }`}
+                        className={`sticky left-0 z-10 w-[260px] min-w-[260px] max-w-[260px] border-r border-b border-stone-200 px-4 py-2 ${stickyBgClass}`}
                       >
                         {canDrill ? (
                           <button
@@ -293,22 +381,32 @@ export function DreTableExecutive({
                             className="group flex w-full items-center justify-between gap-2 text-left hover:text-amber-800"
                             title="Clique para abrir os lançamentos desta linha"
                           >
-                            <span className="flex items-center gap-1.5">
-                              <span>{l.titulo}</span>
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate">{l.titulo}</span>
                               {l.nota && (
-                                <span title={l.nota}>
+                                <span title={l.nota} className="shrink-0">
                                   <Info className="h-3.5 w-3.5 text-amber-700" />
                                 </span>
                               )}
                             </span>
-                            <ChevronRight className="h-3.5 w-3.5 text-stone-300 group-hover:text-amber-700" />
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-stone-300 group-hover:text-amber-700" />
                           </button>
                         ) : (
-                          <span>{l.titulo}</span>
+                          <span className="block truncate">{l.titulo}</span>
                         )}
                       </td>
-                      <td className={`px-4 py-2 text-right tabular-nums ${valColor}`}>
-                        <div className="flex items-center justify-end gap-2">
+                      <td
+                        className={`sticky left-[260px] z-10 w-[150px] min-w-[150px] max-w-[150px] border-r border-b border-stone-300 px-3 py-2 text-right font-semibold tabular-nums ${
+                          isSelectedForCalc
+                            ? 'bg-amber-100/80'
+                            : isSubtotal
+                              ? 'bg-stone-100'
+                              : isBelowLine
+                                ? 'bg-[#FDF6E7]'
+                                : 'bg-stone-50/80'
+                        } ${valColor}`}
+                      >
+                        <div className="flex items-center justify-end gap-1.5">
                           {onToggleCalcItem && !isPercent && (
                             <button
                               type="button"
@@ -336,15 +434,20 @@ export function DreTableExecutive({
                               <Calculator className="h-3.5 w-3.5" />
                             </button>
                           )}
-                          <span>{renderValue(l, l.total)}</span>
+                          <span className="whitespace-nowrap">{renderValue(l, l.total)}</span>
                         </div>
+                      </td>
+                      <td
+                        className={`sticky left-[410px] z-10 w-[120px] min-w-[120px] max-w-[120px] whitespace-nowrap border-r border-b border-stone-200 px-3 py-2 text-right tabular-nums ${stickyBgClass} ${avgColor}`}
+                      >
+                        {renderValue(l, avgVal)}
                       </td>
                       {periodos.map((p) => {
                         const mv = l.mensal[p] ?? 0;
                         return (
                           <td
                             key={p}
-                            className={`px-3 py-2 text-right tabular-nums ${
+                            className={`whitespace-nowrap border-b border-stone-100 px-3 py-2 text-right tabular-nums ${
                               mv < 0 ? 'text-red-700' : 'text-slate-700'
                             }`}
                           >
@@ -360,6 +463,17 @@ export function DreTableExecutive({
           </tbody>
         </table>
       </div>
+
+      {showMonthly && periodos.length > 0 && (
+        <div
+          ref={bottomScrollRef}
+          onScroll={() => syncHorizontalScroll('bottom')}
+          className="hidden overflow-x-auto border-t border-stone-200 bg-stone-50/60 md:block"
+          aria-label="Barra de rolagem horizontal inferior"
+        >
+          <div style={{ width: Math.max(tableScrollWidth, 1), height: 12 }} />
+        </div>
+      )}
     </div>
   );
 }

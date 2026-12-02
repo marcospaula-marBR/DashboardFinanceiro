@@ -46,6 +46,7 @@ export function calculateConciliacaoResumo(rows: LancamentoUnificado[]): DreStud
 
   for (const r of rows || []) {
     if (r.classe === 'EXCLUIDO') continue;
+    if (r.tipoRegistro === 'RETENCAO_NF') continue;
     if (r.historicoConsolidado) {
       historicoQtd += 1;
       continue;

@@ -987,4 +987,107 @@ console.log('Running dre-studio-engine unit tests...');
   console.log('16. Calculadora Express (motor puro + sincronização ao vivo): OK');
 }
 
-console.log('ALL DRE STUDIO ENGINE TESTS PASSED (16/16)!');
+// 17. Impostos retidos na emissão da NF (modo Bruto x Caixa) + Média do período DRE
+{
+  const rowsRetencao = [
+    {
+      id: 'ret-1',
+      empresa_id: '8w7sxfya',
+      empresa_nome: 'Mar Brasil',
+      omie_id: 7900861203,
+      tipo_registro: 'RECEBER',
+      departamento_nome: 'Depto A (60%)',
+      status: 'RECEBIDO',
+      valor_documento: 100000,
+      valor_pago: 90000,
+      valor_alocado_bruto: 60000,
+      valor_alocado: 54000,
+      sinal: 1,
+      data_registro: '2026-08-10',
+      data_pagamento: '2026-08-20',
+      categoria_nome: 'Clientes - Serviços B2G',
+      conta_dre: 'Receita Bruta de Vendas',
+      nao_exibir_dre: false,
+      conciliado: true,
+      impostos_retidos: { ir: 4800, iss: 3000, pis: 0, cofins: 0, csll: 0, inss: 2200, total: 10000 },
+    },
+    {
+      id: 'ret-2',
+      empresa_id: '8w7sxfya',
+      empresa_nome: 'Mar Brasil',
+      omie_id: 7900861203,
+      tipo_registro: 'RECEBER',
+      departamento_nome: 'Depto B (40%)',
+      status: 'RECEBIDO',
+      valor_documento: 100000,
+      valor_pago: 90000,
+      valor_alocado_bruto: 40000,
+      valor_alocado: 36000,
+      sinal: 1,
+      data_registro: '2026-08-10',
+      data_pagamento: '2026-08-20',
+      categoria_nome: 'Clientes - Serviços B2G',
+      conta_dre: 'Receita Bruta de Vendas',
+      nao_exibir_dre: false,
+      conciliado: true,
+      impostos_retidos: { ir: 4800, iss: 3000, pis: 0, cofins: 0, csll: 0, inss: 2200, total: 10000 },
+    },
+  ];
+
+  // Em Competência + Bruto: receita = 100.000 e Impostos retidos = 10.000 (rateado 6.000 + 4.000) -> Lucro = 90.000
+  const ledgerBruto = ds.buildUnifiedLedger([], rowsRetencao, {
+    regime: 'competencia',
+    valueMode: 'bruto',
+  });
+  const retRows = ledgerBruto.filter((r) => r.tipoRegistro === 'RETENCAO_NF');
+  assert.strictEqual(retRows.length, 2);
+  approxEqual(retRows[0].valor, 6000);
+  approxEqual(retRows[1].valor, 4000);
+  assert.ok(retRows[0].observacao && retRows[0].observacao.includes('IR'));
+
+  const dreBruto = ds.calculateDreGerencial(ledgerBruto, { selectedEmpresas: ['Mar Brasil'] });
+  approxEqual(dreBruto.totais['Total Entradas Operacionais'], 100000);
+  approxEqual(dreBruto.totais['Total de Impostos'], 10000);
+  approxEqual(dreBruto.totais['Lucro antes do FCL'], 90000);
+  approxEqual(dreBruto.totais['Fluxo de Caixa Livre FCL'], 90000);
+
+  // Conciliação real ignora RETENCAO_NF para não inflar totalElegiveis/valorElegivel
+  const concResumo = ds.calculateConciliacaoResumo(ledgerBruto);
+  assert.strictEqual(concResumo.totalElegiveis, 2);
+  approxEqual(concResumo.valorElegivel, 90000);
+
+  // Em Caixa + Líquido: valor recebido já é líquido (90.000), logo NÃO gera RETENCAO_NF duplicado
+  const ledgerCaixa = ds.buildUnifiedLedger([], rowsRetencao, {
+    regime: 'caixa',
+    valueMode: 'liquido',
+  });
+  assert.strictEqual(ledgerCaixa.filter((r) => r.tipoRegistro === 'RETENCAO_NF').length, 0);
+  const dreCaixa = ds.calculateDreGerencial(ledgerCaixa, { selectedEmpresas: ['Mar Brasil'] });
+  approxEqual(dreCaixa.totais['Total Entradas Operacionais'], 90000);
+  approxEqual(dreCaixa.totais['Total de Impostos'], 0);
+  approxEqual(dreCaixa.totais['Lucro antes do FCL'], 90000);
+
+  // Helper computeDreLineAverage (monetário, indicador percentual e vazio)
+  approxEqual(
+    ds.computeDreLineAverage(
+      { tipo: 'linha', total: 30000, mensal: { 'Jan/26': 10000, 'Fev/26': 20000 } },
+      ['Jan/26', 'Fev/26']
+    ),
+    15000
+  );
+  approxEqual(
+    ds.computeDreLineAverage(
+      { tipo: 'indicador', total: 25, mensal: { 'Jan/26': 20, 'Fev/26': 30 } },
+      ['Jan/26', 'Fev/26']
+    ),
+    25
+  );
+  assert.strictEqual(
+    ds.computeDreLineAverage({ tipo: 'subtotal', total: 5000, mensal: {} }, []),
+    0
+  );
+
+  console.log('17. Impostos retidos na emissão da NF + média do período DRE: OK');
+}
+
+console.log('ALL DRE STUDIO ENGINE TESTS PASSED (17/17)!');

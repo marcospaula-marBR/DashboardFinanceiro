@@ -1,4 +1,20 @@
-import type { DreStudioChartType, DreStudioDimensionKey } from '@/types/dre-studio';
+import type {
+  DreGerencialLinha,
+  DreStudioChartType,
+  DreStudioDimensionKey,
+} from '@/types/dre-studio';
+
+export function computeDreLineAverage(
+  linha: Pick<DreGerencialLinha, 'tipo' | 'total' | 'mensal'>,
+  periodos: string[]
+): number {
+  if (!periodos || periodos.length === 0) return 0;
+  if (linha.tipo === 'indicador') {
+    const sum = periodos.reduce((acc, p) => acc + (linha.mensal?.[p] ?? 0), 0);
+    return sum / periodos.length;
+  }
+  return (linha.total || 0) / periodos.length;
+}
 
 export function formatBrl(value: number | null | undefined, compact = false): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';

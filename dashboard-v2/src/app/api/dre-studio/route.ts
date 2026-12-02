@@ -66,6 +66,7 @@ const LIGHT_OMIE_COLUMNS = [
   'projeto_nome',
   'cliente_fornecedor',
   'conta_corrente_nome',
+  'impostos_retidos',
 ].join(',');
 
 const HEAVY_OMIE_COLUMNS = [
@@ -440,9 +441,13 @@ async function fetchOmieSliceByCompanies(
 }
 
 async function enrichLedgerPageWithDetails(items: LancamentoUnificado[]): Promise<LancamentoUnificado[]> {
-  const omieUuids = items
-    .filter((it) => it.origem === 'OMIE' && it.id.startsWith('omie:'))
-    .map((it) => it.id.slice(5));
+  const omieUuids = Array.from(
+    new Set(
+      items
+        .filter((it) => it.origem === 'OMIE' && it.id.startsWith('omie:'))
+        .map((it) => it.id.slice(5).replace(/:retencao$/, ''))
+    )
+  );
 
   if (omieUuids.length === 0) return items;
 
@@ -462,7 +467,7 @@ async function enrichLedgerPageWithDetails(items: LancamentoUnificado[]): Promis
 
   return items.map((item) => {
     if (item.origem !== 'OMIE') return item;
-    const rawId = item.id.slice(5);
+    const rawId = item.id.slice(5).replace(/:retencao$/, '');
     const det = byId.get(rawId);
     if (!det) return item;
     const rawMeta =
@@ -477,7 +482,8 @@ async function enrichLedgerPageWithDetails(items: LancamentoUnificado[]): Promis
       numeroParcela: det.numero_parcela || item.numeroParcela,
       contratoOmie: det.contrato_omie || item.contratoOmie,
       chaveNfe: det.chave_nfe || item.chaveNfe,
-      observacao: det.observacao || item.observacao,
+      observacao:
+        item.tipoRegistro === 'RETENCAO_NF' ? item.observacao : det.observacao || item.observacao,
       impostosRetidos: det.impostos_retidos || item.impostosRetidos,
       rateios: det.rateios || item.rateios,
       autorInclusao: typeof rawMeta?.uInc === 'string' ? rawMeta.uInc : item.autorInclusao,
