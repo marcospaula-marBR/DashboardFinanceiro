@@ -271,6 +271,36 @@ export const isCmcDreItem = (categoria?: string | null, contaDre?: string | null
   return false;
 };
 
+export interface DreComposicaoItem {
+  name: string;
+  value: number;
+}
+
+/**
+ * Monta os dados de composição de custos e despesas para os gráficos da DRE (/dre e impressão),
+ * mantendo 'Adiantamentos - Parcelados' separado de 'Credenciados' e 'Pessoal (CLTs)'.
+ */
+export const buildDreComposicaoData = (totais: Record<string, number>): DreComposicaoItem[] => {
+  return [
+    {
+      name: 'Credenciados',
+      value:
+        (totais['Credenciado Operacional'] || 0) +
+        (totais['Credenciado Administrativo'] || 0) +
+        (totais['Credenciado TI'] || 0),
+    },
+    { name: 'Adiantamentos - Parcelados', value: totais['Adiantamentos - Parcelados'] || 0 },
+    { name: 'Pessoal (CLTs)', value: totais['CLTs'] || 0 },
+    { name: 'Terceirização', value: totais['Terceirização de Mão de Obra'] || 0 },
+    { name: 'Desp. Admin.', value: totais['Despesas Administrativas'] || 0 },
+    { name: 'Desp. Variáveis', value: totais['Despesas Variáveis'] || 0 },
+    { name: 'Preventiva', value: totais['Preventiva - B2G'] || 0 },
+    { name: 'Corretiva', value: totais['Corretiva - B2G'] || 0 },
+  ]
+    .filter((d) => Number.isFinite(d.value) && d.value > 0)
+    .sort((a, b) => b.value - a.value);
+};
+
 export const normalizeEmpresa = (empresa: string): string => {
   const clean = fixMojibake(empresa);
   const norm = clean.trim().toUpperCase();

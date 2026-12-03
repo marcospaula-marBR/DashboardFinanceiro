@@ -6,6 +6,7 @@ import {
   PolarAngleAxis, PolarRadiusAxis, Cell as RadarCell, LabelList
 } from 'recharts';
 import { DreCalculatedResult, DreFilters } from '@/types/dre';
+import { buildDreComposicaoData } from '@/services/dre.service';
 import { 
   BarChart2, PieChart as PieIcon, GitFork, Layers,
   Activity, Sparkles, ThumbsUp, AlertTriangle, TrendingDown,
@@ -25,12 +26,12 @@ const PALETTE = {
   lucro:    '#0ea5e9', // sky blue / cyan - Lucro após Entradas e Saídas
   fcl:      '#3b82f6', // blue
   custos:   '#f59e0b', // amber
-  despesas: '#8b5cf6', // violet
+  despesas: '#0d9488', // teal
   impostos: '#06b6d4', // cyan
   investimentos: '#64748b', // slate
 };
 
-const COLORS_PIE = ['#f59e0b', '#3b82f6', '#10b981', '#f43f5e', '#8b5cf6', '#06b6d4', '#64748b'];
+const COLORS_PIE = ['#f59e0b', '#3b82f6', '#10b981', '#f43f5e', '#0d9488', '#06b6d4', '#ea580c', '#64748b'];
 
 const fmt = (v: number, privacy: boolean) =>
   privacy ? 'R$ ****' : new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v);
@@ -233,15 +234,7 @@ export function DreCharts({ results, isPrivacyMode, isRevenuePrivacyMode, filter
   }, [kpis]);
 
   // ── 3. Composição Custos+Despesas (Donut) ────────────────────────────────
-  const composicaoData = useMemo(() => [
-    { name: 'Credenciados', value: (totais['Credenciado Operacional'] || 0) + (totais['Credenciado Administrativo'] || 0) + (totais['Credenciado TI'] || 0) },
-    { name: 'Pessoal (CLTs)', value: totais['CLTs'] || 0 },
-    { name: 'Terceirização', value: totais['Terceirização de Mão de Obra'] || 0 },
-    { name: 'Desp. Admin.', value: totais['Despesas Administrativas'] || 0 },
-    { name: 'Desp. Variáveis', value: totais['Despesas Variáveis'] || 0 },
-    { name: 'Preventiva', value: totais['Preventiva - B2G'] || 0 },
-    { name: 'Corretiva', value: totais['Corretiva - B2G'] || 0 },
-  ].filter(d => d.value > 0).sort((a, b) => b.value - a.value).slice(0, 6), [totais]);
+  const composicaoData = useMemo(() => buildDreComposicaoData(totais), [totais]);
 
   // ── 4. Radar de Proporções ───────────────────────────────────────────────
   const radarData = useMemo(() => {
@@ -463,41 +456,63 @@ export function DreCharts({ results, isPrivacyMode, isRevenuePrivacyMode, filter
         {activeTab === 'composicao' && (
           <div>
             <p className="text-xs text-slate-400 mb-4">Distribuição das principais categorias de custo e despesa</p>
-            <div className="h-72 w-full flex items-center">
-              {composicaoData.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={composicaoData}
-                      cx="40%"
-                      cy="50%"
-                      innerRadius={65}
-                      outerRadius={105}
-                      paddingAngle={3}
-                      dataKey="value"
-                    >
-                      {composicaoData.map((_, index) => (
-                        <Cell key={`c-${index}`} fill={COLORS_PIE[index % COLORS_PIE.length]} strokeWidth={0} />
-                      ))}
-                    </Pie>
-                    <Tooltip formatter={(v: any) => [fmt(Number(v), isPrivacyMode), '']} contentStyle={tooltipStyle} />
-                    <Legend
-                      layout="vertical"
-                      verticalAlign="middle"
-                      align="right"
-                      wrapperStyle={{ fontSize: '12px', paddingLeft: '20px' }}
-                      formatter={(value, entry: any) => (
-                        <span style={{ color: '#475569' }}>
-                          {value} {!isPrivacyMode && `(${((entry.payload.value / (kpis.totalCustos + kpis.totalDespesas)) * 100).toFixed(1)}%)`}
-                        </span>
-                      )}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="text-slate-400 text-sm mx-auto">Sem dados suficientes</div>
-              )}
-            </div>
+            {composicaoData.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                <div className="md:col-span-6 h-64 sm:h-72 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={composicaoData}
+                        cx="50%"
+                        cy="50%"
+                        innerRadius={58}
+                        outerRadius={96}
+                        paddingAngle={3}
+                        dataKey="value"
+                      >
+                        {composicaoData.map((_, index) => (
+                          <Cell key={`c-${index}`} fill={COLORS_PIE[index % COLORS_PIE.length]} strokeWidth={0} />
+                        ))}
+                      </Pie>
+                      <Tooltip formatter={(v: any) => [fmt(Number(v), isPrivacyMode), '']} contentStyle={tooltipStyle} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="md:col-span-6 space-y-2">
+                  {(() => {
+                    const baseTotal = kpis.totalCustos + kpis.totalDespesas;
+                    return composicaoData.map((item, index) => {
+                      const pct = baseTotal > 0 ? ((item.value / baseTotal) * 100).toFixed(1) : '0.0';
+                      const color = COLORS_PIE[index % COLORS_PIE.length];
+                      return (
+                        <div
+                          key={item.name}
+                          className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-slate-50/80 border border-slate-100 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: color }}
+                            />
+                            <span className="font-semibold text-slate-700 truncate">{item.name}</span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0 font-mono">
+                            <span className="font-bold text-slate-800">{fmt(item.value, isPrivacyMode)}</span>
+                            {!isPrivacyMode && (
+                              <span className="text-slate-500 text-[11px]">({pct}%)</span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
+              </div>
+            ) : (
+              <div className="h-52 flex items-center justify-center text-slate-400 text-sm">
+                Sem dados suficientes
+              </div>
+            )}
           </div>
         )}
 

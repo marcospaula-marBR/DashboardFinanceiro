@@ -1,6 +1,7 @@
 import React from 'react';
 import { DreCalculatedResult } from '@/types/dre';
 import { ExportSelections } from './DreExportModal';
+import { buildDreComposicaoData } from '@/services/dre.service';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Legend,
   PieChart, Pie, Cell, ComposedChart, Line
@@ -24,7 +25,7 @@ const PALETTE = {
   fcl:      '#3b82f6', 
 };
 
-const COLORS_PIE = ['#f59e0b', '#3b82f6', '#10b981', '#f43f5e', '#8b5cf6', '#06b6d4', '#64748b'];
+const COLORS_PIE = ['#f59e0b', '#3b82f6', '#10b981', '#f43f5e', '#0d9488', '#06b6d4', '#ea580c', '#64748b'];
 
 const fmtK = (v: number) => `${(v / 1000).toFixed(0)}k`;
 
@@ -67,13 +68,7 @@ export function DrePrintCharts({ results, selections }: DrePrintChartsProps) {
   }));
 
   // 3. Composição
-  const composicaoData = [
-    { name: 'Credenciados', value: (totais['Credenciado Operacional'] || 0) + (totais['Credenciado Administrativo'] || 0) + (totais['Credenciado TI'] || 0) },
-    { name: 'Pessoal (CLTs)', value: totais['CLTs'] || 0 },
-    { name: 'Terceirização', value: totais['Terceirização de Mão de Obra'] || 0 },
-    { name: 'Desp. Admin.', value: totais['Despesas Administrativas'] || 0 },
-    { name: 'Desp. Variáveis', value: totais['Despesas Variáveis'] || 0 },
-  ].filter(d => d.value > 0).sort((a, b) => b.value - a.value).slice(0, 6);
+  const composicaoData = buildDreComposicaoData(totais);
 
   // We need to render them with fixed width/height because ResponsiveContainer behaves weirdly off-screen
   return (

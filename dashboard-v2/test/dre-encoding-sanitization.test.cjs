@@ -39,6 +39,7 @@ const {
   sanitizeDreFilters,
   DEFAULT_DRE_ESTRUTURA,
   isCmcDreItem,
+  buildDreComposicaoData,
   DreService,
 } = dreMod;
 
@@ -792,6 +793,63 @@ approxEq(simAdiantNoAlloc.totais['Adiantamentos - Parcelados'], 0, 'Simulador se
 approxEq(simAdiantNoAlloc.totais['Total Despesas Rateadas'], 0, 'Simulador sem rateadas zera Total Despesas Rateadas');
 
 console.log('   ✅ Adiantamentos - Parcelados validado em Despesas Rateadas e fora de CLTs/Pessoal na DRE e no Simulador.');
+
+// 9. Composição dos gráficos da DRE (buildDreComposicaoData com Adiantamentos - Parcelados)
+console.log('\n9. Testando composição dos gráficos da DRE (buildDreComposicaoData)...');
+
+const comp8 = buildDreComposicaoData({
+  'Credenciado Operacional': 45000,
+  'Credenciado Administrativo': 30000,
+  'Credenciado TI': 15000,
+  'Terceirização de Mão de Obra': 60000,
+  'CLTs': 18000,
+  'Despesas Administrativas': 25000,
+  'Despesas Variáveis': 12000,
+  'Preventiva - B2G': 9000,
+  'Corretiva - B2G': 8500,
+  'Adiantamentos - Parcelados': 7350,
+});
+assert.strictEqual(comp8.length, 8, 'Todas as 8 categorias ativas devem aparecer sem truncamento de .slice(0, 6)');
+assert.deepStrictEqual(
+  comp8.map((c) => c.name),
+  [
+    'Credenciados',
+    'Terceirização',
+    'Desp. Admin.',
+    'Pessoal (CLTs)',
+    'Desp. Variáveis',
+    'Preventiva',
+    'Corretiva',
+    'Adiantamentos - Parcelados',
+  ]
+);
+const credSlice = comp8.find((c) => c.name === 'Credenciados');
+const adiantSlice = comp8.find((c) => c.name === 'Adiantamentos - Parcelados');
+const cltSlice = comp8.find((c) => c.name === 'Pessoal (CLTs)');
+assert.strictEqual(credSlice.value, 90000);
+assert.strictEqual(adiantSlice.value, 7350);
+assert.strictEqual(cltSlice.value, 18000);
+
+assert.deepStrictEqual(buildDreComposicaoData({}), [], 'Caso vazio retorna array vazio');
+assert.deepStrictEqual(
+  buildDreComposicaoData({
+    'Adiantamentos - Parcelados': 0,
+    'Despesas Administrativas': -500,
+    'CLTs': NaN,
+    'Corretiva - B2G': 1200,
+  }),
+  [{ name: 'Corretiva', value: 1200 }],
+  'Valores zerados, negativos e NaN devem ser filtrados'
+);
+
+const compNoShared = buildDreComposicaoData(adiantNoShared.totais);
+assert.strictEqual(
+  compNoShared.some((c) => c.name === 'Adiantamentos - Parcelados'),
+  false,
+  'Com excludeSharedExpenses=true, Adiantamentos - Parcelados (0) não deve aparecer no gráfico'
+);
+
+console.log('   ✅ buildDreComposicaoData validado para todas as 8 categorias, vazio, zeros, negativos, NaN e exclusão de rateadas.');
 
 runParseCsvTests()
   .then(() => {
