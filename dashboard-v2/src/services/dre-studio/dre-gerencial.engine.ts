@@ -14,6 +14,7 @@ export interface CalculateDreGerencialOptions {
 
 export const SHARED_EXPENSE_BUCKETS = new Set([
   'Credenciado Administrativo',
+  'Adiantamentos - Parcelados',
   'Credenciado TI',
   'Despesas Administrativas',
   'Despesas de Vendas e Marketing',
@@ -97,6 +98,7 @@ export function calculateDreGerencial(
   );
 
   const credAdm = excludeSharedExpenses ? 0 : getT('Credenciado Administrativo');
+  const adiantParcelados = excludeSharedExpenses ? 0 : getT('Adiantamentos - Parcelados');
   const credTi = excludeSharedExpenses ? 0 : getT('Credenciado TI');
   const despAdm = excludeSharedExpenses ? 0 : getT('Despesas Administrativas');
   const despVendas = excludeSharedExpenses ? 0 : getT('Despesas de Vendas e Marketing');
@@ -106,7 +108,7 @@ export function calculateDreGerencial(
   const despVariaveis = excludeSharedExpenses ? 0 : getT('Despesas Variáveis');
   const totalDespesas = excludeSharedExpenses
     ? 0
-    : round2(credAdm + credTi + despAdm + despVendas + despFin + outrosTrib + despEventuais + despVariaveis);
+    : round2(credAdm + adiantParcelados + credTi + despAdm + despVendas + despFin + outrosTrib + despEventuais + despVariaveis);
 
   const lucroAntesFcl = round2(totalEntradas - totalImpostos - totalCustos - totalDespesas);
 
@@ -158,6 +160,7 @@ export function calculateDreGerencial(
     ? mapMonthly(() => 0)
     : sumBucketMonthly([
         'Credenciado Administrativo',
+        'Adiantamentos - Parcelados',
         'Credenciado TI',
         'Despesas Administrativas',
         'Despesas de Vendas e Marketing',
@@ -242,6 +245,7 @@ export function calculateDreGerencial(
     mkLinha('Total Custos Operacionais', 'CUSTOS_OPERACIONAIS', 'subtotal', totalCustos, mensalCustos, -1),
 
     mkLinha('Credenciado Administrativo', 'DESPESAS_RATEADAS', 'linha', credAdm, excludeSharedExpenses ? mapMonthly(() => 0) : sumBucketMonthly(['Credenciado Administrativo']), -1, 'Credenciado Administrativo'),
+    mkLinha('Adiantamentos - Parcelados', 'DESPESAS_RATEADAS', 'linha', adiantParcelados, excludeSharedExpenses ? mapMonthly(() => 0) : sumBucketMonthly(['Adiantamentos - Parcelados']), -1, 'Adiantamentos - Parcelados'),
     mkLinha('Credenciado TI', 'DESPESAS_RATEADAS', 'linha', credTi, excludeSharedExpenses ? mapMonthly(() => 0) : sumBucketMonthly(['Credenciado TI']), -1, 'Credenciado TI'),
     mkLinha('Despesas Administrativas', 'DESPESAS_RATEADAS', 'linha', despAdm, excludeSharedExpenses ? mapMonthly(() => 0) : sumBucketMonthly(['Despesas Administrativas']), -1, 'Despesas Administrativas'),
     mkLinha('Despesas de Vendas e Marketing', 'DESPESAS_RATEADAS', 'linha', despVendas, excludeSharedExpenses ? mapMonthly(() => 0) : sumBucketMonthly(['Despesas de Vendas e Marketing']), -1, 'Despesas de Vendas e Marketing'),

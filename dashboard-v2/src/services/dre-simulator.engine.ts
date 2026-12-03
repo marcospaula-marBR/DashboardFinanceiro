@@ -29,6 +29,7 @@ const MESES_ORDEM = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Se
 // Categorias específicas de rateio administrativo (conforme dre.service.ts)
 const CATEGORIAS_RATEIO = [
   'Credenciado Administrativo',
+  'Adiantamentos - Parcelados',
   'Credenciado TI',
   'Despesas Administrativas',
   'Despesas de Vendas e Marketing',
@@ -146,13 +147,23 @@ export class DreSimulatorEngine {
       'provisao - irpj e cssl trimestral': 'Provisão - IRPJ e CSSL Trimestral',
       'provisao - irpj e csll trimestral': 'Provisão - IRPJ e CSSL Trimestral',
       'provisao irpj e cssl trimestral': 'Provisão - IRPJ e CSSL Trimestral',
-      'provisao irpj e csll trimestral': 'Provisão - IRPJ e CSSL Trimestral'
+      'provisao irpj e csll trimestral': 'Provisão - IRPJ e CSSL Trimestral',
+
+      'adiantamentos - parcelado': 'Adiantamentos - Parcelados',
+      'adiantamentos - parcelados': 'Adiantamentos - Parcelados',
+      'adiantamento - parcelado': 'Adiantamentos - Parcelados',
+      'adiantamento - parcelados': 'Adiantamentos - Parcelados',
+      'adiantamentos parcelado': 'Adiantamentos - Parcelados',
+      'adiantamentos parcelados': 'Adiantamentos - Parcelados',
+      'adiantamento parcelado': 'Adiantamentos - Parcelados',
+      'adiantamento parcelados': 'Adiantamentos - Parcelados'
     };
 
     const subCategoriasEspecificas = [
       'Terceirização de Mão de Obra', 'Credenciado Operacional', 'Adiantamento - Credenciado Operacional',
       'Despesas com Pessoal', 'Custo dos Serviços Prestados', 'Divisão de Lucro', 'Preventiva - B2G', 'Manutenção Preventiva',
       'Corretiva - B2G', 'Manutenção Corretiva', 'Credenciado Administrativo', 'Adiantamento - Credenciado Administrativo',
+      'Adiantamentos - Parcelados',
       'Credenciado TI', 'Adiantamento - Credenciado TI', 'Distribuição de Dividendos', 'Dividendos',
       'Consórcios - a contemplar', 'Ativos', 'Mútuo - Entradas', 'Mútuo - Saídas',
       'Jurídico', 'Intermediação de Negócios', 'Renda Fixa',
@@ -667,7 +678,7 @@ export class DreSimulatorEngine {
 
     const totalDespesas = (!scenario.includeAllocatedExpenses || filters.excludeSharedExpenses)
       ? 0
-      : (getVal("Credenciado Administrativo") + getVal("Credenciado TI") +
+      : (getVal("Credenciado Administrativo") + getVal("Adiantamentos - Parcelados") + getVal("Credenciado TI") +
          getVal("Despesas Administrativas") + getVal("Despesas de Vendas e Marketing") + getVal("Despesas Financeiras") +
          getVal("Outros Tributos") + getVal("Despesas Eventuais") + getVal("Despesas Variáveis"));
 
@@ -784,14 +795,14 @@ export class DreSimulatorEngine {
 
       const totDesp = (!scenario.includeAllocatedExpenses || filters.excludeSharedExpenses)
         ? 0
-        : (getValMensal("Credenciado Administrativo", col) + getValMensal("Credenciado TI", col) +
+        : (getValMensal("Credenciado Administrativo", col) + getValMensal("Adiantamentos - Parcelados", col) + getValMensal("Credenciado TI", col) +
            getValMensal("Despesas Administrativas", col) + getValMensal("Despesas de Vendas e Marketing", col) + getValMensal("Despesas Financeiras", col) +
            getValMensal("Outros Tributos", col) + getValMensal("Despesas Eventuais", col) + getValMensal("Despesas Variáveis", col));
       valoresMensal["Total Despesas Rateadas"][col] = totDesp;
       sourceRows["Total Despesas Rateadas"][col] = (!scenario.includeAllocatedExpenses || filters.excludeSharedExpenses)
         ? []
         : [
-            ...getSourceRowsMensal("Credenciado Administrativo", col), ...getSourceRowsMensal("Credenciado TI", col),
+            ...getSourceRowsMensal("Credenciado Administrativo", col), ...getSourceRowsMensal("Adiantamentos - Parcelados", col), ...getSourceRowsMensal("Credenciado TI", col),
             ...getSourceRowsMensal("Despesas Administrativas", col), ...getSourceRowsMensal("Despesas de Vendas e Marketing", col), ...getSourceRowsMensal("Despesas Financeiras", col),
             ...getSourceRowsMensal("Outros Tributos", col), ...getSourceRowsMensal("Despesas Eventuais", col), ...getSourceRowsMensal("Despesas Variáveis", col)
           ];

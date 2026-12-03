@@ -578,6 +578,221 @@ approxEq(simCutRes.mensal['Custo dos Serviços Prestados']['Set/26'], 13001.81 *
 
 console.log('   ✅ Exclusão de CMC validada em isCmcDreItem, DEFAULT_DRE_ESTRUTURA, DreService.calculate e DreSimulatorEngine.runSimulation.');
 
+// 8. Categoria "Adiantamentos - Parcelados" em Despesas Rateadas (separada de Credenciado Admin e fora de Pessoal/CLTs)
+console.log('\n8. Testando nova linha "Adiantamentos - Parcelados" em Despesas Rateadas...');
+
+const idxCredAdm = DEFAULT_DRE_ESTRUTURA.findIndex((item) => item.titulo === 'Credenciado Administrativo');
+const idxAdiantParc = DEFAULT_DRE_ESTRUTURA.findIndex((item) => item.titulo === 'Adiantamentos - Parcelados');
+const idxTotDespRateadas = DEFAULT_DRE_ESTRUTURA.findIndex((item) => item.titulo === 'Total Despesas Rateadas');
+const credAdmEst = DEFAULT_DRE_ESTRUTURA[idxCredAdm];
+const adiantParcEst = DEFAULT_DRE_ESTRUTURA[idxAdiantParc];
+const cltsEst = DEFAULT_DRE_ESTRUTURA.find((item) => item.titulo === 'CLTs');
+const pessoalCardEst = DEFAULT_DRE_ESTRUTURA.find((item) => item.titulo === 'Pessoal');
+
+assert.ok(idxAdiantParc > idxCredAdm && idxAdiantParc < idxTotDespRateadas, 'Adiantamentos - Parcelados deve ficar dentro de Despesas Rateadas após Credenciado Administrativo');
+assert.deepStrictEqual(adiantParcEst.categorias, ['Adiantamentos - Parcelados']);
+assert.ok(!credAdmEst.categorias.includes('Adiantamentos - Parcelados'), 'Credenciado Administrativo não deve incluir Adiantamentos - Parcelados');
+assert.ok(!cltsEst.categorias.includes('Adiantamentos - Parcelados'), 'CLTs não deve incluir Adiantamentos - Parcelados');
+assert.ok(!pessoalCardEst.categorias.includes('Adiantamentos - Parcelados'), 'Card Pessoal não deve incluir Adiantamentos - Parcelados');
+
+const adiantParcRows = [
+  {
+    Empresa: 'MarBR',
+    Departamento: 'Financeiro',
+    ContaDRE: 'Receita Bruta de Vendas',
+    Projeto: 'Geral',
+    Categoria: 'Receita Bruta de Vendas',
+    Fornecedor: 'CLIENTE X',
+    ContaCorrente: 'Itaú',
+    'Set/26': 100000,
+    'Out/26': 120000,
+  },
+  {
+    Empresa: 'MarBR',
+    Departamento: 'Santos',
+    ContaDRE: 'Despesas com Pessoal',
+    Projeto: 'Financeiro',
+    Categoria: 'Adiantamentos - Parcelados',
+    Fornecedor: 'SOLUCIONE',
+    ContaCorrente: 'Omie.CASH',
+    'Set/26': 0,
+    'Out/26': 7350,
+  },
+  {
+    Empresa: 'MarBR',
+    Departamento: 'Adm',
+    ContaDRE: 'Despesas com Pessoal',
+    Projeto: 'RH',
+    Categoria: 'Adiantamento Salarial',
+    Fornecedor: 'COLABORADOR A',
+    ContaCorrente: 'Itaú',
+    'Set/26': 1614.63,
+    'Out/26': 1769.34,
+  },
+  {
+    Empresa: 'MarBR',
+    Departamento: 'Adm',
+    ContaDRE: 'Despesas com Pessoal',
+    Projeto: 'Adm',
+    Categoria: 'Adiantamento - Credenciado Administrativo',
+    Fornecedor: 'CRED ADM 1',
+    ContaCorrente: 'Itaú',
+    'Set/26': 11489.38,
+    'Out/26': 14025.02,
+  },
+  {
+    Empresa: 'MarBR',
+    Departamento: 'TI',
+    ContaDRE: 'Despesas com Pessoal',
+    Projeto: 'TI',
+    Categoria: 'Adiantamento - Credenciado TI',
+    Fornecedor: 'CRED TI 1',
+    ContaCorrente: 'Itaú',
+    'Set/26': 0,
+    'Out/26': -200,
+  },
+];
+
+const adiantMeta = DreService.generateCombinedMetadata(adiantParcRows);
+const adiantRes = DreService.calculate(adiantParcRows, adiantMeta, DEFAULT_DRE_ESTRUTURA, {
+  empresas: ['MarBR'],
+  periodos: ['Set/26', 'Out/26'],
+  departamentos: [],
+  contasDre: [],
+  projetos: [],
+  categorias: [],
+  excludeSharedExpenses: false,
+});
+
+approxEq(adiantRes.mensal['Adiantamentos - Parcelados']['Set/26'], 0, 'Set/26 Adiantamentos - Parcelados zerado');
+approxEq(adiantRes.mensal['Adiantamentos - Parcelados']['Out/26'], 7350, 'Out/26 Adiantamentos - Parcelados separado');
+approxEq(adiantRes.mensal['Credenciado Administrativo']['Out/26'], 14025.02, 'Out/26 Credenciado Administrativo separado');
+approxEq(adiantRes.mensal['Credenciado TI']['Out/26'], -200, 'Out/26 Credenciado TI com valor negativo');
+approxEq(adiantRes.mensal['CLTs']['Out/26'], 1769.34, 'Out/26 CLTs (Despesas com Pessoal) não soma Adiantamentos - Parcelados');
+approxEq(adiantRes.mensal['Pessoal']['Out/26'], 1769.34 + 14025.02 - 200, 'Out/26 Card Pessoal não soma Adiantamentos - Parcelados');
+approxEq(adiantRes.mensal['Total Despesas Rateadas']['Out/26'], 14025.02 + 7350 - 200, 'Out/26 Total Despesas Rateadas inclui Adiantamentos - Parcelados');
+approxEq(adiantRes.totais['Total Despesas Rateadas'], 11489.38 + 14025.02 + 7350 - 200, 'Total Despesas Rateadas multi-período');
+assert.strictEqual(
+  (adiantRes.sourceRows['Total Despesas Rateadas']['Out/26'] || []).some((r) => r.Categoria === 'Adiantamentos - Parcelados'),
+  true,
+  'sourceRows de Total Despesas Rateadas deve incluir Adiantamentos - Parcelados'
+);
+
+const adiantNoShared = DreService.calculate(adiantParcRows, adiantMeta, DEFAULT_DRE_ESTRUTURA, {
+  empresas: ['MarBR'],
+  periodos: ['Out/26'],
+  departamentos: [],
+  contasDre: [],
+  projetos: [],
+  categorias: [],
+  excludeSharedExpenses: true,
+});
+approxEq(adiantNoShared.totais['Adiantamentos - Parcelados'], 0, 'Toggle excludeSharedExpenses zera Adiantamentos - Parcelados');
+approxEq(adiantNoShared.totais['Total Despesas Rateadas'], 0, 'Toggle excludeSharedExpenses zera Total Despesas Rateadas');
+approxEq(adiantNoShared.totais['CLTs'], 1769.34, 'Toggle excludeSharedExpenses preserva CLTs sem Adiantamentos - Parcelados');
+
+const simAdiantBase = DreSimulatorEngine.runSimulation(
+  adiantParcRows,
+  adiantMeta,
+  DEFAULT_DRE_ESTRUTURA,
+  {
+    empresas: ['MarBR'],
+    periodos: ['Set/26', 'Out/26'],
+    departamentos: [],
+    contasDre: [],
+    projetos: [],
+    categorias: [],
+    excludeSharedExpenses: false,
+  },
+  {
+    id: 'sim_adiant_base',
+    name: 'Baseline Adiantamentos Parcelados',
+    basePeriod: ['Set/26', 'Out/26'],
+    projectionStartDate: '2026-09',
+    projectionEndDate: '2026-10',
+    mode: 'historical_what_if',
+    includeAllocatedExpenses: true,
+    assumptions: [],
+    createdAt: '2026-12-03T00:00:00Z',
+    updatedAt: '2026-12-03T00:00:00Z',
+  }
+);
+approxEq(simAdiantBase.mensal['Adiantamentos - Parcelados']['Out/26'], 7350, 'Simulador Out/26 Adiantamentos - Parcelados');
+approxEq(simAdiantBase.mensal['CLTs']['Out/26'], 1769.34, 'Simulador Out/26 CLTs sem Adiantamentos - Parcelados');
+approxEq(simAdiantBase.mensal['Total Despesas Rateadas']['Out/26'], 14025.02 + 7350 - 200, 'Simulador Out/26 Total Despesas Rateadas');
+
+const simAdiantCut = DreSimulatorEngine.runSimulation(
+  adiantParcRows,
+  adiantMeta,
+  DEFAULT_DRE_ESTRUTURA,
+  {
+    empresas: ['MarBR'],
+    periodos: ['Set/26', 'Out/26'],
+    departamentos: [],
+    contasDre: [],
+    projetos: [],
+    categorias: [],
+    excludeSharedExpenses: false,
+  },
+  {
+    id: 'sim_adiant_cut',
+    name: 'Corte 10% Despesas Rateadas',
+    basePeriod: ['Set/26', 'Out/26'],
+    projectionStartDate: '2026-09',
+    projectionEndDate: '2026-10',
+    mode: 'historical_what_if',
+    includeAllocatedExpenses: true,
+    assumptions: [
+      {
+        id: 'cut_rateadas_10',
+        type: 'expense_reduction',
+        targetType: 'account_group',
+        targetIds: ['despesas_rateadas'],
+        amountType: 'percentage',
+        value: 10,
+        startDate: '2026-09',
+        endDate: '2026-10',
+        recurrence: 'monthly',
+        enabled: true,
+      },
+    ],
+    createdAt: '2026-12-03T00:00:00Z',
+    updatedAt: '2026-12-03T00:00:00Z',
+  }
+);
+approxEq(simAdiantCut.mensal['Adiantamentos - Parcelados']['Out/26'], 7350 * 0.9, 'Simulador corte 10% em despesas_rateadas atinge Adiantamentos - Parcelados');
+
+const simAdiantNoAlloc = DreSimulatorEngine.runSimulation(
+  adiantParcRows,
+  adiantMeta,
+  DEFAULT_DRE_ESTRUTURA,
+  {
+    empresas: ['MarBR'],
+    periodos: ['Out/26'],
+    departamentos: [],
+    contasDre: [],
+    projetos: [],
+    categorias: [],
+    excludeSharedExpenses: false,
+  },
+  {
+    id: 'sim_adiant_no_alloc',
+    name: 'Sem Despesas Rateadas',
+    basePeriod: ['Out/26'],
+    projectionStartDate: '2026-10',
+    projectionEndDate: '2026-10',
+    mode: 'historical_what_if',
+    includeAllocatedExpenses: false,
+    assumptions: [],
+    createdAt: '2026-12-03T00:00:00Z',
+    updatedAt: '2026-12-03T00:00:00Z',
+  }
+);
+approxEq(simAdiantNoAlloc.totais['Adiantamentos - Parcelados'], 0, 'Simulador sem rateadas zera Adiantamentos - Parcelados');
+approxEq(simAdiantNoAlloc.totais['Total Despesas Rateadas'], 0, 'Simulador sem rateadas zera Total Despesas Rateadas');
+
+console.log('   ✅ Adiantamentos - Parcelados validado em Despesas Rateadas e fora de CLTs/Pessoal na DRE e no Simulador.');
+
 runParseCsvTests()
   .then(() => {
     console.log('\n🎉 TODOS OS TESTES DE SANITIZAÇÃO DE ENCODING PASSARAM COM SUCESSO!');

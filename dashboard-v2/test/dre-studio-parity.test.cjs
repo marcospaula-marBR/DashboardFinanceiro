@@ -516,4 +516,118 @@ console.log('Running dre-studio-parity unit tests...');
   console.log('8. Contexto de recorte ativo no Canvas + paridade na base comparável: OK');
 }
 
-console.log('ALL DRE STUDIO PARITY TESTS PASSED (8/8)!');
+// 9. "Adiantamentos - Parcelados" em Despesas Rateadas (fora de CLTs/Pessoal) com paridade exata
+{
+  const clsRes = ds.classifyLancamento({
+    origem: 'OMIE',
+    empresa: 'MarBR',
+    categoria: 'Adiantamentos - Parcelados',
+    contaDre: 'Despesas com Pessoal',
+    valor: 7350,
+  });
+  assert.strictEqual(clsRes.dreBucket, 'Adiantamentos - Parcelados');
+  assert.strictEqual(clsRes.classe, 'OPERACIONAL');
+
+  const studioOmie = [
+    {
+      id: 'ap1',
+      empresa_id: '8w7sxfya',
+      empresa_nome: 'Mar Brasil',
+      omie_id: 901,
+      tipo_registro: 'RECEBER',
+      status: 'RECEBIDO',
+      valor_alocado_bruto: 100000,
+      valor_alocado: 100000,
+      sinal: 1,
+      data_registro: '2026-10-05',
+      categoria_nome: 'Receita Bruta de Vendas',
+      conta_dre: 'Receita Bruta de Vendas',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+    {
+      id: 'ap2',
+      empresa_id: '8w7sxfya',
+      empresa_nome: 'Mar Brasil',
+      omie_id: 902,
+      tipo_registro: 'PAGAR',
+      status: 'PAGO',
+      valor_alocado_bruto: 7350,
+      valor_alocado: 7350,
+      sinal: -1,
+      data_registro: '2026-10-10',
+      categoria_codigo: '2.03.79',
+      categoria_nome: 'Adiantamentos - Parcelados',
+      conta_dre: 'Despesas com Pessoal',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+    {
+      id: 'ap3',
+      empresa_id: '8w7sxfya',
+      empresa_nome: 'Mar Brasil',
+      omie_id: 903,
+      tipo_registro: 'PAGAR',
+      status: 'PAGO',
+      valor_alocado_bruto: 1769.34,
+      valor_alocado: 1769.34,
+      sinal: -1,
+      data_registro: '2026-10-12',
+      categoria_codigo: '2.03.02',
+      categoria_nome: 'Adiantamento Salarial',
+      conta_dre: 'Despesas com Pessoal',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+    {
+      id: 'ap4',
+      empresa_id: '8w7sxfya',
+      empresa_nome: 'Mar Brasil',
+      omie_id: 904,
+      tipo_registro: 'PAGAR',
+      status: 'PAGO',
+      valor_alocado_bruto: 14025.02,
+      valor_alocado: 14025.02,
+      sinal: -1,
+      data_registro: '2026-10-15',
+      categoria_codigo: '2.03.87',
+      categoria_nome: 'Adiantamento - Credenciado Administrativo',
+      conta_dre: 'Despesas com Pessoal',
+      nao_exibir_dre: false,
+      conciliado: true,
+    },
+  ];
+  const ledger = ds.buildUnifiedLedger([], studioOmie, { regime: 'competencia' });
+  const dre = ds.calculateDreGerencial(ledger, { selectedEmpresas: ['MarBR'], excludeSharedExpenses: false });
+  const linhaAdiantParc = dre.linhas.find((l) => l.key === 'Adiantamentos - Parcelados');
+  assert.ok(linhaAdiantParc, 'Linha Adiantamentos - Parcelados deve existir na DRE Gerencial');
+  assert.strictEqual(linhaAdiantParc.secao, 'DESPESAS_RATEADAS');
+  approxEqual(dre.totais['Adiantamentos - Parcelados'], 7350);
+  approxEqual(dre.totais['Credenciado Administrativo'], 14025.02);
+  approxEqual(dre.totais['CLTs'], 1769.34);
+  approxEqual(dre.totais['Total Despesas Rateadas'], 21375.02);
+
+  const dreNoShared = ds.calculateDreGerencial(ledger, { selectedEmpresas: ['MarBR'], excludeSharedExpenses: true });
+  approxEqual(dreNoShared.totais['Adiantamentos - Parcelados'], 0);
+  approxEqual(dreNoShared.totais['Total Despesas Rateadas'], 0);
+  approxEqual(dreNoShared.totais['CLTs'], 1769.34);
+
+  const snap = [
+    { Empresa: 'MarBR', ContaDRE: 'Receita Bruta de Vendas', Categoria: 'Receita Bruta de Vendas', 'Out/26': 100000 },
+    { Empresa: 'MarBR', ContaDRE: 'Despesas com Pessoal', Categoria: 'Adiantamentos - Parcelados', 'Out/26': 7350 },
+    { Empresa: 'MarBR', ContaDRE: 'Despesas com Pessoal', Categoria: 'Adiantamento Salarial', 'Out/26': 1769.34 },
+    { Empresa: 'MarBR', ContaDRE: 'Despesas com Pessoal', Categoria: 'Adiantamento - Credenciado Administrativo', 'Out/26': 14025.02 },
+  ];
+  const parityRes = ds.compareDreStudioWithSnapshot(ledger, snap, {
+    selectedEmpresas: ['MarBR'],
+    excludeSharedExpenses: false,
+    snapshotId: 36,
+    snapshotCreatedAt: null,
+    regime: 'competencia',
+  });
+  assert.strictEqual(parityRes.status, 'CONFERIDO');
+  approxEqual(parityRes.resumoDivergencia.lucroAbs, 0);
+  console.log('9. Adiantamentos - Parcelados em Despesas Rateadas (fora de CLTs) + paridade CONFERIDO: OK');
+}
+
+console.log('ALL DRE STUDIO PARITY TESTS PASSED (9/9)!');

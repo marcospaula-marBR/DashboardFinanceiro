@@ -52,6 +52,7 @@ export const DEFAULT_DRE_ESTRUTURA: DreStructureItem[] = [
   { titulo: 'Total Custos Operacionais', tipo: 'card', var: 'total_custos' },
   { titulo: '', tipo: 'divisor' },
   { titulo: 'Credenciado Administrativo', tipo: 'linha', categorias: ['Credenciado Administrativo', 'Adiantamento - Credenciado Administrativo'] },
+  { titulo: 'Adiantamentos - Parcelados', tipo: 'linha', categorias: ['Adiantamentos - Parcelados'] },
   { titulo: 'Credenciado TI', tipo: 'linha', categorias: ['Credenciado TI', 'Adiantamento - Credenciado TI'] },
   { titulo: 'Despesas Administrativas', tipo: 'linha', categorias: ['Despesas Administrativas'] },
   { titulo: 'Despesas de Vendas e Marketing', tipo: 'linha', categorias: ['Despesas de Vendas e Marketing'] },
@@ -1023,13 +1024,23 @@ export class DreService {
       'provisao - irpj e cssl trimestral': 'Provisão - IRPJ e CSSL Trimestral',
       'provisao - irpj e csll trimestral': 'Provisão - IRPJ e CSSL Trimestral',
       'provisao irpj e cssl trimestral': 'Provisão - IRPJ e CSSL Trimestral',
-      'provisao irpj e csll trimestral': 'Provisão - IRPJ e CSSL Trimestral'
+      'provisao irpj e csll trimestral': 'Provisão - IRPJ e CSSL Trimestral',
+
+      'adiantamentos - parcelado': 'Adiantamentos - Parcelados',
+      'adiantamentos - parcelados': 'Adiantamentos - Parcelados',
+      'adiantamento - parcelado': 'Adiantamentos - Parcelados',
+      'adiantamento - parcelados': 'Adiantamentos - Parcelados',
+      'adiantamentos parcelado': 'Adiantamentos - Parcelados',
+      'adiantamentos parcelados': 'Adiantamentos - Parcelados',
+      'adiantamento parcelado': 'Adiantamentos - Parcelados',
+      'adiantamento parcelados': 'Adiantamentos - Parcelados'
     };
 
     const subCategoriasEspecificas = [
       'Terceirização de Mão de Obra', 'Credenciado Operacional', 'Adiantamento - Credenciado Operacional',
       'Despesas com Pessoal', 'Custo dos Serviços Prestados', 'Divisão de Lucro', 'Manutenção Preventiva', 'Preventiva - B2G', 'Manutenção Corretiva',
       'Corretiva - B2G', 'Credenciado Administrativo', 'Adiantamento - Credenciado Administrativo',
+      'Adiantamentos - Parcelados',
       'Credenciado TI', 'Adiantamento - Credenciado TI', 'Distribuição de Dividendos', 'Dividendos',
       'Consórcios - a contemplar', 'Ativos', 'Mútuo - Entradas', 'Mútuo - Saídas',
       'Jurídico', 'Intermediação de Negócios', 'Intermediação de Negócios - Receitas', 'Renda Fixa',
@@ -1088,7 +1099,7 @@ export class DreService {
           multiplier = simulationParams.revenueMultiplier;
         } else if (['Credenciado Operacional', 'Adiantamento - Credenciado Operacional', 'Terceirização de Mão de Obra', 'Despesas com Pessoal', 'Custo dos Serviços Prestados', 'Divisão de Lucro', 'Preventiva - B2G', 'Manutenção Preventiva', 'Corretiva - B2G', 'Manutenção Corretiva', 'Outros Custos'].includes(cat)) {
           multiplier = simulationParams.costsMultiplier;
-        } else if (['Credenciado Administrativo', 'Adiantamento - Credenciado Administrativo', 'Credenciado TI', 'Adiantamento - Credenciado TI', 'Despesas Administrativas', 'Despesas de Vendas e Marketing', 'Despesas Financeiras', 'Outros Tributos', 'Jurídico', 'Despesas Variáveis', 'Intermediação de Negócios'].includes(cat)) {
+        } else if (['Credenciado Administrativo', 'Adiantamento - Credenciado Administrativo', 'Adiantamentos - Parcelados', 'Credenciado TI', 'Adiantamento - Credenciado TI', 'Despesas Administrativas', 'Despesas de Vendas e Marketing', 'Despesas Financeiras', 'Outros Tributos', 'Jurídico', 'Despesas Variáveis', 'Intermediação de Negócios'].includes(cat)) {
           multiplier = simulationParams.expensesMultiplier;
         } else if (['Impostos', 'Provisão IRPJ e CSSL Trimestral'].includes(cat)) {
           multiplier = simulationParams.taxesMultiplier ?? 1.0;
@@ -1221,6 +1232,7 @@ export class DreService {
     estrutura.forEach(item => {
       const isSharedExpense = filters.excludeSharedExpenses && [
         'Credenciado Administrativo',
+        'Adiantamentos - Parcelados',
         'Credenciado TI',
         'Despesas Administrativas',
         'Despesas de Vendas e Marketing',
@@ -1287,7 +1299,7 @@ export class DreService {
 
     const totalDespesas = filters.excludeSharedExpenses
       ? 0
-      : (getVal("Credenciado Administrativo") + getVal("Credenciado TI") +
+      : (getVal("Credenciado Administrativo") + getVal("Adiantamentos - Parcelados") + getVal("Credenciado TI") +
          getVal("Despesas Administrativas") + getVal("Despesas de Vendas e Marketing") + getVal("Despesas Financeiras") +
          getVal("Outros Tributos") + getVal("Despesas Eventuais") + getVal("Despesas Variáveis"));
 
@@ -1404,12 +1416,12 @@ export class DreService {
 
       const totDesp = filters.excludeSharedExpenses
         ? 0
-        : (getValMensal("Credenciado Administrativo", col) + getValMensal("Credenciado TI", col) +
+        : (getValMensal("Credenciado Administrativo", col) + getValMensal("Adiantamentos - Parcelados", col) + getValMensal("Credenciado TI", col) +
            getValMensal("Despesas Administrativas", col) + getValMensal("Despesas de Vendas e Marketing", col) + getValMensal("Despesas Financeiras", col) +
            getValMensal("Outros Tributos", col) + getValMensal("Despesas Eventuais", col) + getValMensal("Despesas Variáveis", col));
       valoresMensal["Total Despesas Rateadas"][col] = totDesp;
       sourceRows["Total Despesas Rateadas"][col] = [
-        ...getSourceRowsMensal("Credenciado Administrativo", col), ...getSourceRowsMensal("Credenciado TI", col),
+        ...getSourceRowsMensal("Credenciado Administrativo", col), ...getSourceRowsMensal("Adiantamentos - Parcelados", col), ...getSourceRowsMensal("Credenciado TI", col),
         ...getSourceRowsMensal("Despesas Administrativas", col), ...getSourceRowsMensal("Despesas de Vendas e Marketing", col), ...getSourceRowsMensal("Despesas Financeiras", col),
         ...getSourceRowsMensal("Outros Tributos", col), ...getSourceRowsMensal("Despesas Eventuais", col), ...getSourceRowsMensal("Despesas Variáveis", col)
       ];

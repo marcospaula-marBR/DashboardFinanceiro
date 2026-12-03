@@ -289,6 +289,18 @@ export function classifyLancamento(input: ClassifyInput): ClassificationResult {
       sinal: -1,
     },
     {
+      match: () =>
+        catNorm === 'adiantamentos - parcelados' ||
+        catNorm === 'adiantamento - parcelados' ||
+        catNorm === 'adiantamentos - parcelado' ||
+        catNorm === 'adiantamento - parcelado' ||
+        catNorm === 'adiantamentos parcelados' ||
+        catNorm === 'adiantamento parcelado',
+      classe: 'OPERACIONAL',
+      bucket: 'Adiantamentos - Parcelados',
+      sinal: -1,
+    },
+    {
       match: () => catNorm === 'credenciado ti' || catNorm === 'adiantamento - credenciado ti',
       classe: 'OPERACIONAL',
       bucket: 'Credenciado TI',
