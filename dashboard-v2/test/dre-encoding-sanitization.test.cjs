@@ -860,6 +860,11 @@ assert.strictEqual(
   false,
   'src/app/dre/page.tsx não deve sobrescrever DEFAULT_DRE_ESTRUTURA com /templates/dre-padrao.json'
 );
+assert.strictEqual(
+  fs.existsSync(path.resolve(__dirname, '../public/templates/dre-padrao.json')),
+  false,
+  'Arquivo legado public/templates/dre-padrao.json não deve existir em disco'
+);
 
 const legacyEstruturaSemAdiantParc = DEFAULT_DRE_ESTRUTURA.filter(
   (item) => item.titulo !== 'Adiantamentos - Parcelados'
