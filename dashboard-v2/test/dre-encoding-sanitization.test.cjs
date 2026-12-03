@@ -37,8 +37,42 @@ const {
   normalizeCategoria,
   sanitizeDreRow,
   sanitizeDreFilters,
+  DEFAULT_DRE_ESTRUTURA,
+  isCmcDreItem,
   DreService,
 } = dreMod;
+
+function loadTsModule(relPath, mocks = {}) {
+  const filePath = path.resolve(__dirname, relPath);
+  const source = fs.readFileSync(filePath, 'utf8');
+  const transpiled = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      esModuleInterop: true,
+    },
+    fileName: filePath,
+  });
+
+  const mod = new Module(filePath, module);
+  mod.filename = filePath;
+  mod.paths = Module._nodeModulePaths(path.dirname(filePath));
+  const origRequire = mod.require.bind(mod);
+  mod.require = (req) => {
+    if (Object.prototype.hasOwnProperty.call(mocks, req)) {
+      return mocks[req];
+    }
+    return origRequire(req);
+  };
+  mod._compile(transpiled.outputText, filePath);
+  return mod.exports;
+}
+
+const dateUtilsMod = loadTsModule('../src/lib/date-utils.ts');
+const { DreSimulatorEngine } = loadTsModule('../src/services/dre-simulator.engine.ts', {
+  '@/lib/date-utils': dateUtilsMod,
+  './dre.service': dreMod,
+});
 
 const seedHelpers = require('../scripts/seed_clean_snapshot.cjs');
 
@@ -324,6 +358,225 @@ for (const csvName of ['base_manual_dre.csv', 'dados-ABR26-consolidado.csv', 'da
   checkedCsvCount++;
 }
 console.log(`   ✅ CSVs históricos em public/ validados (${checkedCsvCount}/3 presentes em disco em UTF-8 válido).`);
+
+// 7. Exclusão determinística de CMC (Custo Médio das Vendas) na DRE e no Simulador
+console.log('\n7. Testando exclusão determinística de CMC (Custo Médio das Vendas)...');
+
+assert.strictEqual(isCmcDreItem('Custo Médio (CMC) das Vendas', 'Custo Médio (CMC) das Vendas'), true);
+assert.strictEqual(isCmcDreItem('Custo Medio das Vendas', null), true);
+assert.strictEqual(isCmcDreItem('CMC', 'Custo dos Serviços Prestados'), true);
+assert.strictEqual(isCmcDreItem('Custo M\u00C3\u00A9dio (CMC) das Vendas', null), true);
+assert.strictEqual(isCmcDreItem(null, ''), false);
+assert.strictEqual(isCmcDreItem('Custo dos Serviços Prestados', 'Custo dos Serviços Prestados'), false);
+assert.strictEqual(isCmcDreItem('Divisão de Lucro', 'Custo dos Serviços Prestados'), false);
+
+const cspEstrutura = DEFAULT_DRE_ESTRUTURA.find((item) => item.titulo === 'Custo dos Serviços Prestados');
+assert.ok(cspEstrutura, 'Linha Custo dos Serviços Prestados deve existir em DEFAULT_DRE_ESTRUTURA');
+assert.ok(
+  !cspEstrutura.categorias.includes('Custo Médio (CMC) das Vendas'),
+  'DEFAULT_DRE_ESTRUTURA não deve incluir Custo Médio (CMC) das Vendas em Custo dos Serviços Prestados'
+);
+assert.deepStrictEqual(cspEstrutura.categorias, ['Custo dos Serviços Prestados', 'Divisão de Lucro']);
+
+const cmcScenarioRows = [
+  {
+    Empresa: 'MarBR',
+    Departamento: 'São Paulo',
+    ContaDRE: 'Receita Bruta de Vendas',
+    Projeto: 'Contrato A',
+    Categoria: 'Receita Bruta de Vendas',
+    Fornecedor: 'CLIENTE A',
+    ContaCorrente: 'Itaú',
+    'Ago/26': 100000,
+    'Set/26': 120000,
+    'Out/26': 110000,
+  },
+  {
+    Empresa: 'MarBR',
+    Departamento: 'São Paulo',
+    ContaDRE: 'Custo dos Serviços Prestados',
+    Projeto: 'Contrato A',
+    Categoria: 'Equipamentos Operacionais',
+    Fornecedor: 'FORNECEDOR 1',
+    ContaCorrente: 'Itaú',
+    'Ago/26': 11953.77,
+    'Set/26': 13001.81,
+    'Out/26': 0,
+  },
+  {
+    Empresa: 'MarBR',
+    Departamento: 'N/d',
+    ContaDRE: 'Custo Médio (CMC) das Vendas',
+    Projeto: 'Capina Elétrica',
+    Categoria: 'Custo Médio (CMC) das Vendas',
+    Fornecedor: 'FAUSTO TRATORES',
+    ContaCorrente: 'Sem Conta Corrente',
+    'Ago/26': 0,
+    'Set/26': 55000,
+    'Out/26': 0,
+  },
+  {
+    Empresa: 'MarBR',
+    Departamento: 'São Paulo',
+    ContaDRE: 'Custo dos Serviços Prestados',
+    Projeto: 'Contrato A',
+    Categoria: 'Custo Médio (CMC) das Vendas',
+    Fornecedor: 'SP CM',
+    ContaCorrente: 'Itaú',
+    'Ago/26': 0,
+    'Set/26': 1652.12,
+    'Out/26': -500,
+  },
+  {
+    Empresa: 'MarBR',
+    Departamento: 'Adm',
+    ContaDRE: 'Despesas Administrativas',
+    Projeto: 'Geral',
+    Categoria: 'Despesas Administrativas',
+    Fornecedor: 'FORNECEDOR ADM',
+    ContaCorrente: 'Itaú',
+    'Ago/26': 1000,
+    'Set/26': 2000,
+    'Out/26': 1500,
+  },
+  {
+    Empresa: 'DZM',
+    Departamento: 'Dzm - Locação 647',
+    ContaDRE: 'Custo dos Serviços Prestados',
+    Projeto: 'Locação 647',
+    Categoria: 'Divisão de Lucro',
+    Fornecedor: 'ALUMAX SERVIÇOS E TRANSPORTE LTDA',
+    ContaCorrente: 'Itaú',
+    'Ago/26': 0,
+    'Set/26': 15712.11,
+    'Out/26': 0,
+  },
+];
+
+const cmcMeta = DreService.generateCombinedMetadata(cmcScenarioRows);
+const approxEq = (actual, expected, msg) => {
+  assert.ok(Math.abs(actual - expected) < 0.01, `${msg}: esperado ${expected}, obtido ${actual}`);
+};
+
+const marbrRes = DreService.calculate(cmcScenarioRows, cmcMeta, DEFAULT_DRE_ESTRUTURA, {
+  empresas: ['MarBR'],
+  periodos: ['Ago/26', 'Set/26', 'Out/26'],
+  departamentos: [],
+  contasDre: [],
+  projetos: [],
+  categorias: [],
+  excludeSharedExpenses: false,
+});
+
+approxEq(marbrRes.mensal['Custo dos Serviços Prestados']['Ago/26'], 11953.77, 'MarBR Ago/26 CSP');
+approxEq(marbrRes.mensal['Custo dos Serviços Prestados']['Set/26'], 13001.81, 'MarBR Set/26 CSP sem CMC (R$ 55.000 e R$ 1.652,12 excluídos)');
+approxEq(marbrRes.mensal['Custo dos Serviços Prestados']['Out/26'], 0, 'MarBR Out/26 CSP zerado e sem CMC negativo');
+approxEq(marbrRes.totais['Custo dos Serviços Prestados'], 24955.58, 'MarBR Total CSP');
+approxEq(marbrRes.totais['Total Custos Operacionais'], 24955.58, 'MarBR Total Custos Operacionais');
+approxEq(marbrRes.kpis.resultado, 330000 - 24955.58 - 4500, 'MarBR Lucro antes do FCL');
+approxEq(marbrRes.kpis.fcl, 330000 - 24955.58 - 4500, 'MarBR FCL');
+assert.ok(
+  (marbrRes.sourceRows['Custo dos Serviços Prestados']['Set/26'] || []).every((r) => !isCmcDreItem(r.Categoria, r.ContaDRE)),
+  'sourceRows de Set/26 não deve conter nenhum lançamento CMC'
+);
+
+const marbrNoSharedRes = DreService.calculate(cmcScenarioRows, cmcMeta, DEFAULT_DRE_ESTRUTURA, {
+  empresas: ['MarBR'],
+  periodos: ['Set/26'],
+  departamentos: [],
+  contasDre: [],
+  projetos: [],
+  categorias: [],
+  excludeSharedExpenses: true,
+});
+approxEq(marbrNoSharedRes.totais['Custo dos Serviços Prestados'], 13001.81, 'MarBR Set/26 sem rateio mantém CSP sem CMC');
+approxEq(marbrNoSharedRes.totais['Total Despesas Rateadas'], 0, 'MarBR Set/26 sem rateio zera despesas rateadas');
+
+const consolidadoRes = DreService.calculate(cmcScenarioRows, cmcMeta, DEFAULT_DRE_ESTRUTURA, {
+  empresas: [],
+  periodos: ['Set/26'],
+  departamentos: [],
+  contasDre: [],
+  projetos: [],
+  categorias: [],
+  excludeSharedExpenses: false,
+});
+approxEq(
+  consolidadoRes.mensal['Custo dos Serviços Prestados']['Set/26'],
+  13001.81 + 15712.11,
+  'Consolidado Set/26 preserva Divisão de Lucro DZM 647 e exclui CMC'
+);
+
+const simBaseRes = DreSimulatorEngine.runSimulation(
+  cmcScenarioRows,
+  cmcMeta,
+  DEFAULT_DRE_ESTRUTURA,
+  {
+    empresas: ['MarBR'],
+    periodos: ['Ago/26', 'Set/26', 'Out/26'],
+    departamentos: [],
+    contasDre: [],
+    projetos: [],
+    categorias: [],
+    excludeSharedExpenses: false,
+  },
+  {
+    id: 'sim_base_cmc',
+    name: 'Baseline sem CMC',
+    basePeriod: ['Ago/26', 'Set/26', 'Out/26'],
+    projectionStartDate: '2026-08',
+    projectionEndDate: '2026-10',
+    mode: 'historical_what_if',
+    includeAllocatedExpenses: true,
+    assumptions: [],
+    createdAt: '2026-12-03T00:00:00Z',
+    updatedAt: '2026-12-03T00:00:00Z',
+  }
+);
+approxEq(simBaseRes.mensal['Custo dos Serviços Prestados']['Set/26'], 13001.81, 'Simulador baseline Set/26 exclui CMC');
+
+const simCutRes = DreSimulatorEngine.runSimulation(
+  cmcScenarioRows,
+  cmcMeta,
+  DEFAULT_DRE_ESTRUTURA,
+  {
+    empresas: ['MarBR'],
+    periodos: ['Ago/26', 'Set/26', 'Out/26'],
+    departamentos: [],
+    contasDre: [],
+    projetos: [],
+    categorias: [],
+    excludeSharedExpenses: false,
+  },
+  {
+    id: 'sim_cut_cmc',
+    name: 'Corte 10% Custos sem CMC',
+    basePeriod: ['Ago/26', 'Set/26', 'Out/26'],
+    projectionStartDate: '2026-08',
+    projectionEndDate: '2026-10',
+    mode: 'historical_what_if',
+    includeAllocatedExpenses: true,
+    assumptions: [
+      {
+        id: 'cut_10',
+        type: 'costs_cut',
+        targetType: 'account_group',
+        targetIds: ['custos_operacionais'],
+        amountType: 'percentage',
+        value: 10,
+        startDate: '2026-08',
+        endDate: '2026-10',
+        recurrence: 'monthly',
+        enabled: true,
+      },
+    ],
+    createdAt: '2026-12-03T00:00:00Z',
+    updatedAt: '2026-12-03T00:00:00Z',
+  }
+);
+approxEq(simCutRes.mensal['Custo dos Serviços Prestados']['Set/26'], 13001.81 * 0.9, 'Simulador corte 10% em Set/26 aplica sobre CSP sem CMC');
+
+console.log('   ✅ Exclusão de CMC validada em isCmcDreItem, DEFAULT_DRE_ESTRUTURA, DreService.calculate e DreSimulatorEngine.runSimulation.');
 
 runParseCsvTests()
   .then(() => {

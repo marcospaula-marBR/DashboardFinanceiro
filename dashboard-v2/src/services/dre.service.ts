@@ -44,7 +44,7 @@ export const DEFAULT_DRE_ESTRUTURA: DreStructureItem[] = [
   { titulo: 'Credenciado Operacional', tipo: 'linha', categorias: ['Credenciado Operacional', 'Adiantamento - Credenciado Operacional'] },
   { titulo: 'Terceirização de Mão de Obra', tipo: 'linha', categorias: ['Terceirização de Mão de Obra'] },
   { titulo: 'CLTs', tipo: 'linha', categorias: ['Despesas com Pessoal'] },
-  { titulo: 'Custo dos Serviços Prestados', tipo: 'linha', categorias: ['Custo dos Serviços Prestados', 'Custo Médio (CMC) das Vendas', 'Divisão de Lucro'] },
+  { titulo: 'Custo dos Serviços Prestados', tipo: 'linha', categorias: ['Custo dos Serviços Prestados', 'Divisão de Lucro'] },
   { titulo: 'Deduções de Receita', tipo: 'linha', categorias: ['Deduções de Receita', 'Deduções de Receitas'] },
   { titulo: 'Preventiva - B2G', tipo: 'linha', categorias: ['Preventiva - B2G', 'Manutenção Preventiva'] },
   { titulo: 'Corretiva - B2G', tipo: 'linha', categorias: ['Corretiva - B2G', 'Manutenção Corretiva'] },
@@ -249,6 +249,25 @@ export const fixMojibake = (str: string): string => {
   }
 
   return result.trim();
+};
+
+/**
+ * Identifica lançamentos de Custo Médio (CMC) das Vendas para exclusão determinística
+ * dos cálculos da DRE, alinhado à regra oficial do DRE Studio (isCmcIgnored).
+ */
+export const isCmcDreItem = (categoria?: string | null, contaDre?: string | null): boolean => {
+  for (const raw of [categoria, contaDre]) {
+    const norm = fixMojibake(String(raw || ''))
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+    if (!norm) continue;
+    if (/\bcmc\b/.test(norm) || norm.includes('custo medio')) {
+      return true;
+    }
+  }
+  return false;
 };
 
 export const normalizeEmpresa = (empresa: string): string => {
@@ -1021,6 +1040,7 @@ export class DreService {
     ];
 
     df.forEach(row => {
+      if (isCmcDreItem(row.Categoria, row.ContaDRE)) return;
       let cat = row.ContaDRE;
       const empNorm = normalizeEmpresa(row.Empresa || '');
       const catNorm = normalizeForCompare(row.Categoria?.toString() || '');

@@ -22,7 +22,7 @@ import {
   isColInPeriod,
   sortColList
 } from '@/lib/date-utils';
-import { normalizeForCompare, normalizeEmpresa } from './dre.service';
+import { normalizeForCompare, normalizeEmpresa, isCmcDreItem } from './dre.service';
 
 const MESES_ORDEM = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 
@@ -187,6 +187,7 @@ export class DreSimulatorEngine {
     const rowMap = new Map<string, DreRow>();
 
     df.forEach(row => {
+      if (isCmcDreItem(row.Categoria, row.ContaDRE)) return;
       let cat = row.ContaDRE;
       const empNorm = normalizeEmpresa(row.Empresa || '');
       const catNorm = normalizeForCompare(row.Categoria?.toString() || '');

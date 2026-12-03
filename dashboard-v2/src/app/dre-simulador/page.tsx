@@ -53,7 +53,7 @@ import { QuickSimulationsSection } from '@/components/dre/pricing/QuickSimulatio
 import { RubricSimulationSection } from '@/components/dre/pricing/RubricSimulationSection';
 import { PricingSimulatorGammaModal } from '@/components/dre/pricing/PricingSimulatorGammaModal';
 import { PricingSimulatorEngine, BaseContractData } from '@/services/pricing-simulator.engine';
-import { DreService, DEFAULT_DRE_ESTRUTURA, sanitizeDreRow } from '@/services/dre.service';
+import { DreService, DEFAULT_DRE_ESTRUTURA, sanitizeDreRow, isCmcDreItem } from '@/services/dre.service';
 import { sortColList } from '@/lib/date-utils';
 
 type SimulatorTab = 'precificacao' | 'perda' | 'rapida' | 'rubricas' | 'graficos';
@@ -257,6 +257,7 @@ export default function DreSimulatorCustomPage() {
     const contasBaseMap: Record<string, number> = {};
 
     rowsFiltradas.forEach(r => {
+      if (isCmcDreItem(r.Categoria, r.ContaDRE)) return;
       let somaLinha = 0;
       colunasFiltradas.forEach((c: string) => {
         const val = parseFloat(r[c]?.toString().replace(',', '.') || '0');
