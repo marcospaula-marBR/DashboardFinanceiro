@@ -851,6 +851,115 @@ assert.strictEqual(
 
 console.log('   ✅ buildDreComposicaoData validado para todas as 8 categorias, vazio, zeros, negativos, NaN e exclusão de rateadas.');
 
+// 10. Blindagem contra estrutura legada sem linha "Adiantamentos - Parcelados" e remoção do fetch dre-padrao.json em /dre
+console.log('\n10. Testando blindagem de Adiantamentos - Parcelados sob estrutura legada e remoção do fetch dre-padrao.json...');
+
+const drePageSource = fs.readFileSync(path.resolve(__dirname, '../src/app/dre/page.tsx'), 'utf8');
+assert.strictEqual(
+  drePageSource.includes("fetch('/templates/dre-padrao.json')"),
+  false,
+  'src/app/dre/page.tsx não deve sobrescrever DEFAULT_DRE_ESTRUTURA com /templates/dre-padrao.json'
+);
+
+const legacyEstruturaSemAdiantParc = DEFAULT_DRE_ESTRUTURA.filter(
+  (item) => item.titulo !== 'Adiantamentos - Parcelados'
+);
+
+const legacyCalcRes = DreService.calculate(adiantParcRows, adiantMeta, legacyEstruturaSemAdiantParc, {
+  empresas: ['MarBR'],
+  periodos: ['Set/26', 'Out/26'],
+  departamentos: [],
+  contasDre: [],
+  projetos: [],
+  categorias: [],
+  excludeSharedExpenses: false,
+});
+
+approxEq(legacyCalcRes.totais['Adiantamentos - Parcelados'], 7350, 'Fallback preenche totais["Adiantamentos - Parcelados"] mesmo sem linha na estrutura');
+approxEq(legacyCalcRes.mensal['Adiantamentos - Parcelados']['Out/26'], 7350, 'Fallback preenche mensal["Adiantamentos - Parcelados"]["Out/26"]');
+approxEq(legacyCalcRes.kpis.totalDespesas, 11489.38 + 14025.02 + 7350 - 200, 'kpis.totalDespesas reflete Adiantamentos - Parcelados sob estrutura legada');
+approxEq(legacyCalcRes.kpis.totalSaidas, legacyCalcRes.kpis.totalCustos + legacyCalcRes.kpis.totalDespesas, 'kpis.totalSaidas reflete Adiantamentos - Parcelados sob estrutura legada');
+approxEq(legacyCalcRes.kpis.resultado, 220000 - legacyCalcRes.kpis.totalCustos - legacyCalcRes.kpis.totalDespesas, 'kpis.resultado reflete Adiantamentos - Parcelados sob estrutura legada');
+approxEq(legacyCalcRes.kpis.fcl, legacyCalcRes.kpis.resultado, 'kpis.fcl reflete Adiantamentos - Parcelados sob estrutura legada');
+assert.strictEqual(
+  (legacyCalcRes.sourceRows['Total Despesas Rateadas']['Out/26'] || []).some((r) => r.Categoria === 'Adiantamentos - Parcelados'),
+  true,
+  'sourceRows de Total Despesas Rateadas inclui Adiantamentos - Parcelados sob estrutura legada'
+);
+
+const legacyCalcNoShared = DreService.calculate(adiantParcRows, adiantMeta, legacyEstruturaSemAdiantParc, {
+  empresas: ['MarBR'],
+  periodos: ['Out/26'],
+  departamentos: [],
+  contasDre: [],
+  projetos: [],
+  categorias: [],
+  excludeSharedExpenses: true,
+});
+approxEq(legacyCalcNoShared.totais['Adiantamentos - Parcelados'], 0, 'excludeSharedExpenses=true mantém Adiantamentos - Parcelados zerado sob estrutura legada');
+approxEq(legacyCalcNoShared.kpis.totalDespesas, 0, 'excludeSharedExpenses=true mantém kpis.totalDespesas zerado sob estrutura legada');
+
+const legacySimRes = DreSimulatorEngine.runSimulation(
+  adiantParcRows,
+  adiantMeta,
+  legacyEstruturaSemAdiantParc,
+  {
+    empresas: ['MarBR'],
+    periodos: ['Set/26', 'Out/26'],
+    departamentos: [],
+    contasDre: [],
+    projetos: [],
+    categorias: [],
+    excludeSharedExpenses: false,
+  },
+  {
+    id: 'sim_legacy_adiant',
+    name: 'Simulador sob estrutura legada',
+    basePeriod: ['Set/26', 'Out/26'],
+    projectionStartDate: '2026-09',
+    projectionEndDate: '2026-10',
+    mode: 'historical_what_if',
+    includeAllocatedExpenses: true,
+    assumptions: [],
+    createdAt: '2026-12-03T00:00:00Z',
+    updatedAt: '2026-12-03T00:00:00Z',
+  }
+);
+approxEq(legacySimRes.totais['Adiantamentos - Parcelados'], 7350, 'Simulador fallback preenche totais["Adiantamentos - Parcelados"]');
+approxEq(legacySimRes.kpis.totalDespesas, 11489.38 + 14025.02 + 7350 - 200, 'Simulador kpis.totalDespesas reflete Adiantamentos - Parcelados');
+approxEq(legacySimRes.kpis.resultado, 220000 - legacySimRes.kpis.totalCustos - legacySimRes.kpis.totalDespesas, 'Simulador kpis.resultado reflete Adiantamentos - Parcelados');
+
+const legacySimNoAlloc = DreSimulatorEngine.runSimulation(
+  adiantParcRows,
+  adiantMeta,
+  legacyEstruturaSemAdiantParc,
+  {
+    empresas: ['MarBR'],
+    periodos: ['Out/26'],
+    departamentos: [],
+    contasDre: [],
+    projetos: [],
+    categorias: [],
+    excludeSharedExpenses: false,
+  },
+  {
+    id: 'sim_legacy_no_alloc',
+    name: 'Simulador sem rateio sob estrutura legada',
+    basePeriod: ['Out/26'],
+    projectionStartDate: '2026-10',
+    projectionEndDate: '2026-10',
+    mode: 'historical_what_if',
+    includeAllocatedExpenses: false,
+    assumptions: [],
+    createdAt: '2026-12-03T00:00:00Z',
+    updatedAt: '2026-12-03T00:00:00Z',
+  }
+);
+approxEq(legacySimNoAlloc.totais['Adiantamentos - Parcelados'], 0, 'Simulador includeAllocatedExpenses=false zera Adiantamentos - Parcelados sob estrutura legada');
+approxEq(legacySimNoAlloc.kpis.totalDespesas, 0, 'Simulador includeAllocatedExpenses=false zera kpis.totalDespesas sob estrutura legada');
+
+console.log('   ✅ Blindagem sob estrutura legada e remoção do fetch dre-padrao.json validadas.');
+
 runParseCsvTests()
   .then(() => {
     console.log('\n🎉 TODOS OS TESTES DE SANITIZAÇÃO DE ENCODING PASSARAM COM SUCESSO!');

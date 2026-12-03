@@ -676,9 +676,19 @@ export class DreSimulatorEngine {
       getVal("Terceirização de Mão de Obra") + getVal("CLTs") + getVal("Custo dos Serviços Prestados") +
       getVal("Preventiva - B2G") + getVal("Corretiva - B2G") + getVal("Outros Custos") + getVal("Deduções de Receita");
 
-    const totalDespesas = (!scenario.includeAllocatedExpenses || filters.excludeSharedExpenses)
+    const excludeAlloc = !scenario.includeAllocatedExpenses || filters.excludeSharedExpenses;
+    const adiantParceladosTotal = excludeAlloc
       ? 0
-      : (getVal("Credenciado Administrativo") + getVal("Adiantamentos - Parcelados") + getVal("Credenciado TI") +
+      : (valoresTotal["Adiantamentos - Parcelados"] !== undefined
+          ? getVal("Adiantamentos - Parcelados")
+          : getCatTotal("Adiantamentos - Parcelados"));
+    if (valoresTotal["Adiantamentos - Parcelados"] === undefined) {
+      valoresTotal["Adiantamentos - Parcelados"] = adiantParceladosTotal;
+    }
+
+    const totalDespesas = excludeAlloc
+      ? 0
+      : (getVal("Credenciado Administrativo") + adiantParceladosTotal + getVal("Credenciado TI") +
          getVal("Despesas Administrativas") + getVal("Despesas de Vendas e Marketing") + getVal("Despesas Financeiras") +
          getVal("Outros Tributos") + getVal("Despesas Eventuais") + getVal("Despesas Variáveis"));
 
@@ -760,6 +770,9 @@ export class DreSimulatorEngine {
       return (sourceRows[key] && sourceRows[key][col]) ? sourceRows[key][col] : [];
     };
 
+    if (!valoresMensal["Adiantamentos - Parcelados"]) valoresMensal["Adiantamentos - Parcelados"] = {};
+    if (!sourceRows["Adiantamentos - Parcelados"]) sourceRows["Adiantamentos - Parcelados"] = {};
+
     validColumns.forEach(col => {
       const recOp = getValMensal("Receita Bruta de Vendas", col);
       const recInd = getValMensal("Receitas Indiretas", col);
@@ -793,16 +806,33 @@ export class DreSimulatorEngine {
         ...getSourceRowsMensal("Deduções de Receita", col)
       ];
 
-      const totDesp = (!scenario.includeAllocatedExpenses || filters.excludeSharedExpenses)
+      const adiantParceladosCol = excludeAlloc
         ? 0
-        : (getValMensal("Credenciado Administrativo", col) + getValMensal("Adiantamentos - Parcelados", col) + getValMensal("Credenciado TI", col) +
+        : (valoresMensal["Adiantamentos - Parcelados"][col] !== undefined
+            ? getValMensal("Adiantamentos - Parcelados", col)
+            : getCatMonthly("Adiantamentos - Parcelados", col));
+      const adiantParceladosRows = excludeAlloc
+        ? []
+        : (sourceRows["Adiantamentos - Parcelados"][col] !== undefined
+            ? getSourceRowsMensal("Adiantamentos - Parcelados", col)
+            : getCatSourceRowsSafe("Adiantamentos - Parcelados", col));
+      if (valoresMensal["Adiantamentos - Parcelados"][col] === undefined) {
+        valoresMensal["Adiantamentos - Parcelados"][col] = adiantParceladosCol;
+      }
+      if (sourceRows["Adiantamentos - Parcelados"][col] === undefined) {
+        sourceRows["Adiantamentos - Parcelados"][col] = adiantParceladosRows;
+      }
+
+      const totDesp = excludeAlloc
+        ? 0
+        : (getValMensal("Credenciado Administrativo", col) + adiantParceladosCol + getValMensal("Credenciado TI", col) +
            getValMensal("Despesas Administrativas", col) + getValMensal("Despesas de Vendas e Marketing", col) + getValMensal("Despesas Financeiras", col) +
            getValMensal("Outros Tributos", col) + getValMensal("Despesas Eventuais", col) + getValMensal("Despesas Variáveis", col));
       valoresMensal["Total Despesas Rateadas"][col] = totDesp;
-      sourceRows["Total Despesas Rateadas"][col] = (!scenario.includeAllocatedExpenses || filters.excludeSharedExpenses)
+      sourceRows["Total Despesas Rateadas"][col] = excludeAlloc
         ? []
         : [
-            ...getSourceRowsMensal("Credenciado Administrativo", col), ...getSourceRowsMensal("Adiantamentos - Parcelados", col), ...getSourceRowsMensal("Credenciado TI", col),
+            ...getSourceRowsMensal("Credenciado Administrativo", col), ...adiantParceladosRows, ...getSourceRowsMensal("Credenciado TI", col),
             ...getSourceRowsMensal("Despesas Administrativas", col), ...getSourceRowsMensal("Despesas de Vendas e Marketing", col), ...getSourceRowsMensal("Despesas Financeiras", col),
             ...getSourceRowsMensal("Outros Tributos", col), ...getSourceRowsMensal("Despesas Eventuais", col), ...getSourceRowsMensal("Despesas Variáveis", col)
           ];

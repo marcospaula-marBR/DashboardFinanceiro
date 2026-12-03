@@ -28,7 +28,7 @@ import {
 import { DreAlertsService } from '@/services/dre-alerts.service';
 import { ExportPdfService } from '@/services/exportPdf.service';
 import { supabase } from '@/lib/supabase';
-import { DreFilters, DreMetadata, DreCalculatedResult, DreRow, DreSimulationParams, DreStructureItem, DreTemplateDefinition, SelectedCalcItem } from '@/types/dre';
+import { DreFilters, DreMetadata, DreCalculatedResult, DreRow, DreSimulationParams, SelectedCalcItem } from '@/types/dre';
 import { Scenario, ScenarioAssumption } from '@/types/dre-simulator.types';
 import { DreSimulatorEngine } from '@/services/dre-simulator.engine';
 import { DreExportModal, ExportSelections } from '@/components/dre/DreExportModal';
@@ -152,7 +152,7 @@ export default function DrePage() {
 
   const [rawData, setRawData] = useState<DreRow[]>([]);
   const [metadata, setMetadata] = useState<DreMetadata | null>(null);
-  const [estrutura, setEstrutura] = useState<DreStructureItem[] | null>(DEFAULT_DRE_ESTRUTURA);
+  const estrutura = DEFAULT_DRE_ESTRUTURA;
   const [filters, setFilters] = useState<DreFilters>({
     empresas: [],
     periodos: [],
@@ -179,15 +179,7 @@ export default function DrePage() {
     }
   }, [isAuthenticated]);
 
-  // 3. Tenta carregar template customizado
-  useEffect(() => {
-    fetch('/templates/dre-padrao.json')
-      .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.json(); })
-      .then((data: DreTemplateDefinition) => {
-        setEstrutura(data.estrutura);
-      })
-      .catch(err => console.warn("Template remoto indisponível, usando padrão embutido:", err));
-  }, []);
+  // 3. Estrutura DRE oficial embutida (DEFAULT_DRE_ESTRUTURA) — evita sobrescrita por template legado desatualizado
 
   // 4. Sincroniza dados filtrados e filtros no localStorage para que a página estática de Indicadores os utilize
   useEffect(() => {
