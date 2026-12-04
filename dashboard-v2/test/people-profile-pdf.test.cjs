@@ -5,6 +5,35 @@ const vm = require('vm');
 const ts = require('typescript');
 
 function loadProfilePdfService() {
+  const milestonesPath = path.resolve(__dirname, '../src/services/people-history-milestones.service.ts');
+  const milestonesSrc = fs.readFileSync(milestonesPath, 'utf8');
+  const milestonesTranspiled = ts.transpileModule(milestonesSrc, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      esModuleInterop: true,
+    },
+  });
+  const milestonesMod = { exports: {} };
+  const baseSandbox = (modRef, customRequire = require) => ({
+    module: modRef,
+    exports: modRef.exports,
+    require: customRequire,
+    console,
+    Intl,
+    Date,
+    Math,
+    Number,
+    String,
+    Set,
+    Map,
+    Array,
+    Object,
+    parseInt,
+    Boolean,
+  });
+  vm.runInNewContext(milestonesTranspiled.outputText, baseSandbox(milestonesMod), { filename: milestonesPath });
+
   const filePath = path.resolve(__dirname, '../src/services/people-profile-pdf.service.ts');
   const source = fs.readFileSync(filePath, 'utf8');
   const transpiled = ts.transpileModule(source, {
@@ -16,23 +45,13 @@ function loadProfilePdfService() {
   });
 
   const mod = { exports: {} };
-  const sandbox = {
-    module: mod,
-    exports: mod.exports,
-    require,
-    console,
-    Intl,
-    Date,
-    Math,
-    Number,
-    String,
-    Set,
-    Array,
-    Object,
-    parseInt,
-    Boolean,
+  const localRequire = (specifier) => {
+    if (specifier === './people-history-milestones.service') {
+      return milestonesMod.exports;
+    }
+    return require(specifier);
   };
-  vm.runInNewContext(transpiled.outputText, sandbox, { filename: filePath });
+  vm.runInNewContext(transpiled.outputText, baseSandbox(mod, localRequire), { filename: filePath });
   return mod.exports;
 }
 
@@ -448,4 +467,95 @@ assert(batchAuditCsv.includes('"PJ / MEI";"55.123.456 OLIVEIRA TECH SERVICOS";"C
 assert(batchAuditCsv.includes('"CLT / Estágio";"Bruno Viana de Sousa";"CPF";"456.671.868-96";"-";"-"'));
 console.log('✓ 8. CSV de Auditoria Consolidada em Lote (CNPJ + Responsável Legal para PJ) validado');
 
-console.log('\nTodos os 8 blocos de teste People Profile PDF passaram com sucesso!');
+// 9. Sinalização de Marcos (Remuneração/Função/Camada/Nível/Grau) nos Gráficos SVG e Tabelas de PDF (Auditoria & Ficha Completa)
+const costsWithMilestones = [
+  {
+    id: 'm1',
+    employee_id: 'pj-mei-1',
+    competencia: '2026-08-01',
+    vinculo_tipo: 'MEI',
+    valor_fixo: 4000,
+    valor_liquido: 4000,
+    origem: 'omie_pj_sync',
+  },
+  {
+    id: 'm2',
+    employee_id: 'pj-mei-1',
+    competencia: '2026-09-01',
+    vinculo_tipo: 'MEI',
+    valor_fixo: 4800,
+    valor_liquido: 4800,
+    origem: 'omie_pj_sync',
+  },
+  {
+    id: 'm3',
+    employee_id: 'pj-mei-1',
+    competencia: '2026-10-01',
+    vinculo_tipo: 'MEI',
+    valor_fixo: 4800,
+    valor_liquido: 4800,
+    origem: 'omie_pj_sync',
+  },
+];
+const historyMilestones = [
+  {
+    id: 'hm1',
+    employee_id: 'pj-mei-1',
+    event_type: 'Honorários',
+    change_date: '2026-09-05',
+    old_salary: 4000,
+    new_salary: 4800,
+    observations: 'Aditivo anual',
+  },
+  {
+    id: 'hm2',
+    employee_id: 'pj-mei-1',
+    event_type: 'Camada',
+    change_date: '2026-10-01',
+    old_role: 'Tático',
+    new_role: 'Estratégico',
+  },
+];
+
+const auditWithMilestonesHtml = buildSingleProfileAuditPdfHtml({
+  profile: samplePjMei,
+  sortedCosts: costsWithMilestones,
+  costTotals: { ...sampleTotalsPj, fixed: 13600, realCost: 13600 },
+  includeCostsChart: true,
+  history: historyMilestones,
+  companyLogoUrl: null,
+});
+assert(auditWithMilestonesHtml.includes('#d97706'), 'Barra do mês com reajuste deve usar cor âmbar (#d97706)');
+assert(auditWithMilestonesHtml.includes('#0f766e'), 'Barra do mês com alteração de Camada deve usar cor teal (#0f766e)');
+assert(auditWithMilestonesHtml.includes('Marcos de Evolução Sinalizados no Gráfico (2 Competência(s))'));
+assert(auditWithMilestonesHtml.includes('>R$<'), 'Gráfico deve exibir marcador textual R$ no topo da barra');
+assert(auditWithMilestonesHtml.includes('>EV<'), 'Gráfico deve exibir marcador textual EV no topo da barra');
+assert(auditWithMilestonesHtml.includes('R$ Honorários') && auditWithMilestonesHtml.includes('EV Camada'));
+
+const fullWithMilestonesHtml = buildSingleProfileFullPdfHtml({
+  profile: samplePjMei,
+  history: historyMilestones,
+  sortedCosts: costsWithMilestones,
+  costTotals: { ...sampleTotalsPj, fixed: 13600, realCost: 13600 },
+  loanSummary: null,
+  previousProfile: null,
+  isUnifiedExport: false,
+  remBrutoLabel: 'Valor Contrato',
+  options: {
+    includePersonal: false,
+    includeContractual: false,
+    includeAddressContact: false,
+    includeBanking: false,
+    includeRemuneration: false,
+    includeTrajectory: true,
+    includeCostsHistory: true,
+    includeCostsChart: true,
+  },
+  companyLogoUrl: null,
+});
+assert(fullWithMilestonesHtml.includes('Marcos de Evolução Sinalizados no Gráfico (2 Competência(s))'));
+assert(fullWithMilestonesHtml.includes('Tático') && fullWithMilestonesHtml.includes('Estratégico'));
+assert(!/violet|purple|#7c3aed|#8b5cf6/i.test(auditWithMilestonesHtml + fullWithMilestonesHtml), 'Paleta de marcos sem violeta/roxo');
+console.log('✓ 9. Sinalização visual de alterações nos gráficos e tabelas dos PDFs (Auditoria e Ficha) validada');
+
+console.log('\nTodos os 9 blocos de teste People Profile PDF passaram com sucesso!');

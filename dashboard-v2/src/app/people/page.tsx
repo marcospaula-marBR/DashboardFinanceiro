@@ -166,6 +166,7 @@ export default function PeoplePage() {
   const [filterLocalPrestacao, setFilterLocalPrestacao] = useState<string[]>([]);
   const [filterRegimeTributario, setFilterRegimeTributario] = useState<string[]>([]);
   const [showInativos, setShowInativos] = useState(false);
+  const hasInitializedSessionInativosRef = useRef(false);
 
   // Novas variáveis de filtros do Cockpit
   const [filterEntityType, setFilterEntityType] = useState<string[]>([]);
@@ -226,6 +227,29 @@ export default function PeoplePage() {
       window.history.replaceState({}, '', url.toString());
     }
   };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const savedPref = window.sessionStorage.getItem('people_show_inativos_session');
+      if (savedPref === 'true') {
+        setShowInativos(true);
+      }
+    } catch {
+      // Ignore storage access errors
+    } finally {
+      hasInitializedSessionInativosRef.current = true;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !hasInitializedSessionInativosRef.current) return;
+    try {
+      window.sessionStorage.setItem('people_show_inativos_session', showInativos ? 'true' : 'false');
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [showInativos]);
 
   useEffect(() => { 
     fetchData(); 
@@ -516,8 +540,21 @@ export default function PeoplePage() {
       totalDecimoFerias,  avgDecimoFerias: totalDecimoFerias / count,
       totalGeral,         avgGeral: totalGeral / count,
       count,
+      recordCount: filteredEmployees.length,
     };
   }, [filteredEmployees, monthlyCostsByEmployeeMap]);
+
+  const inactiveInFilteredCount = useMemo(() => {
+    return filteredEmployees.filter(e => {
+      const st = String(e.status || '').trim().toLowerCase();
+      return (
+        st === 'inativo' ||
+        st === 'desligado' ||
+        st === 'demitido' ||
+        (e as unknown as Record<string, unknown>).active === false
+      );
+    }).length;
+  }, [filteredEmployees]);
 
   // Unique filter options from data (estritamente dentro do domínio ativo)
   const setores = useMemo(() => {
@@ -800,6 +837,13 @@ export default function PeoplePage() {
     setFilterStatus([]);
     setFilterInsight(null);
     setShowInativos(false);
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.setItem('people_show_inativos_session', 'false');
+      } catch {
+        // Ignore storage access errors
+      }
+    }
   };
 
   const insightCounts = useMemo(() => {
@@ -1929,9 +1973,20 @@ export default function PeoplePage() {
                     <BarChart3 size={18} />
                   </div>
                   <div className="text-left">
-                    <p className="text-xs font-black text-slate-400 uppercase tracking-wider">Custos Históricos</p>
-                    <p className="text-sm font-bold text-slate-700">
-                      {historicalCostsSummary.count} contratado{historicalCostsSummary.count !== 1 ? 's' : ''} filtrado{historicalCostsSummary.count !== 1 ? 's' : ''}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-xs font-black text-slate-400 uppercase tracking-wider">Custos Históricos</p>
+                      {(inactiveInFilteredCount > 0 || showInativos || filterStatus.includes('Inativo')) ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-100 text-amber-800 border border-amber-200">
+                          Inclui {inactiveInFilteredCount} encerrado{inactiveInFilteredCount !== 1 ? 's' : ''}/inativo{inactiveInFilteredCount !== 1 ? 's' : ''}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-100 text-emerald-800 border border-emerald-200">
+                          Somente Ativos
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-sm font-bold text-slate-700 mt-0.5">
+                      {historicalCostsSummary.recordCount} contratado{historicalCostsSummary.recordCount !== 1 ? 's' : ''} filtrado{historicalCostsSummary.recordCount !== 1 ? 's' : ''}
                     </p>
                   </div>
                   {!isCostSectionOpen && showValues && (

@@ -2,6 +2,11 @@
 import { supabase } from '@/lib/supabase';
 import { buildAvatarCleanupPaths, extractStoragePathFromUrl, optimizeAvatarImageFile } from '@/lib/storage-hygiene';
 import { Employee, PeopleMetadata, EntityType, RelationshipNature, PeopleAIAgent, PeopleTemporaryDelegation, PeopleRelationship, mergePeopleMetadata, inferEntityType, normalizeCompanyName, formatPjRole } from '@/types/loans';
+import {
+  hydrateHistoryRowFromDb,
+  mapHistoryInputToDbRow,
+  type RawEmployeeHistoryRow,
+} from './people-history-milestones.service';
 
 export class PeopleService {
   /**
@@ -43,15 +48,30 @@ export class PeopleService {
       console.error(`[PeopleService] Erro ao buscar histórico:`, error);
       return [];
     }
-    return data || [];
+    return (data || []).map((row) => hydrateHistoryRowFromDb(row as RawEmployeeHistoryRow));
   }
 
   /**
-   * Atualiza um item do histórico (ex: para adicionar anexo).
+   * Atualiza um item do histórico (ex: para adicionar anexo ou atualizar evolução).
    */
-  static async updateHistoryItem(id: string, updates: any, isTestMode?: boolean): Promise<void> {
+  static async updateHistoryItem(id: string, updates: Partial<RawEmployeeHistoryRow>, isTestMode?: boolean): Promise<void> {
     const table = isTestMode ? 'employee_history_test' : 'employee_history';
-    const { error } = await supabase.from(table).update(updates).eq('id', id);
+    let dbUpdates: Record<string, any>;
+    if (updates.event_type !== undefined) {
+      dbUpdates = mapHistoryInputToDbRow(updates as RawEmployeeHistoryRow);
+      delete dbUpdates.employee_id;
+    } else {
+      dbUpdates = {};
+      if (updates.change_date !== undefined) dbUpdates.change_date = String(updates.change_date).slice(0, 10);
+      if (updates.observations !== undefined) {
+        dbUpdates.observations = updates.observations !== null ? String(updates.observations).trim() || null : null;
+      }
+      if (updates.old_salary !== undefined) dbUpdates.old_salary = updates.old_salary;
+      if (updates.new_salary !== undefined) dbUpdates.new_salary = updates.new_salary;
+      if (updates.old_role !== undefined) dbUpdates.old_role = updates.old_role;
+      if (updates.new_role !== undefined) dbUpdates.new_role = updates.new_role;
+    }
+    const { error } = await supabase.from(table).update(dbUpdates).eq('id', id);
     if (error) throw new Error(`Falha ao atualizar histórico: ${error.message}`);
   }
 
@@ -65,23 +85,19 @@ export class PeopleService {
    * Insere um novo item no histórico do colaborador.
    */
   static async insertHistoryItem(
-    item: { 
-      employee_id: string; 
-      event_type: string; 
-      change_date: string; 
-      observations?: string;
-    }, 
+    item: RawEmployeeHistoryRow & { employee_id: string },
     isTestMode?: boolean
   ): Promise<any> {
     const table = isTestMode ? 'employee_history_test' : 'employee_history';
+    const dbRow = mapHistoryInputToDbRow(item);
     const { data, error } = await supabase
       .from(table)
-      .insert([item])
+      .insert([dbRow])
       .select()
       .single();
 
     if (error) throw new Error(`Falha ao registrar histórico: ${error.message}`);
-    return data;
+    return hydrateHistoryRowFromDb(data as RawEmployeeHistoryRow);
   }
 
   /**

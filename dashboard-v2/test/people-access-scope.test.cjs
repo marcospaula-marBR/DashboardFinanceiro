@@ -43,7 +43,10 @@ function loadTsModule(relPath, customRequireMap = {}) {
   return mod.exports;
 }
 
-const pdfSvc = loadTsModule('../src/services/people-profile-pdf.service.ts');
+const milestonesSvc = loadTsModule('../src/services/people-history-milestones.service.ts');
+const pdfSvc = loadTsModule('../src/services/people-profile-pdf.service.ts', {
+  './people-history-milestones.service': milestonesSvc,
+});
 const accessSvc = loadTsModule('../src/services/people-access-scope.service.ts', {
   './people-profile-pdf.service': pdfSvc,
 });

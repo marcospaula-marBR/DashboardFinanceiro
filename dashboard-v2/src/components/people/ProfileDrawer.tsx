@@ -3,10 +3,17 @@
 import { useState, useEffect, useRef } from "react";
 import { X, UserRound, MapPin, GraduationCap, Loader2, Save, Upload, PenBox, CheckCircle2, Files, FileText, Trash2, ExternalLink, Briefcase, Coins, AlertCircle, Phone, Home, Building2, Search, Plus, Copy, Database, ArrowUpRight, ArrowDownRight, ArrowLeftRight, Network, Edit3, Filter, Download, BarChart3, Link as LinkIcon, KeyRound, ShieldAlert, CheckSquare, Square, Shield, Users, LayoutGrid, List, SlidersHorizontal, Sparkles, Clock } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList, CartesianGrid } from 'recharts';
+import { BarChart, Bar, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList, CartesianGrid } from 'recharts';
 import { Employee, EmploymentContract, MonthlyCost, getRemunerationLabel, AuditIssue, RelationshipNature, EmployeeSystemAccess, SystemItem, inferEntityType } from "@/types/loans";
 import { PeopleService } from "@/services/people.service";
 import { PeopleHRService, calculateRowFinancials } from "@/services/people-hr.service";
+import {
+  buildCompetenciaMilestoneMap,
+  classifyHistoryEventCategory,
+  detectProfileHistoryChanges,
+  formatHistoryEventDisplayType,
+  MILESTONE_VISUALS,
+} from "@/services/people-history-milestones.service";
 import { EmploymentBondTimeline } from "./EmploymentBondTimeline";
 import { LoansService, formatCurrency } from "@/services/loans.service";
 import { useDataMode } from "@/contexts/DataModeContext";
@@ -272,15 +279,32 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
     }
     setIsSavingHistoryItem(true);
     try {
+      const evType = histData.event_type || (isPJ ? 'Escopo' : 'Função');
+      const chDate = histData.change_date || new Date().toISOString().split('T')[0];
       if (histData.id) {
-        await PeopleService.updateHistoryItem(histData.id, histData, isTestMode);
+        await PeopleService.updateHistoryItem(
+          histData.id,
+          {
+            event_type: evType,
+            change_date: chDate,
+            previous_value: histData.previous_value,
+            new_value: histData.new_value,
+            observations: histData.observations,
+          },
+          isTestMode
+        );
       } else {
-        await PeopleService.insertHistoryItem({
-          employee_id: profile.id,
-          event_type: histData.event_type || 'Outro',
-          change_date: histData.change_date || new Date().toISOString().split('T')[0],
-          observations: histData.observations
-        }, isTestMode);
+        await PeopleService.insertHistoryItem(
+          {
+            employee_id: profile.id,
+            event_type: evType,
+            change_date: chDate,
+            previous_value: histData.previous_value,
+            new_value: histData.new_value,
+            observations: histData.observations,
+          },
+          isTestMode
+        );
       }
       const updatedHistory = await PeopleService.getEmployeeHistory(profile.id, isTestMode);
       setHistory(updatedHistory || []);
@@ -696,6 +720,28 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
         setPendingHistoryItems([]);
       }
 
+      // Registro automático de marcos de evolução (Remuneração, Função/Escopo, Camada, Nível, Grau)
+      if (oldProfile && saved?.id) {
+        try {
+          const autoChanges = detectProfileHistoryChanges(oldProfile, profile, {
+            changeDate: new Date().toISOString().split('T')[0],
+            isPJ,
+            skipRemunerationAndRole: bypassAdditiveCheckRef.current,
+          });
+          if (autoChanges.length > 0) {
+            await Promise.all(
+              autoChanges.map(item =>
+                PeopleService.insertHistoryItem({ ...item, employee_id: saved.id }, isTestMode)
+              )
+            );
+            const updatedHist = await PeopleService.getEmployeeHistory(saved.id, isTestMode);
+            setHistory(updatedHist || []);
+          }
+        } catch (histErr) {
+          console.error('Erro ao registrar histórico automático de evolução:', histErr);
+        }
+      }
+
       // Se era criação (sem id), vamos definir o ID agora
       if (!profile.id && saved.id) {
         setProfile(prev => ({ ...prev, id: saved.id }));
@@ -785,6 +831,10 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
           employee_id: saved.id,
           event_type: 'Aditivo PJ (ZapSign)',
           change_date: data.startDate,
+          old_salary: pjAdditiveChangeData.previousRemuneration || 0,
+          new_salary: data.newRemuneration,
+          old_role: pjAdditiveChangeData.previousRole || null,
+          new_role: formatPjRole(data.newRole),
           observations: `Minuta de Termo Aditivo PJ gerada para ZapSign (Pendente de Assinatura). De: R$ ${pjAdditiveChangeData.previousRemuneration || 0} -> Para: R$ ${data.newRemuneration.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}, Novo Escopo: ${formatPjRole(data.newRole)}. Vigência: ${data.vigencia}.${data.additionalNotes ? ' Observações: ' + data.additionalNotes : ''} (SLA: 5 dias para anexar assinado)`,
         }, isTestMode);
 
@@ -4127,17 +4177,38 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
                         <h4 className="text-sm font-black uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-2">
                           <Briefcase size={16} className="text-emerald-600" /> Tempo de Serviços
                         </h4>
-                        {(profile.linkType === 'PJ' || profile.linkType === 'MEI' || isExternalEntity(inferEntityType(profile))) && (
-                          <button
-                            type="button"
-                            onClick={handleOpenStandalonePjAdditive}
-                            className="text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-sm"
-                            title="Emitir um Termo Aditivo PJ avulso sob demanda"
-                          >
-                            <Sparkles size={13} />
-                            Gerar Termo Aditivo Avulso
-                          </button>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {profile.id && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingHistoryItem({
+                                  event_type: isPJ ? 'Honorários' : 'Remuneração',
+                                  change_date: new Date().toISOString().split('T')[0],
+                                  previous_value: '',
+                                  new_value: '',
+                                  observations: '',
+                                })
+                              }
+                              className="min-h-[36px] text-xs font-black text-slate-900 bg-amber-400 hover:bg-amber-500 px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-sm cursor-pointer"
+                              title="Registrar manualmente alteração de remuneração, função/escopo, camada, nível ou grau"
+                            >
+                              <Plus size={14} />
+                              Registrar Histórico
+                            </button>
+                          )}
+                          {(profile.linkType === 'PJ' || profile.linkType === 'MEI' || isExternalEntity(inferEntityType(profile))) && (
+                            <button
+                              type="button"
+                              onClick={handleOpenStandalonePjAdditive}
+                              className="min-h-[36px] text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-sm cursor-pointer"
+                              title="Emitir um Termo Aditivo PJ avulso sob demanda"
+                            >
+                              <Sparkles size={13} />
+                              Gerar Termo Aditivo Avulso
+                            </button>
+                          )}
+                        </div>
                       </div>
                       
                       <EmploymentBondTimeline 
@@ -4149,7 +4220,101 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
                         status_end_date={profile.status_end_date}
                       />
 
-                      {/* Gestão de Vínculos e Histórico visíveis apenas no modo de edição */}
+                      {/* Histórico de Alterações Cadastrais (sempre acessível para consulta e inserção) */}
+                      <div className="bg-slate-50 dark:bg-slate-900/40 rounded-2xl border border-slate-200/80 p-4">
+                        <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
+                          <div>
+                            <h5 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-300">
+                              Histórico de Alterações &amp; Evolução ({history.length})
+                            </h5>
+                            <p className="text-[10px] text-slate-500 mt-0.5">
+                              Marcos registrados aqui sinalizam automaticamente o gráfico de Custos Históricos e os relatórios PDF.
+                            </p>
+                          </div>
+                          {profile.id && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingHistoryItem({
+                                  event_type: isPJ ? 'Honorários' : 'Remuneração',
+                                  change_date: new Date().toISOString().split('T')[0],
+                                  previous_value: '',
+                                  new_value: '',
+                                  observations: '',
+                                })
+                              }
+                              className="min-h-[36px] text-[10px] font-black uppercase text-emerald-700 hover:text-emerald-800 bg-white dark:bg-slate-800 border border-emerald-200 dark:border-slate-700 px-3 py-1.5 rounded-lg shadow-sm transition-all flex items-center gap-1 cursor-pointer"
+                            >
+                              <Plus size={12} />
+                              Adicionar Evento
+                            </button>
+                          )}
+                        </div>
+                        {history.length === 0 ? (
+                          <p className="text-xs text-slate-400 italic py-2">
+                            Nenhum evento registrado. Clique em &ldquo;+ Adicionar Evento&rdquo; para sinalizar aumentos, promoções ou alterações de camada/nível/grau.
+                          </p>
+                        ) : (
+                          <div className="space-y-2">
+                            {[...history].sort((a, b) => new Date(b.change_date).getTime() - new Date(a.change_date).getTime()).map(h => {
+                              const cat = classifyHistoryEventCategory(h.event_type);
+                              const visual = MILESTONE_VISUALS[cat] || MILESTONE_VISUALS.outro;
+                              const displayType = formatHistoryEventDisplayType(h.event_type, isPJ);
+                              return (
+                                <div key={h.id} className="p-3 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl flex items-start sm:items-center justify-between gap-3 hover:border-slate-200 dark:hover:border-slate-700 transition-all">
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span
+                                        style={{
+                                          backgroundColor: visual.bg,
+                                          color: visual.text,
+                                          borderColor: visual.border,
+                                        }}
+                                        className="text-[10px] border px-2 py-0.5 rounded-md uppercase font-black"
+                                      >
+                                        {visual.shortCode ? `${visual.shortCode} • ` : ''}{displayType}
+                                      </span>
+                                      <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono font-medium">
+                                        {new Date(h.change_date + "T12:00:00").toLocaleDateString('pt-BR')}
+                                      </span>
+                                      {(h.previous_value || h.new_value) && (
+                                        <span className="text-[10px] font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md">
+                                          {h.previous_value || '—'} → {h.new_value || '—'}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {h.observations && (
+                                      <p className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-1.5 break-words">
+                                        {formatHistoryObservations(h.observations)}
+                                      </p>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingHistoryItem(h)}
+                                      className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition-colors cursor-pointer"
+                                      title="Editar Evento"
+                                    >
+                                      <Edit3 size={14} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteHistoryItem(h.id)}
+                                      className="p-2 hover:bg-red-50 dark:hover:bg-red-950/20 rounded-lg text-slate-400 hover:text-red-600 transition-colors cursor-pointer"
+                                      title="Excluir Evento"
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Gestão de Transições de Regimes Contratuais visíveis no modo de edição */}
                       {isEditMode && (
                         <div className="space-y-6 pt-4 border-t border-slate-100 dark:border-slate-800 animate-in fade-in slide-in-from-top-4 duration-300">
                           {/* Vínculos Contratuais */}
@@ -4207,59 +4372,6 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
                                         onClick={() => handleDeleteBond(b.id)}
                                         className="p-1.5 hover:bg-red-50 dark:hover:bg-red-950/20 rounded-lg text-slate-400 hover:text-red-600 transition-colors"
                                         title="Excluir Regime"
-                                      >
-                                        <Trash2 size={14} />
-                                      </button>
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Histórico de Alterações */}
-                          <div className="bg-slate-50 dark:bg-slate-900/40 rounded-2xl border border-slate-200/80 p-4">
-                            <div className="flex justify-between items-center mb-3">
-                              <h5 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-300">
-                                Histórico de Alterações Cadastrais
-                              </h5>
-                              <button
-                                type="button"
-                                onClick={() => setEditingHistoryItem({ event_type: 'Escopo', change_date: new Date().toISOString().split('T')[0] })}
-                                className="text-[10px] font-black uppercase text-emerald-600 hover:text-emerald-700 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1 rounded-lg shadow-sm transition-all"
-                              >
-                                + Adicionar Evento
-                              </button>
-                            </div>
-                            {history.length === 0 ? (
-                              <p className="text-xs text-slate-400 italic py-2">Nenhum evento registrado.</p>
-                            ) : (
-                              <div className="space-y-2">
-                                {[...history].sort((a,b) => new Date(b.change_date).getTime() - new Date(a.change_date).getTime()).map(h => (
-                                  <div key={h.id} className="p-3 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl flex items-center justify-between gap-3 hover:border-slate-200 dark:hover:border-slate-700 transition-all">
-                                    <div className="min-w-0 flex-1">
-                                      <div className="flex items-center gap-1.5 flex-wrap">
-                                        <span className="text-[10px] bg-indigo-50 dark:bg-indigo-950/20 text-indigo-700 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-900/40 px-1.5 py-0.2 rounded uppercase font-bold">{formatHistoryType(h.event_type)}</span>
-                                        <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono font-medium">{new Date(h.change_date + "T12:00:00").toLocaleDateString('pt-BR')}</span>
-                                      </div>
-                                      <p className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-1.5 break-words">
-                                        {formatHistoryObservations(h.observations)}
-                                      </p>
-                                    </div>
-                                    <div className="flex items-center gap-1 shrink-0">
-                                      <button
-                                        type="button"
-                                        onClick={() => setEditingHistoryItem(h)}
-                                        className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
-                                        title="Editar Evento"
-                                      >
-                                        <Edit3 size={14} />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleDeleteHistoryItem(h.id)}
-                                        className="p-1.5 hover:bg-red-50 dark:hover:bg-red-950/20 rounded-lg text-slate-400 hover:text-red-600 transition-colors"
-                                        title="Excluir Evento"
                                       >
                                         <Trash2 size={14} />
                                       </button>
@@ -5490,65 +5602,183 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
                               );
                             })()}
 
-                              {/* Gráfico de Barras de Custo Histórico Mês a Mês com Rótulos de Valor nas Barras */}
-                              {filteredCosts && filteredCosts.length > 0 && (
-                                <div className="mt-6 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-3">
-                                  <div className="flex items-center justify-between border-b dark:border-slate-800 pb-2.5">
-                                    <h5 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                                      <BarChart3 size={16} className="text-emerald-600" />
-                                      Evolução do Custo Histórico por Competência (Rótulos de Valor R$)
-                                    </h5>
-                                    <span className="text-[10px] font-bold text-slate-400 uppercase">
-                                      {filteredCosts.length} Competência(s) Filtrada(s)
-                                    </span>
-                                  </div>
+                              {/* Gráfico de Barras de Custo Histórico Mês a Mês com Sinalização Visual de Marcos de Evolução */}
+                              {filteredCosts && filteredCosts.length > 0 && (() => {
+                                const milestoneMap = buildCompetenciaMilestoneMap(history, isPJ);
+                                const sortedChartData = [...filteredCosts]
+                                  .sort((a, b) => a.competencia.localeCompare(b.competencia))
+                                  .map(c => {
+                                    const isCLT = c.vinculo_tipo === 'CLT';
+                                    const realCost = calculateRowFinancials(c, isCLT).realTotal;
+                                    const compParts = c.competencia.split('-');
+                                    const monthsShort = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+                                    const mName = monthsShort[parseInt(compParts[1] || '1', 10) - 1];
+                                    const label = `${mName}/${(compParts[0] || '').slice(2)}`;
+                                    const compYM = String(c.competencia || '').slice(0, 7);
+                                    const milestone = milestoneMap[compYM];
+                                    const valFormatted = realCost >= 1000 ? `R$ ${(realCost / 1000).toFixed(1)}k` : `R$ ${realCost.toFixed(0)}`;
+                                    return {
+                                      competencia: c.competencia,
+                                      competenciaYM: compYM,
+                                      monthLabel: label,
+                                      realCost: Math.round(realCost),
+                                      formattedLabel: milestone ? `${milestone.shortCode} ${valFormatted}` : valFormatted,
+                                      barColor: milestone ? milestone.barColor : MILESTONE_VISUALS.padrao.fill,
+                                      barStroke: milestone ? milestone.barStroke : MILESTONE_VISUALS.padrao.stroke,
+                                      milestone,
+                                    };
+                                  });
 
-                                  <div className="h-[280px] w-full pt-4">
-                                    <ResponsiveContainer width="100%" height="100%">
-                                      <BarChart 
-                                        data={[...filteredCosts].sort((a, b) => a.competencia.localeCompare(b.competencia)).map(c => {
-                                          const isCLT = c.vinculo_tipo === 'CLT';
-                                          const realCost = calculateRowFinancials(c, isCLT).realTotal;
-                                          const compParts = c.competencia.split('-');
-                                          const monthsShort = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
-                                          const mName = monthsShort[parseInt(compParts[1] || '1', 10) - 1];
-                                          const label = `${mName}/${(compParts[0] || '').slice(2)}`;
-                                          const labelFormatted = realCost >= 1000 ? `R$ ${(realCost / 1000).toFixed(1)}k` : `R$ ${realCost.toFixed(0)}`;
-                                          return {
-                                            competencia: c.competencia,
-                                            monthLabel: label,
-                                            realCost: Math.round(realCost),
-                                            formattedLabel: labelFormatted,
-                                          };
-                                        })}
-                                        margin={{ top: 25, right: 15, left: 0, bottom: 5 }}
-                                      >
-                                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" opacity={0.5} />
-                                        <XAxis 
-                                          dataKey="monthLabel" 
-                                          axisLine={false} 
-                                          tickLine={false} 
-                                          tick={{ fontSize: 10, fontWeight: 700, fill: '#64748B' }}
-                                        />
-                                        <YAxis 
-                                          axisLine={false} 
-                                          tickLine={false} 
-                                          tick={{ fontSize: 10, fontWeight: 700, fill: '#64748B' }}
-                                          tickFormatter={(v) => `R$ ${(v/1000).toFixed(0)}k`}
-                                          width={50}
-                                        />
-                                        <Tooltip 
-                                          formatter={(val: any) => [formatCurrency(Number(val)), 'Custo Real Desembolsado']}
-                                          labelFormatter={(label) => `Competência: ${label}`}
-                                        />
-                                        <Bar dataKey="realCost" fill="#10b981" radius={[6, 6, 0, 0]} barSize={32}>
-                                          <LabelList dataKey="formattedLabel" position="top" style={{ fontSize: '10px', fontWeight: '800', fill: '#059669' }} />
-                                        </Bar>
-                                      </BarChart>
-                                    </ResponsiveContainer>
+                                const activeChartMilestones = sortedChartData
+                                  .map(d => d.milestone)
+                                  .filter((m, idx, arr): m is NonNullable<typeof m> => Boolean(m) && arr.findIndex(x => x?.competenciaYM === m?.competenciaYM) === idx);
+
+                                return (
+                                  <div className="mt-6 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 border-b dark:border-slate-800 pb-2.5">
+                                      <h5 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-2">
+                                        <BarChart3 size={16} className="text-emerald-600" />
+                                        Evolução do Custo Histórico por Competência (Com Sinalização de Alterações)
+                                      </h5>
+                                      <div className="flex items-center gap-2">
+                                        {profile.id && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setEditingHistoryItem({
+                                                event_type: isPJ ? 'Honorários' : 'Remuneração',
+                                                change_date: new Date().toISOString().split('T')[0],
+                                                previous_value: '',
+                                                new_value: '',
+                                                observations: '',
+                                              })
+                                            }
+                                            className="min-h-[32px] text-[10px] font-black uppercase text-slate-900 bg-amber-300 hover:bg-amber-400 px-2.5 py-1 rounded-lg flex items-center gap-1 transition-all cursor-pointer"
+                                          >
+                                            <Plus size={12} />
+                                            Registrar Marco
+                                          </button>
+                                        )}
+                                        <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                          {filteredCosts.length} Competência(s)
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    <div className="h-[280px] w-full pt-4">
+                                      <ResponsiveContainer width="100%" height="100%">
+                                        <BarChart
+                                          data={sortedChartData}
+                                          margin={{ top: 28, right: 15, left: 0, bottom: 5 }}
+                                        >
+                                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" opacity={0.5} />
+                                          <XAxis
+                                            dataKey="monthLabel"
+                                            axisLine={false}
+                                            tickLine={false}
+                                            tick={{ fontSize: 10, fontWeight: 700, fill: '#64748B' }}
+                                          />
+                                          <YAxis
+                                            axisLine={false}
+                                            tickLine={false}
+                                            tick={{ fontSize: 10, fontWeight: 700, fill: '#64748B' }}
+                                            tickFormatter={(v) => `R$ ${(v / 1000).toFixed(0)}k`}
+                                            width={50}
+                                          />
+                                          <Tooltip
+                                            content={({ active, payload }) => {
+                                              if (!active || !payload || payload.length === 0) return null;
+                                              const item = payload[0].payload as (typeof sortedChartData)[number];
+                                              return (
+                                                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg p-3 text-xs space-y-1.5 max-w-[260px]">
+                                                  <div className="font-black text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-1">
+                                                    Competência: {item.monthLabel} ({item.competenciaYM})
+                                                  </div>
+                                                  <div className="font-bold text-emerald-700 dark:text-emerald-400">
+                                                    Custo Real: {formatCurrency(item.realCost)}
+                                                  </div>
+                                                  {item.milestone && (
+                                                    <div className="pt-1 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                                                      <div className="text-[10px] font-black uppercase text-slate-500">
+                                                        Alteração(ões) Registrada(s):
+                                                      </div>
+                                                      {item.milestone.events.map((ev, eIdx) => (
+                                                        <div key={eIdx} className="text-[11px] leading-snug text-slate-700 dark:text-slate-300">
+                                                          <span className="font-black">{ev.displayType}:</span> {ev.summaryText}
+                                                          {ev.observations && ev.observations !== ev.summaryText && (
+                                                            <div className="text-[10px] text-slate-500">{ev.observations}</div>
+                                                          )}
+                                                        </div>
+                                                      ))}
+                                                    </div>
+                                                  )}
+                                                </div>
+                                              );
+                                            }}
+                                          />
+                                          <Bar dataKey="realCost" radius={[6, 6, 0, 0]} barSize={32}>
+                                            {sortedChartData.map((entry, idx) => (
+                                              <Cell
+                                                key={`cell-${entry.competenciaYM}-${idx}`}
+                                                fill={entry.barColor}
+                                                stroke={entry.barStroke}
+                                                strokeWidth={entry.milestone ? 1.5 : 0}
+                                              />
+                                            ))}
+                                            <LabelList dataKey="formattedLabel" position="top" style={{ fontSize: '9.5px', fontWeight: '800', fill: '#0f172a' }} />
+                                          </Bar>
+                                        </BarChart>
+                                      </ResponsiveContainer>
+                                    </div>
+
+                                    {/* Legenda Visual dos Marcos */}
+                                    <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap gap-3 text-[10px] font-bold text-slate-600 dark:text-slate-400">
+                                      {[
+                                        MILESTONE_VISUALS.padrao,
+                                        MILESTONE_VISUALS.remuneracao,
+                                        MILESTONE_VISUALS.funcao,
+                                        MILESTONE_VISUALS.estrutura,
+                                        MILESTONE_VISUALS.multiplo,
+                                      ].map((vis, vIdx) => (
+                                        <span key={vIdx} className="inline-flex items-center gap-1.5">
+                                          <span
+                                            style={{ backgroundColor: vis.fill, borderColor: vis.stroke }}
+                                            className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full border text-white text-[8px] font-black"
+                                          >
+                                            {vis.shortCode}
+                                          </span>
+                                          <span>{vis.label}</span>
+                                        </span>
+                                      ))}
+                                    </div>
+
+                                    {activeChartMilestones.length > 0 && (
+                                      <div className="bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-1.5">
+                                        <p className="text-[10px] font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                                          Marcos de Evolução Sinalizados no Período ({activeChartMilestones.length})
+                                        </p>
+                                        <div className="flex flex-wrap gap-1.5">
+                                          {activeChartMilestones.flatMap((m) =>
+                                            m.events.map((ev, eIdx) => (
+                                              <span
+                                                key={`${m.competenciaYM}-${eIdx}`}
+                                                style={{
+                                                  backgroundColor: m.badgeBg,
+                                                  color: m.badgeText,
+                                                  borderColor: m.badgeBorder,
+                                                }}
+                                                className="text-[10px] font-bold px-2 py-1 rounded-lg border"
+                                              >
+                                                <strong>{m.shortCode} {m.competenciaYM}</strong> • {ev.displayType}: {ev.summaryText}
+                                              </span>
+                                            ))
+                                          )}
+                                        </div>
+                                      </div>
+                                    )}
                                   </div>
-                                </div>
-                              )}
+                                );
+                              })()}
                             </div>
                           );
                         })()}
@@ -7733,69 +7963,179 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
         </div>
       )}
 
-      {/* Modal de Edição de Evento de Histórico (Timeline) */}
-      {editingHistoryItem && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[80] flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-[24px] border border-slate-200 dark:border-slate-800 shadow-2xl w-full max-w-md p-6 animate-in fade-in zoom-in-95 duration-200 flex flex-col">
-            <h4 className="text-sm font-black uppercase tracking-wider text-slate-900 dark:text-white mb-4 shrink-0">
-              {editingHistoryItem.id ? 'Editar Evento do Histórico' : 'Novo Evento do Histórico'}
-            </h4>
-            
-            <div className="space-y-4">
+      {/* Modal de Edição de Evento de Histórico (Timeline & Marcos no Gráfico) */}
+      {editingHistoryItem && (() => {
+        const currentEvType = editingHistoryItem.event_type === 'Cargo'
+          ? (isPJ ? 'Escopo' : 'Função')
+          : editingHistoryItem.event_type || (isPJ ? 'Honorários' : 'Remuneração');
+        const evLower = currentEvType.toLowerCase();
+        const isCamadaEv = evLower === 'camada';
+        const isNivelEv = evLower === 'nível' || evLower === 'nivel';
+        const isGrauEv = evLower === 'grau';
+        const isSalaryEv = evLower.includes('remunera') || evLower.includes('honor') || evLower.includes('aditivo');
+
+        const renderDeParaControl = (
+          label: string,
+          val: string | undefined,
+          onChangeVal: (v: string) => void
+        ) => {
+          if (isCamadaEv) {
+            return (
               <div>
-                <label className="text-[9px] font-black text-slate-400 dark:text-slate-500 uppercase block mb-1">Tipo de Evento</label>
+                <label className="text-[9px] font-black text-slate-400 dark:text-slate-500 uppercase block mb-1">{label}</label>
                 <select
-                  value={editingHistoryItem.event_type === 'Cargo' ? 'Escopo' : (editingHistoryItem.event_type || 'Escopo')}
-                  onChange={e => setEditingHistoryItem(prev => ({ ...prev, event_type: e.target.value }))}
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs py-2 px-3 outline-none focus:border-emerald-500 transition-colors text-slate-800 dark:text-slate-200"
+                  value={val || ''}
+                  onChange={e => onChangeVal(e.target.value)}
+                  className="w-full min-h-[40px] bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs py-2 px-3 outline-none focus:border-emerald-500 text-slate-800 dark:text-slate-200"
                 >
-                  <option value="Escopo">Escopo</option>
-                  <option value="Setor">Setor (Departamento)</option>
-                  <option value="Honorários">Honorários (Valores/Adicionais)</option>
-                  <option value="Outro">Outro</option>
+                  <option value="">Selecione...</option>
+                  <option value="Estratégico">Estratégico</option>
+                  <option value="Tático">Tático</option>
+                  <option value="Operacional">Operacional</option>
                 </select>
               </div>
+            );
+          }
+          if (isNivelEv) {
+            return (
               <div>
-                <label className="text-[9px] font-black text-slate-400 dark:text-slate-500 uppercase block mb-1">Data da Alteração</label>
-                <input
-                  type="date"
-                  value={editingHistoryItem.change_date || ''}
-                  onChange={e => setEditingHistoryItem(prev => ({ ...prev, change_date: e.target.value }))}
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs py-2 px-3 outline-none focus:border-emerald-500 transition-colors text-slate-800 dark:text-slate-200"
-                />
+                <label className="text-[9px] font-black text-slate-400 dark:text-slate-500 uppercase block mb-1">{label}</label>
+                <select
+                  value={val || ''}
+                  onChange={e => onChangeVal(e.target.value)}
+                  className="w-full min-h-[40px] bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs py-2 px-3 outline-none focus:border-emerald-500 text-slate-800 dark:text-slate-200"
+                >
+                  <option value="">Selecione...</option>
+                  <option value="I">I</option>
+                  <option value="II">II</option>
+                  <option value="III">III</option>
+                </select>
               </div>
+            );
+          }
+          if (isGrauEv) {
+            return (
               <div>
-                <label className="text-[9px] font-black text-slate-400 dark:text-slate-500 uppercase block mb-1">Observações / Descrição</label>
-                <textarea
-                  value={editingHistoryItem.observations || ''}
-                  onChange={e => setEditingHistoryItem(prev => ({ ...prev, observations: e.target.value }))}
-                  placeholder="Ex: Alteração de escopo do contrato"
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs py-2 px-3.5 outline-none focus:border-emerald-500 transition-colors text-slate-800 dark:text-slate-200 h-24 resize-none"
-                />
+                <label className="text-[9px] font-black text-slate-400 dark:text-slate-500 uppercase block mb-1">{label}</label>
+                <select
+                  value={val || ''}
+                  onChange={e => onChangeVal(e.target.value)}
+                  className="w-full min-h-[40px] bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs py-2 px-3 outline-none focus:border-emerald-500 text-slate-800 dark:text-slate-200"
+                >
+                  <option value="">Selecione...</option>
+                  <option value="Iniciante">Iniciante</option>
+                  <option value="Intermediário">Intermediário</option>
+                  <option value="Avançado">Avançado</option>
+                </select>
               </div>
+            );
+          }
+          return (
+            <div>
+              <label className="text-[9px] font-black text-slate-400 dark:text-slate-500 uppercase block mb-1">{label}</label>
+              <input
+                type="text"
+                value={val || ''}
+                onChange={e => onChangeVal(e.target.value)}
+                placeholder={isSalaryEv ? 'Ex: 4500,00' : 'Descrição anterior / nova'}
+                className="w-full min-h-[40px] bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs py-2 px-3 outline-none focus:border-emerald-500 text-slate-800 dark:text-slate-200"
+              />
             </div>
+          );
+        };
 
-            <div className="flex justify-end gap-2.5 mt-6 shrink-0 border-t border-slate-100 dark:border-slate-800 pt-4 bg-white dark:bg-slate-900 rounded-b-[24px]">
-              <button
-                type="button"
-                onClick={() => setEditingHistoryItem(null)}
-                className="px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-black text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-850 hover:text-slate-600 transition-all uppercase"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={isSavingHistoryItem}
-                onClick={() => handleSaveHistoryItem(editingHistoryItem)}
-                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-sm disabled:opacity-50 disabled:cursor-not-allowed transition-all uppercase flex items-center gap-1.5"
-              >
-                {isSavingHistoryItem && <Loader2 size={12} className="animate-spin" />}
-                Salvar Evento
-              </button>
+        return (
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[80] flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 rounded-[24px] border border-slate-200 dark:border-slate-800 shadow-2xl w-full max-w-md max-h-[90vh] overflow-y-auto p-5 sm:p-6 animate-in fade-in zoom-in-95 duration-200 flex flex-col">
+              <h4 className="text-sm font-black uppercase tracking-wider text-slate-900 dark:text-white mb-4 shrink-0">
+                {editingHistoryItem.id ? 'Editar Evento do Histórico' : 'Registrar Evolução / Alteração'}
+              </h4>
+              
+              <div className="space-y-4">
+                <div>
+                  <label className="text-[9px] font-black text-slate-400 dark:text-slate-500 uppercase block mb-1">Tipo de Alteração</label>
+                  <select
+                    value={currentEvType}
+                    onChange={e =>
+                      setEditingHistoryItem(prev => ({
+                        ...prev,
+                        event_type: e.target.value,
+                        previous_value: '',
+                        new_value: '',
+                      }))
+                    }
+                    className="w-full min-h-[40px] bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs py-2 px-3 outline-none focus:border-emerald-500 transition-colors text-slate-800 dark:text-slate-200"
+                  >
+                    <option value={isPJ ? 'Honorários' : 'Remuneração'}>
+                      {isPJ ? 'Honorários (Reajuste / Aditivo)' : 'Remuneração (Reajuste Salarial)'}
+                    </option>
+                    <option value={isPJ ? 'Escopo' : 'Função'}>
+                      {isPJ ? 'Escopo (Objeto Contratual)' : 'Função / Cargo'}
+                    </option>
+                    <option value="Camada">Camada (Estratégico / Tático / Operacional)</option>
+                    <option value="Nível">Nível (I / II / III)</option>
+                    <option value="Grau">Grau (Iniciante / Intermediário / Avançado)</option>
+                    <option value="Setor">Setor / Departamento</option>
+                    <option value="Outro">Outro</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[9px] font-black text-slate-400 dark:text-slate-500 uppercase block mb-1">Data da Alteração (Competência no Gráfico)</label>
+                  <input
+                    type="date"
+                    value={editingHistoryItem.change_date || ''}
+                    onChange={e => setEditingHistoryItem(prev => ({ ...prev, change_date: e.target.value }))}
+                    className="w-full min-h-[40px] bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs py-2 px-3 outline-none focus:border-emerald-500 transition-colors text-slate-800 dark:text-slate-200"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {renderDeParaControl(
+                    isSalaryEv ? 'Valor Anterior (De R$)' : 'Valor Anterior (De)',
+                    editingHistoryItem.previous_value,
+                    (v) => setEditingHistoryItem(prev => ({ ...prev, previous_value: v }))
+                  )}
+                  {renderDeParaControl(
+                    isSalaryEv ? 'Novo Valor (Para R$)' : 'Novo Valor (Para)',
+                    editingHistoryItem.new_value,
+                    (v) => setEditingHistoryItem(prev => ({ ...prev, new_value: v }))
+                  )}
+                </div>
+
+                <div>
+                  <label className="text-[9px] font-black text-slate-400 dark:text-slate-500 uppercase block mb-1">Observações / Descrição</label>
+                  <textarea
+                    value={editingHistoryItem.observations || ''}
+                    onChange={e => setEditingHistoryItem(prev => ({ ...prev, observations: e.target.value }))}
+                    placeholder="Ex: Reajuste anual aprovado pela diretoria ou promoção para camada Tático"
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs py-2 px-3.5 outline-none focus:border-emerald-500 transition-colors text-slate-800 dark:text-slate-200 h-20 resize-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2.5 mt-6 shrink-0 border-t border-slate-100 dark:border-slate-800 pt-4 bg-white dark:bg-slate-900 rounded-b-[24px]">
+                <button
+                  type="button"
+                  onClick={() => setEditingHistoryItem(null)}
+                  className="min-h-[44px] px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-black text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-850 hover:text-slate-600 transition-all uppercase cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingHistoryItem}
+                  onClick={() => handleSaveHistoryItem(editingHistoryItem)}
+                  className="min-h-[44px] px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-sm disabled:opacity-50 disabled:cursor-not-allowed transition-all uppercase flex items-center gap-1.5 cursor-pointer"
+                >
+                  {isSavingHistoryItem && <Loader2 size={12} className="animate-spin" />}
+                  Salvar Evento
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Modal de Detalhamento por Verbas */}
       {verbaDetailModal && (

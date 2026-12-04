@@ -19,6 +19,10 @@ interface HistoryItem {
   employee_id?: string;
   event_type: string;
   change_date: string;
+  old_salary?: number | null;
+  new_salary?: number | null;
+  old_role?: string | null;
+  new_role?: string | null;
   previous_value?: string;
   new_value?: string;
   observations?: string;
@@ -85,8 +89,20 @@ export function ProfileExportModal({
     if (!isUnifiedExport && previousProfile && profile.id) {
       return history.filter(h => h.employee_id === profile.id);
     }
+    if (isUnifiedExport && previousHistory && previousHistory.length > 0) {
+      const seen = new Set<string>();
+      const merged: HistoryItem[] = [];
+      for (const item of [...history, ...previousHistory]) {
+        const key = item.id || `${item.change_date}-${item.event_type}-${item.observations || ''}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          merged.push(item);
+        }
+      }
+      return merged;
+    }
     return history;
-  }, [history, isUnifiedExport, previousProfile, profile.id]);
+  }, [history, previousHistory, isUnifiedExport, previousProfile, profile.id]);
 
   // Seleção Módulos/Abas do Cadastro
   const [includePersonal, setIncludePersonal] = useState(!initialOnlyCosts);
@@ -415,6 +431,7 @@ export function ProfileExportModal({
         sortedCosts,
         costTotals,
         includeCostsChart,
+        history: effectiveHistory,
         companyLogoUrl,
       });
 

@@ -1,10 +1,21 @@
 import type { Employee, MonthlyCost } from '@/types/loans';
+import {
+  buildCompetenciaMilestoneMap,
+  formatHistoryEventDisplayType,
+  hydrateHistoryRowFromDb,
+  MILESTONE_VISUALS,
+  type CompetenciaMilestoneSummary,
+} from './people-history-milestones.service';
 
 export interface ProfilePdfHistoryItem {
   id?: string;
   employee_id?: string;
   event_type: string;
   change_date: string;
+  old_salary?: number | null;
+  new_salary?: number | null;
+  old_role?: string | null;
+  new_role?: string | null;
   previous_value?: string;
   new_value?: string;
   observations?: string;
@@ -77,6 +88,7 @@ export interface ProfileAuditPdfParams {
   sortedCosts: MonthlyCost[];
   costTotals: ProfilePdfCostTotals | null;
   includeCostsChart: boolean;
+  history?: ProfilePdfHistoryItem[];
   companyLogoUrl?: string | null;
   generatedAt?: Date;
 }
@@ -426,7 +438,8 @@ export function resolveProfilePdfIdentity(profile: Partial<Employee> | null | un
 
 function buildEvolutionSvgChart(
   sortedCosts: MonthlyCost[],
-  config: { minWidth: number; barMaxH: number; baseY: number; svgH: number; topY: number; xOffset: number }
+  config: { minWidth: number; barMaxH: number; baseY: number; svgH: number; topY: number; xOffset: number },
+  milestoneMap: Record<string, CompetenciaMilestoneSummary> = {}
 ): string {
   if (!sortedCosts || sortedCosts.length === 0) return '';
   const maxCost = Math.max(
@@ -434,7 +447,7 @@ function buildEvolutionSvgChart(
     1
   );
   const count = sortedCosts.length;
-  const svgW = Math.max(config.minWidth, count * 22);
+  const svgW = Math.max(config.minWidth, count * 24);
   const chartW = svgW - 50;
   const slotWidth = chartW / count;
   const { barMaxH, baseY, svgH, topY, xOffset } = config;
@@ -449,7 +462,7 @@ function buildEvolutionSvgChart(
       <line x1="${xOffset - 5}" y1="${baseY}" x2="${svgW}" y2="${baseY}" stroke="#cbd5e1" stroke-width="1.5" />
       ${sortedCosts
         .map((c, idx) => {
-          const barWidth = Math.max(3, Math.min(slotWidth * 0.65, 24));
+          const barWidth = Math.max(4, Math.min(slotWidth * 0.65, 24));
           const xCenter = xOffset + idx * slotWidth + slotWidth / 2;
           const xBar = xCenter - barWidth / 2;
           const isCLT = c.vinculo_tipo === 'CLT';
@@ -458,18 +471,29 @@ function buildEvolutionSvgChart(
           const barH = hasCost ? Math.max(6, Math.round((realCost / maxCost) * barMaxH)) : 2;
           const yBar = baseY - barH;
           const yValLabel = yBar - 5;
+          const compYM = String(c.competencia || '').slice(0, 7);
+          const milestone = milestoneMap[compYM];
+          const fill = milestone ? milestone.barColor : MILESTONE_VISUALS.padrao.fill;
+          const stroke = milestone ? milestone.barStroke : MILESTONE_VISUALS.padrao.stroke;
+          const labelColor = milestone ? milestone.barStroke : '#047857';
+
           const compParts = String(c.competencia || '').split('-');
           const mLabel = `${monthsShort[parseInt(compParts[1] || '1', 10) - 1] || 'Mês'}/${(compParts[0] || '').slice(2)}`;
           const valLabel = realCost >= 1000 ? `R$ ${(realCost / 1000).toFixed(1)}k` : `R$ ${realCost.toFixed(0)}`;
           const fontSize = Math.min(8.5, Math.max(6, slotWidth * 0.45));
           let elements = '';
-          if (hasCost) {
-            elements += `<text x="${xCenter}" y="${yValLabel}" text-anchor="start" font-size="${fontSize}" font-weight="800" fill="#047857" font-family="sans-serif" transform="rotate(-90 ${xCenter} ${yValLabel})">${escapeHtml(valLabel)}</text>`;
-            elements += `<rect x="${xBar}" y="${yBar}" width="${barWidth}" height="${barH}" rx="2" fill="#10b981" stroke="#059669" stroke-width="0.5" style="-webkit-print-color-adjust: exact; print-color-adjust: exact;" />`;
-          } else {
-            elements += `<rect x="${xBar}" y="${baseY - 2}" width="${barWidth}" height="2" fill="#e2e8f0" style="-webkit-print-color-adjust: exact; print-color-adjust: exact;" />`;
+          if (milestone) {
+            elements += `<line x1="${xCenter}" y1="18" x2="${xCenter}" y2="${hasCost ? yBar : baseY - 2}" stroke="${milestone.barColor}" stroke-width="1" stroke-dasharray="2,2" opacity="0.6" />`;
+            elements += `<circle cx="${xCenter}" cy="11" r="7.5" fill="${milestone.barColor}" stroke="${milestone.barStroke}" stroke-width="1" style="-webkit-print-color-adjust: exact; print-color-adjust: exact;" />`;
+            elements += `<text x="${xCenter}" y="13.5" text-anchor="middle" font-size="6.5" font-weight="900" fill="#ffffff" font-family="sans-serif">${escapeHtml(milestone.shortCode)}</text>`;
           }
-          elements += `<text x="${xCenter}" y="${baseY + 8}" text-anchor="end" font-size="${fontSize}" font-weight="${hasCost ? '700' : '500'}" fill="${hasCost ? '#334155' : '#94a3b8'}" font-family="sans-serif" transform="rotate(-90 ${xCenter} ${baseY + 8})">${escapeHtml(mLabel)}</text>`;
+          if (hasCost) {
+            elements += `<text x="${xCenter}" y="${yValLabel}" text-anchor="start" font-size="${fontSize}" font-weight="800" fill="${labelColor}" font-family="sans-serif" transform="rotate(-90 ${xCenter} ${yValLabel})">${escapeHtml(valLabel)}</text>`;
+            elements += `<rect x="${xBar}" y="${yBar}" width="${barWidth}" height="${barH}" rx="2" fill="${fill}" stroke="${stroke}" stroke-width="${milestone ? '1' : '0.5'}" style="-webkit-print-color-adjust: exact; print-color-adjust: exact;" />`;
+          } else {
+            elements += `<rect x="${xBar}" y="${baseY - 2}" width="${barWidth}" height="2" fill="${milestone ? milestone.barColor : '#e2e8f0'}" style="-webkit-print-color-adjust: exact; print-color-adjust: exact;" />`;
+          }
+          elements += `<text x="${xCenter}" y="${baseY + 8}" text-anchor="end" font-size="${fontSize}" font-weight="${hasCost || milestone ? '700' : '500'}" fill="${milestone ? milestone.barStroke : hasCost ? '#334155' : '#94a3b8'}" font-family="sans-serif" transform="rotate(-90 ${xCenter} ${baseY + 8})">${escapeHtml(mLabel)}</text>`;
           return elements;
         })
         .join('')}
@@ -477,9 +501,92 @@ function buildEvolutionSvgChart(
   `;
 }
 
+function buildChartMilestoneLegendAndNotesHtml(
+  sortedCosts: MonthlyCost[],
+  milestoneMap: Record<string, CompetenciaMilestoneSummary>
+): string {
+  const activeMilestones = sortedCosts
+    .map((c) => milestoneMap[String(c.competencia || '').slice(0, 7)])
+    .filter((m, idx, arr): m is CompetenciaMilestoneSummary => Boolean(m) && arr.findIndex((x) => x?.competenciaYM === m.competenciaYM) === idx);
+
+  const legendItems = [
+    { fill: MILESTONE_VISUALS.padrao.fill, stroke: MILESTONE_VISUALS.padrao.stroke, code: '', label: MILESTONE_VISUALS.padrao.label },
+    { fill: MILESTONE_VISUALS.remuneracao.fill, stroke: MILESTONE_VISUALS.remuneracao.stroke, code: MILESTONE_VISUALS.remuneracao.shortCode, label: MILESTONE_VISUALS.remuneracao.label },
+    { fill: MILESTONE_VISUALS.funcao.fill, stroke: MILESTONE_VISUALS.funcao.stroke, code: MILESTONE_VISUALS.funcao.shortCode, label: MILESTONE_VISUALS.funcao.label },
+    { fill: MILESTONE_VISUALS.estrutura.fill, stroke: MILESTONE_VISUALS.estrutura.stroke, code: MILESTONE_VISUALS.estrutura.shortCode, label: MILESTONE_VISUALS.estrutura.label },
+    { fill: MILESTONE_VISUALS.multiplo.fill, stroke: MILESTONE_VISUALS.multiplo.stroke, code: MILESTONE_VISUALS.multiplo.shortCode, label: MILESTONE_VISUALS.multiplo.label },
+  ];
+
+  const legendHtml = `
+    <div style="margin-top: 8px; padding-top: 7px; border-top: 1px dashed #e2e8f0; display: flex; flex-wrap: wrap; gap: 10px; font-size: 8.5px; font-weight: 700; color: #475569; font-family: sans-serif;">
+      ${legendItems
+        .map(
+          (item) => `
+        <span style="display: inline-flex; align-items: center; gap: 4px;">
+          <span style="display: inline-flex; align-items: center; justify-content: center; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 9999px; background: ${item.fill}; border: 1px solid ${item.stroke}; color: #ffffff; font-size: 7px; font-weight: 900;">${escapeHtml(item.code)}</span>
+          <span>${escapeHtml(item.label)}</span>
+        </span>
+      `
+        )
+        .join('')}
+    </div>
+  `;
+
+  if (activeMilestones.length === 0) {
+    return legendHtml;
+  }
+
+  const notesHtml = `
+    <div style="margin-top: 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px;">
+      <div style="font-size: 8.5px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 5px; letter-spacing: 0.4px;">
+        Marcos de Evolução Sinalizados no Gráfico (${activeMilestones.length} Competência(s))
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 4px; font-size: 9px; color: #334155;">
+        ${activeMilestones
+          .map((m) =>
+            m.events
+              .map(
+                (ev) => `
+              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                <span style="display: inline-block; padding: 1px 6px; border-radius: 9999px; background: ${m.badgeBg}; color: ${m.badgeText}; border: 1px solid ${m.badgeBorder}; font-size: 8px; font-weight: 800; text-transform: uppercase;">
+                  ${escapeHtml(m.shortCode)} ${escapeHtml(m.competenciaYM)} • ${escapeHtml(ev.displayType)}
+                </span>
+                <span style="font-weight: 700; color: #0f172a;">${escapeHtml(ev.summaryText)}</span>
+                ${ev.observations && ev.observations !== ev.summaryText ? `<span style="color: #64748b;">(${escapeHtml(ev.observations)})</span>` : ''}
+              </div>
+            `
+              )
+              .join('')
+          )
+          .join('')}
+      </div>
+    </div>
+  `;
+
+  return legendHtml + notesHtml;
+}
+
+function renderCompetenciaMilestoneBadgesHtml(milestone?: CompetenciaMilestoneSummary): string {
+  if (!milestone) return '';
+  return `
+    <div style="margin-top: 3px; display: flex; flex-wrap: wrap; gap: 3px;">
+      ${milestone.events
+        .map(
+          (ev) => `
+        <span style="display: inline-block; padding: 1px 5px; border-radius: 4px; font-size: 7.5px; font-weight: 800; text-transform: uppercase; background: ${milestone.badgeBg}; color: ${milestone.badgeText}; border: 1px solid ${milestone.badgeBorder};">
+          ${escapeHtml(milestone.shortCode)} ${escapeHtml(ev.displayType)}
+        </span>
+      `
+        )
+        .join('')}
+    </div>
+  `;
+}
+
 export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): string {
-  const { profile, sortedCosts, costTotals, includeCostsChart, companyLogoUrl, generatedAt } = params;
+  const { profile, sortedCosts, costTotals, includeCostsChart, history = [], companyLogoUrl, generatedAt } = params;
   const identity = resolveProfilePdfIdentity(profile);
+  const milestoneMap = buildCompetenciaMilestoneMap(history, identity.isPJ);
   const now = generatedAt || new Date();
   const prevContrato = Number(profile.remuneration_fixed || profile.remuneration || 0);
   const totalPrevisto = prevContrato * sortedCosts.length;
@@ -601,9 +708,10 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
       ${includeCostsChart && sortedCosts.length > 0 ? `
         <div style="margin-top: 10px; margin-bottom: 14px; background: #ffffff; border: 1px solid #cbd5e1; padding: 10px; border-radius: 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
           <div style="font-size: 10px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 8px; font-family: sans-serif;">
-            Evolução do Custo Histórico por Competência (Rótulos de Valor R$)
+            Evolução do Custo Histórico por Competência (Com Sinalização de Alterações Contratuais / Evolução)
           </div>
-          ${buildEvolutionSvgChart(sortedCosts, { minWidth: 540, barMaxH: 85, baseY: 145, svgH: 220, topY: 20, xOffset: 35 })}
+          ${buildEvolutionSvgChart(sortedCosts, { minWidth: 540, barMaxH: 85, baseY: 145, svgH: 220, topY: 26, xOffset: 35 }, milestoneMap)}
+          ${buildChartMilestoneLegendAndNotesHtml(sortedCosts, milestoneMap)}
         </div>
       ` : ''}
 
@@ -636,9 +744,14 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
                 ? c.valor_ajuda_custo || 0
                 : (c.valor_vr || 0) + (c.valor_vt || 0) + (c.valor_cesta || 0) + (c.valor_ajuda_custo || 0) + (c.valor_fgts || 0);
               const varTotal = (c.valor_bonus || 0) + (c.valor_comissao || 0);
+              const compYM = String(c.competencia || '').slice(0, 7);
+              const rowMilestone = milestoneMap[compYM];
               return `
                 <tr>
-                  <td><strong>${escapeHtml(c.competencia.slice(0, 7))}</strong></td>
+                  <td>
+                    <strong>${escapeHtml(compYM)}</strong>
+                    ${renderCompetenciaMilestoneBadgesHtml(rowMilestone)}
+                  </td>
                   <td>${escapeHtml(c.vinculo_tipo)}</td>
                   <td>
                     <span class="badge-source" style="background: ${badgeOrigem.bg}; color: ${badgeOrigem.color}; border-color: ${badgeOrigem.border};">
@@ -712,6 +825,7 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
 
   const identity = resolveProfilePdfIdentity(profile);
   const isPJ = identity.isPJ;
+  const milestoneMap = buildCompetenciaMilestoneMap(history, isPJ);
   const now = generatedAt || new Date();
 
   const headerLeftHtml = isPJ
@@ -969,28 +1083,33 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
         <div class="section-title">6. Tempo de Serviços e Histórico de Alterações</div>
         <table>
           <thead>
-            <tr><th>Data</th><th>Evento</th><th>Anterior</th><th>Novo Valor</th><th>Observações</th></tr>
+            <tr><th>Data</th><th>Evento</th><th>Anterior (De)</th><th>Novo Valor (Para)</th><th>Observações</th></tr>
           </thead>
           <tbody>
             ${history
-              .map((h) => {
-                const evType =
-                  h.event_type === 'Cargo' || h.event_type?.toLowerCase().includes('função')
-                    ? 'Escopo'
-                    : h.event_type === 'Remuneração'
-                      ? 'Honorários'
-                      : h.event_type;
+              .map((rawH) => {
+                const h = hydrateHistoryRowFromDb(rawH);
+                const evType = formatHistoryEventDisplayType(h.event_type, isPJ);
+                const ym = String(h.change_date || '').slice(0, 7);
+                const mSummary = milestoneMap[ym];
+                const badgeStyle = mSummary
+                  ? `background: ${mSummary.badgeBg}; color: ${mSummary.badgeText}; border: 1px solid ${mSummary.badgeBorder};`
+                  : `background: ${MILESTONE_VISUALS.outro.bg}; color: ${MILESTONE_VISUALS.outro.text}; border: 1px solid ${MILESTONE_VISUALS.outro.border};`;
                 const obs = (h.observations || '')
-                  .replace(/\bCargo\b/g, 'Escopo')
-                  .replace(/\bcargo\b/g, 'escopo')
-                  .replace(/\bRemuneração\b/g, 'Honorários')
-                  .replace(/\bremuneração\b/g, 'honorários');
+                  .replace(/\bCargo\b/g, isPJ ? 'Escopo' : 'Cargo')
+                  .replace(/\bcargo\b/g, isPJ ? 'escopo' : 'cargo')
+                  .replace(/\bRemuneração\b/g, isPJ ? 'Honorários' : 'Remuneração')
+                  .replace(/\bremuneração\b/g, isPJ ? 'honorários' : 'remuneração');
                 return `
                   <tr>
                     <td>${escapeHtml(formatDateBr(h.change_date))}</td>
-                    <td><strong>${escapeHtml(evType)}</strong></td>
+                    <td>
+                      <span style="display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 9px; font-weight: 800; text-transform: uppercase; ${badgeStyle}">
+                        ${escapeHtml(evType)}
+                      </span>
+                    </td>
                     <td>${escapeHtml(h.previous_value || '-')}</td>
-                    <td>${escapeHtml(h.new_value || '-')}</td>
+                    <td><strong>${escapeHtml(h.new_value || '-')}</strong></td>
                     <td>${escapeHtml(obs || '-')}</td>
                   </tr>
                 `;
@@ -1089,9 +1208,10 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
         ${options.includeCostsChart && sortedCosts.length > 0 ? `
           <div style="margin-top: 15px; margin-bottom: 16px; background: #ffffff; border: 1px solid #cbd5e1; padding: 14px; border-radius: 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
             <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 12px; font-family: sans-serif;">
-              Gráfico de Evolução do Custo Histórico por Competência (Valores e Competências em Orientação Vertical)
+              Gráfico de Evolução do Custo Histórico por Competência (Com Sinalização de Alterações)
             </div>
-            ${buildEvolutionSvgChart(sortedCosts, { minWidth: 560, barMaxH: 95, baseY: 160, svgH: 240, topY: 25, xOffset: 40 })}
+            ${buildEvolutionSvgChart(sortedCosts, { minWidth: 560, barMaxH: 95, baseY: 160, svgH: 240, topY: 28, xOffset: 40 }, milestoneMap)}
+            ${buildChartMilestoneLegendAndNotesHtml(sortedCosts, milestoneMap)}
           </div>
         ` : ''}
 
@@ -1114,9 +1234,14 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
                 const isCLT = c.vinculo_tipo === 'CLT';
                 const cReal = (c.valor_liquido || 0) + (isCLT ? c.valor_adiantamento || 0 : 0);
                 const badgeOrigem = getCostOrigemBadgeStyle(c.origem);
+                const compYM = String(c.competencia || '').slice(0, 7);
+                const rowMilestone = milestoneMap[compYM];
                 return `
                   <tr>
-                    <td><strong>${escapeHtml(c.competencia.slice(0, 7))}</strong></td>
+                    <td>
+                      <strong>${escapeHtml(compYM)}</strong>
+                      ${renderCompetenciaMilestoneBadgesHtml(rowMilestone)}
+                    </td>
                     <td>${escapeHtml(c.vinculo_tipo)}</td>
                     <td>
                       <span style="display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 9px; font-weight: 700; text-transform: uppercase; background: ${badgeOrigem.bg}; color: ${badgeOrigem.color}; border: 1px solid ${badgeOrigem.border};">

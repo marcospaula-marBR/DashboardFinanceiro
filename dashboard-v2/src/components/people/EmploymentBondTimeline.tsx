@@ -5,6 +5,8 @@ import { Building2, ArrowRight, Briefcase, UserCheck } from "lucide-react";
 interface AdditiveEvent {
   event_type: string;
   change_date: string;
+  previous_value?: string;
+  new_value?: string;
   observations?: string;
 }
 
@@ -33,14 +35,14 @@ const VINCULO_COLORS: Record<string, string> = {
   CLT: "bg-blue-100 text-blue-700 border-blue-200",
   MEI: "bg-orange-100 text-orange-700 border-orange-200",
   PJ: "bg-orange-100 text-orange-700 border-orange-200",
-  Estagiário: "bg-purple-100 text-purple-700 border-purple-200",
+  Estagiário: "bg-amber-100 text-amber-800 border-amber-200",
 };
 
 const VINCULO_DOT: Record<string, string> = {
   CLT: "bg-blue-500",
   MEI: "bg-orange-500",
   PJ: "bg-orange-500",
-  Estagiário: "bg-purple-500",
+  Estagiário: "bg-amber-500",
 };
 
 function formatDate(dateStr: string): string {
@@ -113,25 +115,44 @@ export function EmploymentBondTimeline({
   });
 
   additives
-    .filter((a) => ["Cargo", "Escopo", "Remuneração", "Honorários", "Setor"].includes(a.event_type))
+    .filter((a) =>
+      [
+        "Cargo",
+        "Função",
+        "Escopo",
+        "Remuneração",
+        "Honorários",
+        "Setor",
+        "Camada",
+        "Nível",
+        "Grau",
+        "Aditivo PJ (ZapSign)",
+        "Aditivo PJ Assinado",
+      ].includes(a.event_type)
+    )
     .forEach((a) => {
-      // Find matching aditivo document roughly by year/month if possible, or just attach the most recent one.
-      // For simplicity, we attach all "Aditivo" links to additive events, or try to match.
       const formattedType = (a.event_type === "Cargo" || a.event_type?.toLowerCase().includes("função"))
-        ? "Escopo"
-        : (a.event_type === "Remuneração" ? "Honorários" : a.event_type);
-      const formattedSub = (a.observations || "")
+        ? "Função / Escopo"
+        : (a.event_type === "Remuneração" ? "Remuneração / Honorários" : a.event_type);
+      const dePara =
+        a.previous_value && a.new_value
+          ? `De ${a.previous_value} → ${a.new_value}`
+          : a.new_value
+            ? `Para ${a.new_value}`
+            : a.previous_value
+              ? `Anterior: ${a.previous_value}`
+              : "";
+      const obsClean = (a.observations || "")
         .replace(/\bCargo\b/g, "Escopo")
-        .replace(/\bcargo\b/g, "escopo")
-        .replace(/\bRemuneração\b/g, "Honorários")
-        .replace(/\bremuneração\b/g, "honorários");
+        .replace(/\bcargo\b/g, "escopo");
+      const formattedSub = [dePara, obsClean].filter(Boolean).join(" • ");
 
       events.push({
         date: a.change_date,
         type: "additive",
-        label: `Aditivo – ${formattedType}`,
+        label: formattedType.toLowerCase().includes("aditivo") ? formattedType : `Marco – ${formattedType}`,
         sub: formattedSub,
-        documentLinks: parsedAditivos, // Will show all aditivos for now
+        documentLinks: parsedAditivos,
       });
     });
 
