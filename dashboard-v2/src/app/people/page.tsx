@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { ProfileDrawer } from "@/components/people/ProfileDrawer";
@@ -47,6 +47,20 @@ import { getPBClassification, inferEntityType } from "@/types/loans";
 import { PeopleMobileCard } from "@/components/people/PeopleMobileCard";
 import { PeopleEcosystemMap } from "@/components/people/PeopleEcosystemMap";
 import { PeopleGeoLocationMap } from "@/components/people/PeopleGeoLocationMap";
+import { PeopleDomainSubmenuGate, PeopleDomainSubmenuBar } from "@/components/people/PeopleDomainSubmenu";
+import { isPjContractProfile } from "@/services/people-profile-pdf.service";
+import {
+  canAccessEmployee,
+  coerceAllowedPeopleScope,
+  computePeopleSubmenuCounts,
+  filterEmployeesByDomainScope,
+  filterMonthlyCostsByScopedEmployees,
+  getEmployeeDomainScope,
+  parsePeopleScopeParam,
+  resolvePeopleScopePolicy,
+  toPeopleScopeQueryParam,
+  type PeopleDomainScope,
+} from "@/services/people-access-scope.service";
 
 // Custom MultiSelect Dropdown Component
 const MultiSelectDropdown = ({ 
@@ -178,36 +192,112 @@ export default function PeoplePage() {
   const [monthlyCosts, setMonthlyCosts] = useState<MonthlyCost[]>([]);
   const [allAuditIssues, setAllAuditIssues] = useState<Record<string, AuditIssue[]>>({});
 
+  // Governança & Segregação de Acesso RH (CLT/Estágio) vs. Jurídico (PJ/MEI) — pronto para Auth/RBAC
+  const scopePolicy = useMemo(() => resolvePeopleScopePolicy('admin'), []);
+  const [activeScope, setActiveScope] = useState<PeopleDomainScope | null>(() => scopePolicy.defaultScope);
+  const hasInitializedUrlScopeRef = useRef(false);
+
   // Loading / error states
   const [isLoadingEmployees, setIsLoadingEmployees] = useState(true);
   const [isLoadingCosts, setIsLoadingCosts] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const handleSelectDomainScope = (nextScope: PeopleDomainScope | null) => {
+    const targetScope = nextScope === null
+      ? (scopePolicy.canSwitchScope ? null : scopePolicy.defaultScope)
+      : coerceAllowedPeopleScope(nextScope, scopePolicy);
+
+    setActiveScope(targetScope);
+    setFilterVinculo([]);
+    setFilterEntityType([]);
+    setFilterRelationshipNature([]);
+    setFilterRegimeTributario([]);
+    setFilterInsight(null);
+    setCurrentPage(1);
+    setIsImportMenuOpen(false);
+
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (targetScope) {
+        url.searchParams.set('scope', toPeopleScopeQueryParam(targetScope));
+      } else {
+        url.searchParams.delete('scope');
+      }
+      window.history.replaceState({}, '', url.toString());
+    }
+  };
 
   useEffect(() => { 
     fetchData(); 
   }, [isTestMode]);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!hasInitializedUrlScopeRef.current) {
+      hasInitializedUrlScopeRef.current = true;
+      const params = new URLSearchParams(window.location.search);
+      const urlScope = parsePeopleScopeParam(params.get('scope'));
+      if (urlScope) {
+        const coerced = coerceAllowedPeopleScope(urlScope, scopePolicy);
+        if (coerced) setActiveScope(coerced);
+      }
+    }
+  }, [scopePolicy]);
+
+  useEffect(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const empId = params.get('employeeId');
-      if (empId && employees.some(e => e.id === empId)) {
-        setSelectedEmployee(empId);
-        setIsProfileDrawerOpen(true);
+      if (empId) {
+        const targetEmp = employees.find(e => e.id === empId);
+        if (targetEmp) {
+          const targetScope = getEmployeeDomainScope(targetEmp);
+          if (scopePolicy.allowedScopes.includes(targetScope)) {
+            setActiveScope(targetScope);
+            setSelectedEmployee(empId);
+            setIsProfileDrawerOpen(true);
+          }
+        }
       }
     }
-  }, [employees]);
+  }, [employees, scopePolicy]);
+
+  const submenuCounts = useMemo(
+    () => computePeopleSubmenuCounts(employees, scopePolicy),
+    [employees, scopePolicy]
+  );
+
+  const scopedEmployees = useMemo(
+    () => filterEmployeesByDomainScope(employees, activeScope, scopePolicy),
+    [employees, activeScope, scopePolicy]
+  );
+
+  const scopedMonthlyCosts = useMemo(
+    () => filterMonthlyCostsByScopedEmployees(monthlyCosts, scopedEmployees),
+    [monthlyCosts, scopedEmployees]
+  );
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (window as any).getPageContext = () => {
+        if (!activeScope) {
+          return {
+            pageType: 'PEOPLE_DOMAIN_SUBMENU',
+            dataSummary: 'Submenu inicial do módulo People aguardando seleção entre Quadro Interno (RH) e Contratos PJ (Jurídico).',
+            employees: [],
+            monthlyCostsSummary: null,
+          };
+        }
         return {
-          pageType: 'PEOPLE_HR',
-          dataSummary: `Informações de Recursos Humanos da Mar Brasil. Total de contratados na base: ${employees.length}.`,
-          employees: employees.map(e => ({
+          pageType: activeScope === 'juridico_pj' ? 'PEOPLE_JURIDICO_PJ' : 'PEOPLE_RH_CLT',
+          domainScope: activeScope,
+          dataSummary: activeScope === 'juridico_pj'
+            ? `Gestão Jurídica de Contratos PJ/MEI da Mar Brasil. Total de empresas contratadas no escopo: ${scopedEmployees.length}.`
+            : `Gestão de Recursos Humanos (CLT e Estágio) da Mar Brasil. Total de colaboradores no escopo: ${scopedEmployees.length}.`,
+          employees: scopedEmployees.map(e => ({
             id: e.id,
-            name: e.name,
+            name: activeScope === 'juridico_pj' ? (e.corporate_name || e.pj_type || e.name) : e.name,
             company: e.company,
             linkType: e.linkType,
             status: e.status,
@@ -220,7 +310,7 @@ export default function PeoplePage() {
             remuneration_commission: showValues ? e.remuneration_commission : '••••••',
             balance: showValues ? e.balance : '••••••'
           })),
-          monthlyCostsSummary: buildCompactExecutiveContext(monthlyCosts, employees, showValues)
+          monthlyCostsSummary: buildCompactExecutiveContext(scopedMonthlyCosts, scopedEmployees, showValues)
         };
       };
     }
@@ -230,7 +320,7 @@ export default function PeoplePage() {
         delete (window as any).getPageContext;
       }
     };
-  }, [employees, monthlyCosts, showValues]);
+  }, [activeScope, scopedEmployees, scopedMonthlyCosts, showValues]);
 
   // Reset pagination when filter values change
   useEffect(() => {
@@ -291,15 +381,18 @@ export default function PeoplePage() {
     const activeFiltered = filteredEmployees.filter(e => e.status !== 'Inativo');
     
     // CLT/Estágio Físicos
-    const cltList = activeFiltered.filter(e => {
+    const cltList = activeFiltered.filter(e => !isPjContractProfile(e));
+    const onlyCltCount = cltList.filter(e => {
       const lk = (e.linkType || '').toLowerCase();
-      const isEstagio = lk.includes('estag') || lk.includes('estág');
-      return !isExternalEntity(inferEntityType(e)) && (e.linkType === 'CLT' || e.linkType === 'Estagiário' || isEstagio);
-    });
+      return !lk.includes('estag') && !lk.includes('estág');
+    }).length;
+    const estagioCount = cltList.length - onlyCltCount;
     const cltCount = cltList.length;
     
     // PJ / Externos
-    const pjList = activeFiltered.filter(e => isExternalEntity(inferEntityType(e)));
+    const pjList = activeFiltered.filter(e => isPjContractProfile(e));
+    const meiCount = pjList.filter(e => (e.linkType || '').toUpperCase().includes('MEI') || (e.tax_regime || '').toUpperCase().includes('MEI')).length;
+    const otherPjCount = pjList.length - meiCount;
     const pjCount = pjList.length;
     
     // Custo CLT (Fixo + Bônus + Comissões)
@@ -351,7 +444,11 @@ export default function PeoplePage() {
     return {
       totalCount: activeFiltered.length,
       cltCount,
+      onlyCltCount,
+      estagioCount,
       pjCount,
+      meiCount,
+      otherPjCount,
       cltCostFixed,
       cltCostBonus,
       cltCostTotal,
@@ -373,7 +470,7 @@ export default function PeoplePage() {
   // ⚡ Pré-indexação O(N) de custos por colaborador (elimina varreduras O(N*M) em renders/modais)
   const monthlyCostsByEmployeeMap = useMemo(() => {
     const map = new Map<string, MonthlyCost[]>();
-    for (const cost of monthlyCosts) {
+    for (const cost of scopedMonthlyCosts) {
       if (!cost.employee_id) continue;
       const list = map.get(cost.employee_id);
       if (list) {
@@ -383,7 +480,7 @@ export default function PeoplePage() {
       }
     }
     return map;
-  }, [monthlyCosts]);
+  }, [scopedMonthlyCosts]);
 
   // 💰 Custos Históricos — agrega monthlyCosts dos colaboradores filtrados via PeopleHRService.computeCostStats
   const historicalCostsSummary = useMemo(() => {
@@ -422,10 +519,10 @@ export default function PeoplePage() {
     };
   }, [filteredEmployees, monthlyCostsByEmployeeMap]);
 
-  // Unique filter options from data
+  // Unique filter options from data (estritamente dentro do domínio ativo)
   const setores = useMemo(() => {
     const s = new Set(
-      employees
+      scopedEmployees
         .map(e => e.department)
         .filter(Boolean)
         .map(d => {
@@ -434,17 +531,17 @@ export default function PeoplePage() {
         })
     );
     return Array.from(s).sort() as string[];
-  }, [employees]);
+  }, [scopedEmployees]);
 
   const graus = useMemo(() => {
     const defaultGraus = ['I', 'II', 'III'];
-    const s = new Set([...defaultGraus, ...employees.map(e => e.grau).filter(Boolean) as string[]]);
+    const s = new Set([...defaultGraus, ...scopedEmployees.map(e => e.grau).filter(Boolean) as string[]]);
     return Array.from(s).sort();
-  }, [employees]);
+  }, [scopedEmployees]);
 
-  // Base filtering logic
+  // Base filtering logic (aplica filtros somente sobre scopedEmployees)
   const baseFilteredEmployees = useMemo(() => {
-    let result = [...employees];
+    let result = [...scopedEmployees];
     const explicitlyShowingInativos = filterStatus.includes('Inativo');
     if (!showInativos && !explicitlyShowingInativos) {
        result = result.filter(e => e.status !== 'Inativo');
@@ -575,7 +672,7 @@ export default function PeoplePage() {
     
     return result;
   }, [
-    employees, filterSearch, filterEmpresa, filterStatus, filterVinculo, filterSetor, filterGrau,
+    scopedEmployees, filterSearch, filterEmpresa, filterStatus, filterVinculo, filterSetor, filterGrau,
     filterTerceirizado, filterLocalPrestacao, filterRegimeTributario,
     filterEntityType, filterRelationshipNature, filterLevel, filterQuality, filterHasPbId, filterBpr,
     showInativos
@@ -745,6 +842,7 @@ export default function PeoplePage() {
   }, [baseFilteredEmployees, noRaiseMonths, noPromoMonths, noGradeMonths, noNivelMonths]);
 
   const handleOpenSinglePdfExport = async (emp: Employee) => {
+    if (!canAccessEmployee(emp, activeScope, scopePolicy)) return;
     setExportTargetEmp(emp);
     setExportTargetHistory([]);
     setExportTargetBonds([]);
@@ -760,7 +858,9 @@ export default function PeoplePage() {
         const prevId = fullProfile.linked_previous_employee_id || fullProfile.metadata?.linked_previous_employee_id;
         if (prevId) {
           const prevProf = await PeopleService.getEmployeeProfile(prevId, isTestMode);
-          if (prevProf) setExportTargetPrevProfile(prevProf);
+          if (prevProf && scopePolicy.allowedScopes.includes(getEmployeeDomainScope(prevProf))) {
+            setExportTargetPrevProfile(prevProf);
+          }
         }
       }
       if (hist) setExportTargetHistory(hist);
@@ -771,6 +871,8 @@ export default function PeoplePage() {
   };
 
   const handleEmployeeClick = (employeeId: string, initialTab?: 'pessoal' | 'endereco' | 'complementar' | 'fichaExecutiva' | 'trajetoria' | 'custo' | 'auditoria' | 'acessos') => {
+    const targetEmp = employees.find(e => e.id === employeeId);
+    if (targetEmp && !canAccessEmployee(targetEmp, activeScope, scopePolicy)) return;
     setSelectedEmployee(employeeId);
     setDrawerInitialTab(initialTab || 'pessoal');
     setIsProfileDrawerOpen(true);
@@ -809,6 +911,17 @@ export default function PeoplePage() {
     }
   };
 
+  if (!activeScope) {
+    return (
+      <PeopleDomainSubmenuGate
+        policy={scopePolicy}
+        counts={submenuCounts}
+        isLoading={isLoadingEmployees}
+        onSelectScope={handleSelectDomainScope}
+      />
+    );
+  }
+
   return (
     <div className="flex h-screen bg-slate-100 overflow-hidden font-sans">
       {/* ── LEFT SIDEBAR (Dark Navy) ── */}
@@ -840,23 +953,10 @@ export default function PeoplePage() {
               <input
                 value={filterSearch}
                 onChange={e => setFilterSearch(e.target.value)}
-                placeholder="Representante, escopo, CNPJ..."
+                placeholder={activeScope === 'juridico_pj' ? 'Razão social, CNPJ, resp. legal...' : 'Nome, CPF, cargo...'}
                 className="w-full pl-9 pr-3 py-2 text-xs bg-slate-800 border border-slate-700 rounded-xl outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 text-white placeholder-slate-500 transition-all"
               />
             </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-[9px] font-bold text-slate-500 uppercase tracking-wider block">Tipo de Entidade</label>
-            <MultiSelectDropdown
-              value={filterEntityType}
-              onChange={setFilterEntityType}
-              placeholder="Todos os Perfis"
-              options={[
-                { label: 'Pessoa Física (PF Interno)', value: 'internal_person' },
-                { label: 'Pessoa Jurídica (PJ/Parceiros)', value: 'legal_entity' }
-              ]}
-            />
           </div>
 
           <div className="space-y-1.5">
@@ -865,11 +965,16 @@ export default function PeoplePage() {
               value={filterRelationshipNature}
               onChange={setFilterRelationshipNature}
               placeholder="Todas as Naturezas"
-              options={[
-                { label: 'CLT', value: 'CLT' },
-                { label: 'PJ-MEI', value: 'PJ-MEI' },
-                { label: 'PJ-Simples', value: 'PJ-Simples' }
-              ]}
+              options={
+                activeScope === 'juridico_pj'
+                  ? [
+                      { label: 'PJ-MEI', value: 'PJ-MEI' },
+                      { label: 'PJ-Simples', value: 'PJ-Simples' }
+                    ]
+                  : [
+                      { label: 'CLT', value: 'CLT' }
+                    ]
+              }
             />
           </div>
 
@@ -967,11 +1072,17 @@ export default function PeoplePage() {
               value={filterVinculo}
               onChange={setFilterVinculo}
               placeholder="Todos os Regimes"
-              options={[
-                { label: 'CLT', value: 'CLT' },
-                { label: 'PJ', value: 'PJ' },
-                { label: 'Estagiário', value: 'Estagiário' }
-              ]}
+              options={
+                activeScope === 'juridico_pj'
+                  ? [
+                      { label: 'PJ', value: 'PJ' },
+                      { label: 'MEI', value: 'MEI' }
+                    ]
+                  : [
+                      { label: 'CLT', value: 'CLT' },
+                      { label: 'Estagiário', value: 'Estagiário' }
+                    ]
+              }
             />
           </div>
 
@@ -990,20 +1101,22 @@ export default function PeoplePage() {
             />
           </div>
 
-          <div className="space-y-1.5">
-            <label className="text-[9px] font-bold text-slate-500 uppercase tracking-wider block">Regime Tributário</label>
-            <MultiSelectDropdown
-              value={filterRegimeTributario}
-              onChange={setFilterRegimeTributario}
-              placeholder="Todos os Regimes (PJ)"
-              options={[
-                { label: 'MEI', value: 'MEI' },
-                { label: 'Simples Nacional', value: 'Simples Nacional' },
-                { label: 'Lucro Presumido', value: 'Lucro Presumido' },
-                { label: 'Lucro Real', value: 'Lucro Real' }
-              ]}
-            />
-          </div>
+          {activeScope === 'juridico_pj' && (
+            <div className="space-y-1.5">
+              <label className="text-[9px] font-bold text-slate-500 uppercase tracking-wider block">Regime Tributário</label>
+              <MultiSelectDropdown
+                value={filterRegimeTributario}
+                onChange={setFilterRegimeTributario}
+                placeholder="Todos os Regimes (PJ)"
+                options={[
+                  { label: 'MEI', value: 'MEI' },
+                  { label: 'Simples Nacional', value: 'Simples Nacional' },
+                  { label: 'Lucro Presumido', value: 'Lucro Presumido' },
+                  { label: 'Lucro Real', value: 'Lucro Real' }
+                ]}
+              />
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <label className="text-[9px] font-bold text-slate-500 uppercase tracking-wider block">Setor</label>
@@ -1129,24 +1242,10 @@ export default function PeoplePage() {
                     <input
                       value={filterSearch}
                       onChange={e => setFilterSearch(e.target.value)}
-                      placeholder="Representante, escopo, CNPJ..."
+                      placeholder={activeScope === 'juridico_pj' ? 'Razão social, CNPJ, resp. legal...' : 'Nome, CPF, cargo...'}
                       className="w-full pl-9 pr-3 py-2 text-xs bg-slate-800 border border-slate-700 rounded-xl outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 text-white placeholder-slate-500 transition-all"
                     />
                   </div>
-                </div>
-
-                {/* Entity Type select */}
-                <div className="space-y-1.5">
-                  <label className="text-[9px] font-bold text-slate-500 uppercase tracking-wider block">Tipo de Entidade</label>
-                  <MultiSelectDropdown
-                    value={filterEntityType}
-                    onChange={setFilterEntityType}
-                    placeholder="Todos os Perfis"
-                    options={[
-                      { label: 'Pessoa Física (PF Interno)', value: 'internal_person' },
-                      { label: 'Pessoa Jurídica (PJ/Parceiros)', value: 'legal_entity' }
-                    ]}
-                  />
                 </div>
 
                 {/* Relationship Nature select */}
@@ -1156,11 +1255,16 @@ export default function PeoplePage() {
                     value={filterRelationshipNature}
                     onChange={setFilterRelationshipNature}
                     placeholder="Todas as Naturezas"
-                    options={[
-                      { label: 'CLT', value: 'CLT' },
-                      { label: 'PJ-MEI', value: 'PJ-MEI' },
-                      { label: 'PJ-Simples', value: 'PJ-Simples' }
-                    ]}
+                    options={
+                      activeScope === 'juridico_pj'
+                        ? [
+                            { label: 'PJ-MEI', value: 'PJ-MEI' },
+                            { label: 'PJ-Simples', value: 'PJ-Simples' }
+                          ]
+                        : [
+                            { label: 'CLT', value: 'CLT' }
+                          ]
+                    }
                   />
                 </div>
 
@@ -1408,16 +1512,18 @@ export default function PeoplePage() {
               <MapPin size={14} /> Postos &amp; Rotas
             </button>
 
-            {/* Redirect button to the separate Consignado Loans Page */}
-            <Link
-              href="/emprestimos"
-              className="flex items-center gap-1.5 px-4 py-2 border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase"
-              title="Ir para a página de Empréstimos Consignados"
-            >
-              <HandCoins size={14} /> Empréstimos
-            </Link>
+            {/* Redirect button to the separate Consignado Loans Page (somente RH CLT) */}
+            {activeScope === 'rh_clt' && (
+              <Link
+                href="/emprestimos"
+                className="flex items-center gap-1.5 px-4 py-2 border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase"
+                title="Ir para a página de Empréstimos Consignados"
+              >
+                <HandCoins size={14} /> Empréstimos
+              </Link>
+            )}
 
-            {/* Botão Exportar Lote PDF ao lado do botão Empréstimos */}
+            {/* Botão Exportar Lote PDF */}
             <button
               onClick={() => setIsBatchPdfModalOpen(true)}
               className="flex items-center gap-1.5 px-4 py-2 border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase shadow-sm"
@@ -1426,14 +1532,16 @@ export default function PeoplePage() {
               <FileText size={15} /> Gerar Relatórios
             </button>
 
-            {/* BOTÃO ATALHO: TERCEIRIZAÇÃO */}
-            <button
-              onClick={() => setIsOutsourcingModalOpen(true)}
-              className="flex items-center gap-1.5 px-4 py-2 border border-slate-300 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase shadow-md"
-              title="Gestão & Apuração de Terceirização (Custos, Empréstimos e Repasses)"
-            >
-              <Building2 size={15} /> Terceirização
-            </button>
+            {/* BOTÃO ATALHO: TERCEIRIZAÇÃO (somente Jurídico PJ) */}
+            {activeScope === 'juridico_pj' && (
+              <button
+                onClick={() => setIsOutsourcingModalOpen(true)}
+                className="flex items-center gap-1.5 px-4 py-2 border border-slate-300 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase shadow-md"
+                title="Gestão & Apuração de Terceirização (Custos, Empréstimos e Repasses)"
+              >
+                <Building2 size={15} /> Terceirização
+              </button>
+            )}
 
             {/* BOTÃO ATALHO: BPR (BÔNUS POR PARTICIPAÇÃO NOS RESULTADOS) */}
             <button
@@ -1467,49 +1575,55 @@ export default function PeoplePage() {
                     </div>
                     
                     {/* Option: Importar Planilha CLT */}
-                    <button
-                      onClick={() => {
-                        setIsImportMenuOpen(false);
-                        setIsCltImportModalOpen(true);
-                      }}
-                      className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-50 hover:text-emerald-700 flex items-center gap-2.5 transition-colors"
-                    >
-                      <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <div>
-                        <div className="font-extrabold">Importar Planilha CLT</div>
-                        <div className="text-[10px] text-slate-400 font-normal">Holerites, Valores e Rescisões (.xlsx / .csv)</div>
-                      </div>
-                    </button>
+                    {activeScope === 'rh_clt' && (
+                      <button
+                        onClick={() => {
+                          setIsImportMenuOpen(false);
+                          setIsCltImportModalOpen(true);
+                        }}
+                        className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-50 hover:text-emerald-700 flex items-center gap-2.5 transition-colors"
+                      >
+                        <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <div>
+                          <div className="font-extrabold">Importar Planilha CLT</div>
+                          <div className="text-[10px] text-slate-400 font-normal">Holerites, Valores e Rescisões (.xlsx / .csv)</div>
+                        </div>
+                      </button>
+                    )}
 
                     {/* Option: Importar Dianna (PJ) */}
-                    <button
-                      onClick={() => {
-                        setIsImportMenuOpen(false);
-                        setIsPjImportModalOpen(true);
-                      }}
-                      className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-50 hover:text-teal-700 flex items-center gap-2.5 transition-colors"
-                    >
-                      <Building2 className="w-4 h-4 text-teal-600 shrink-0" />
-                      <div>
-                        <div className="font-extrabold">Importar Dianna (PJ)</div>
-                        <div className="text-[10px] text-slate-400 font-normal">Fixo, Bônus, Comissões e Glosas (.xlsx)</div>
-                      </div>
-                    </button>
+                    {activeScope === 'juridico_pj' && (
+                      <button
+                        onClick={() => {
+                          setIsImportMenuOpen(false);
+                          setIsPjImportModalOpen(true);
+                        }}
+                        className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-50 hover:text-teal-700 flex items-center gap-2.5 transition-colors"
+                      >
+                        <Building2 className="w-4 h-4 text-teal-600 shrink-0" />
+                        <div>
+                          <div className="font-extrabold">Importar Dianna (PJ)</div>
+                          <div className="text-[10px] text-slate-400 font-normal">Fixo, Bônus, Comissões e Glosas (.xlsx)</div>
+                        </div>
+                      </button>
+                    )}
 
                     {/* Option: Importar Dianna (CLT) */}
-                    <button
-                      onClick={() => {
-                        setIsImportMenuOpen(false);
-                        setIsDiannaBatchModalOpen(true);
-                      }}
-                      className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-50 hover:text-amber-700 flex items-center gap-2.5 transition-colors"
-                    >
-                      <Database className="w-4 h-4 text-amber-600 shrink-0" />
-                      <div>
-                        <div className="font-extrabold">Importar Dianna (CLT)</div>
-                        <div className="text-[10px] text-slate-400 font-normal">Base Legada e Histórico CLT Nova</div>
-                      </div>
-                    </button>
+                    {activeScope === 'rh_clt' && (
+                      <button
+                        onClick={() => {
+                          setIsImportMenuOpen(false);
+                          setIsDiannaBatchModalOpen(true);
+                        }}
+                        className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-50 hover:text-amber-700 flex items-center gap-2.5 transition-colors"
+                      >
+                        <Database className="w-4 h-4 text-amber-600 shrink-0" />
+                        <div>
+                          <div className="font-extrabold">Importar Dianna (CLT)</div>
+                          <div className="text-[10px] text-slate-400 font-normal">Base Legada e Histórico CLT Nova</div>
+                        </div>
+                      </button>
+                    )}
 
                     {/* Option: Replicar Competência em Lote */}
                     <button
@@ -1517,33 +1631,37 @@ export default function PeoplePage() {
                         setIsImportMenuOpen(false);
                         setIsBatchReplicateModalOpen(true);
                       }}
-                      className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-50 hover:text-indigo-700 flex items-center gap-2.5 transition-colors border-t border-slate-100"
+                      className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-50 hover:text-teal-700 flex items-center gap-2.5 transition-colors border-t border-slate-100"
                     >
-                      <Copy className="w-4 h-4 text-indigo-600 shrink-0" />
+                      <Copy className="w-4 h-4 text-teal-600 shrink-0" />
                       <div>
                         <div className="font-extrabold">Replicar Competência em Lote</div>
                         <div className="text-[10px] text-slate-400 font-normal">Inserir novo mês com base no anterior</div>
                       </div>
                     </button>
 
-                    <div className="px-4 py-2 border-t border-slate-100 font-extrabold text-[11px] uppercase tracking-wider text-slate-400 mt-1">
-                      Arquivos PDF & Extratos
-                    </div>
+                    {activeScope === 'rh_clt' && (
+                      <>
+                        <div className="px-4 py-2 border-t border-slate-100 font-extrabold text-[11px] uppercase tracking-wider text-slate-400 mt-1">
+                          Arquivos PDF &amp; Extratos
+                        </div>
 
-                    {/* Option: Importar Folha PDF */}
-                    <button
-                      onClick={() => {
-                        setIsImportMenuOpen(false);
-                        setIsPayrollBatchModalOpen(true);
-                      }}
-                      className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-50 hover:text-slate-900 flex items-center gap-2.5 transition-colors"
-                    >
-                      <FileText className="w-4 h-4 text-slate-600 shrink-0" />
-                      <div>
-                        <div className="font-extrabold">Importar Folha (PDF)</div>
-                        <div className="text-[10px] text-slate-400 font-normal">Extrato Mensal Consolidado em Lote</div>
-                      </div>
-                    </button>
+                        {/* Option: Importar Folha PDF */}
+                        <button
+                          onClick={() => {
+                            setIsImportMenuOpen(false);
+                            setIsPayrollBatchModalOpen(true);
+                          }}
+                          className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-50 hover:text-slate-900 flex items-center gap-2.5 transition-colors"
+                        >
+                          <FileText className="w-4 h-4 text-slate-600 shrink-0" />
+                          <div>
+                            <div className="font-extrabold">Importar Folha (PDF)</div>
+                            <div className="text-[10px] text-slate-400 font-normal">Extrato Mensal Consolidado em Lote</div>
+                          </div>
+                        </button>
+                      </>
+                    )}
 
                     <div className="px-4 py-2 border-t border-slate-100 font-extrabold text-[11px] uppercase tracking-wider text-slate-400 mt-1">
                       Manutenção de Dados
@@ -1583,19 +1701,28 @@ export default function PeoplePage() {
               )}
             </div>
 
-            {/* Create new employee button */}
+            {/* Create new employee/contractor button */}
             <button
               onClick={handleCreateEmployeeClick}
               className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-md transition-all active:scale-95 shrink-0 uppercase"
             >
-              <Plus size={14} /> Adicionar
+              <Plus size={14} /> {activeScope === 'juridico_pj' ? 'Novo PJ' : 'Adicionar'}
             </button>
           </div>
         </header>
 
         {/* Content Body */}
-        <div className="p-6 max-w-[1400px] w-full mx-auto space-y-6 flex-1">
+        <div className="p-4 sm:p-6 max-w-[1400px] w-full mx-auto space-y-6 flex-1">
           
+          {/* Barra de Submenu / Alternância de Escopo RH x Jurídico */}
+          <PeopleDomainSubmenuBar
+            activeScope={activeScope}
+            policy={scopePolicy}
+            counts={submenuCounts}
+            onSelectScope={handleSelectDomainScope}
+            onReturnToMenu={() => handleSelectDomainScope(null)}
+          />
+
           {/* Error notifications */}
           {error && (
             <div className="p-4 bg-red-50 border border-red-200 rounded-2xl flex items-center gap-3 text-red-700 animate-in fade-in duration-200 shadow-sm">
@@ -1631,101 +1758,154 @@ export default function PeoplePage() {
             </div>
           )}
 
-          {/* ── 10 HR Cockpit KPI Cards ── */}
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-            <PeopleKpiCard
-              title="Integrantes Cockpit"
-              value={cockpitKpis.totalCount}
-              icon={<Users size={20} />}
-              color="slate"
-              onClick={() => { setActiveKpiMode('headcount'); setIsKpiDrawerOpen(true); }}
-              sub="Total de pessoas e entidades"
-            />
-            <PeopleKpiCard
-              title="Headcount CLT / PF"
-              value={cockpitKpis.cltCount}
-              icon={<UserCog size={20} />}
-              color="blue"
-              onClick={() => { setActiveKpiMode('headcount_clt'); setIsKpiDrawerOpen(true); }}
-              sub="Integradores internos CLT/Estágio"
-            />
-            <PeopleKpiCard
-              title="Prestadores & PJ"
-              value={cockpitKpis.pjCount}
-              icon={<Landmark size={20} />}
-              color="amber"
-              onClick={() => { setActiveKpiMode('headcount_pj'); setIsKpiDrawerOpen(true); }}
-              sub="Parceiros, fornecedores e consultores"
-            />
-            <PeopleKpiCard
-              title="Custo CLT (Mensal)"
-              value={showValues ? formatCurrency(cockpitKpis.cltCostTotal) : '••••••'}
-              icon={<Coins size={20} />}
-              color="emerald"
-              onClick={() => { setActiveKpiMode('payroll_clt'); setIsKpiDrawerOpen(true); }}
-              sub="Soma das remunerações CLT/Estágio"
-              breakdown={[
-                { label: "Fixo", value: showValues ? formatCurrency(cockpitKpis.cltCostFixed) : '••••' },
-                { label: "Bônus / Variável", value: showValues ? formatCurrency(cockpitKpis.cltCostBonus) : '••••' },
-              ]}
-            />
-            <PeopleKpiCard
-              title="Custo PJ (Mensal)"
-              value={showValues ? formatCurrency(cockpitKpis.pjCostTotal) : '••••••'}
-              icon={<Coins size={20} />}
-              color="purple"
-              onClick={() => { setActiveKpiMode('payroll_pj'); setIsKpiDrawerOpen(true); }}
-              sub="Soma dos contratos PJ/MEI ativos"
-              breakdown={[
-                { label: "Fixo", value: showValues ? formatCurrency(cockpitKpis.pjCostFixed) : '••••' },
-                { label: "Bônus / Variável", value: showValues ? formatCurrency(cockpitKpis.pjCostBonus) : '••••' },
-              ]}
-            />
-            <PeopleKpiCard
-              title="Saldo Consignado"
-              value={showValues ? formatCurrency(cockpitKpis.totalLoansDebt) : '••••••'}
-              icon={<HandCoins size={20} />}
-              color="slate"
-              onClick={() => { setActiveKpiMode('loans'); setIsKpiDrawerOpen(true); }}
-              sub="Capital ativo sob risco em empréstimos"
-            />
-            <PeopleKpiCard
-              title="Saúde Crítica"
-              value={cockpitKpis.criticalHealthCount}
-              icon={<HeartPulse size={20} />}
-              color="red"
-              onClick={() => { setActiveKpiMode('health'); setIsKpiDrawerOpen(true); }}
-              sub="Cadastros com qualidade Crítica (<50%)"
-            />
-            <PeopleKpiCard
-              title="Alertas Auditoria"
-              value={cockpitKpis.totalAuditIssues}
-              icon={<AlertCircle size={20} />}
-              color={cockpitKpis.totalAuditIssues > 0 ? "rose" : "emerald"}
-              onClick={() => { setActiveKpiMode('audit'); setIsKpiDrawerOpen(true); }}
-              sub="Erros de datas/regime de trabalho"
-            />
-            <PeopleKpiCard
-              title="Camada"
-              value={cockpitKpis.totalCamadasCount}
-              icon={<Target size={20} />}
-              color="indigo"
-              onClick={() => { setActiveKpiMode('strategic'); setIsKpiDrawerOpen(true); }}
-              sub="Estrutura de Camadas (E, T, O)"
-              breakdown={[
-                { label: "Estratégico (E)", value: String(cockpitKpis.camadaECount) },
-                { label: "Tático (T)", value: String(cockpitKpis.camadaTCount) },
-                { label: "Operacional (O)", value: String(cockpitKpis.camadaOCount) },
-              ]}
-            />
-            <PeopleKpiCard
-              title="Sem PB-ID"
-              value={cockpitKpis.noPbIdCount}
-              icon={<ShieldAlert size={20} />}
-              color="amber"
-              onClick={() => { setActiveKpiMode('nopbid'); setIsKpiDrawerOpen(true); }}
-              sub="Cadastros sem ID Diana PB associado"
-            />
+          {/* ── Domain-Segregated Cockpit KPI Cards (RH vs. Jurídico) ── */}
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+            {activeScope === 'rh_clt' ? (
+              <>
+                <PeopleKpiCard
+                  title="Quadro Interno (RH)"
+                  value={cockpitKpis.totalCount}
+                  icon={<Users size={20} />}
+                  color="slate"
+                  onClick={() => { setActiveKpiMode('headcount_clt'); setIsKpiDrawerOpen(true); }}
+                  sub="Empregados CLT e Estagiários ativos"
+                  breakdown={[
+                    { label: "CLT", value: String(cockpitKpis.onlyCltCount) },
+                    { label: "Estágio", value: String(cockpitKpis.estagioCount) },
+                  ]}
+                />
+                <PeopleKpiCard
+                  title="Custo Mensal CLT/Est."
+                  value={showValues ? formatCurrency(cockpitKpis.cltCostTotal) : '••••••'}
+                  icon={<Coins size={20} />}
+                  color="emerald"
+                  onClick={() => { setActiveKpiMode('payroll_clt'); setIsKpiDrawerOpen(true); }}
+                  sub="Soma das remunerações e bolsas ativas"
+                  breakdown={[
+                    { label: "Fixo", value: showValues ? formatCurrency(cockpitKpis.cltCostFixed) : '••••' },
+                    { label: "Bônus / Variável", value: showValues ? formatCurrency(cockpitKpis.cltCostBonus) : '••••' },
+                  ]}
+                />
+                <PeopleKpiCard
+                  title="Saldo Consignado"
+                  value={showValues ? formatCurrency(cockpitKpis.totalLoansDebt) : '••••••'}
+                  icon={<HandCoins size={20} />}
+                  color="slate"
+                  onClick={() => { setActiveKpiMode('loans'); setIsKpiDrawerOpen(true); }}
+                  sub="Capital ativo em empréstimos internos"
+                />
+                <PeopleKpiCard
+                  title="Camada"
+                  value={cockpitKpis.totalCamadasCount}
+                  icon={<Target size={20} />}
+                  color="blue"
+                  onClick={() => { setActiveKpiMode('strategic'); setIsKpiDrawerOpen(true); }}
+                  sub="Estrutura de Camadas (E, T, O)"
+                  breakdown={[
+                    { label: "Estratégico (E)", value: String(cockpitKpis.camadaECount) },
+                    { label: "Tático (T)", value: String(cockpitKpis.camadaTCount) },
+                    { label: "Operacional (O)", value: String(cockpitKpis.camadaOCount) },
+                  ]}
+                />
+                <PeopleKpiCard
+                  title="Saúde Crítica"
+                  value={cockpitKpis.criticalHealthCount}
+                  icon={<HeartPulse size={20} />}
+                  color="red"
+                  onClick={() => { setActiveKpiMode('health'); setIsKpiDrawerOpen(true); }}
+                  sub="Cadastros com qualidade Crítica (<50%)"
+                />
+                <PeopleKpiCard
+                  title="Alertas Auditoria"
+                  value={cockpitKpis.totalAuditIssues}
+                  icon={<AlertCircle size={20} />}
+                  color={cockpitKpis.totalAuditIssues > 0 ? "rose" : "emerald"}
+                  onClick={() => { setActiveKpiMode('audit'); setIsKpiDrawerOpen(true); }}
+                  sub="Erros de datas/regime de trabalho"
+                />
+                <PeopleKpiCard
+                  title="Sem PB-ID"
+                  value={cockpitKpis.noPbIdCount}
+                  icon={<ShieldAlert size={20} />}
+                  color="amber"
+                  onClick={() => { setActiveKpiMode('nopbid'); setIsKpiDrawerOpen(true); }}
+                  sub="Cadastros sem ID Diana PB associado"
+                />
+              </>
+            ) : (
+              <>
+                <PeopleKpiCard
+                  title="Empresas Contratadas (PJ)"
+                  value={cockpitKpis.pjCount}
+                  icon={<Landmark size={20} />}
+                  color="teal"
+                  onClick={() => { setActiveKpiMode('headcount_pj'); setIsKpiDrawerOpen(true); }}
+                  sub="CNPJs contratados ativos no escopo"
+                  breakdown={[
+                    { label: "MEI", value: String(cockpitKpis.meiCount) },
+                    { label: "Demais PJ", value: String(cockpitKpis.otherPjCount) },
+                  ]}
+                />
+                <PeopleKpiCard
+                  title="Honorários PJ (Mensal)"
+                  value={showValues ? formatCurrency(cockpitKpis.pjCostTotal) : '••••••'}
+                  icon={<Coins size={20} />}
+                  color="amber"
+                  onClick={() => { setActiveKpiMode('payroll_pj'); setIsKpiDrawerOpen(true); }}
+                  sub="Soma dos contratos PJ/MEI ativos"
+                  breakdown={[
+                    { label: "Fixo", value: showValues ? formatCurrency(cockpitKpis.pjCostFixed) : '••••' },
+                    { label: "Bônus / Variável", value: showValues ? formatCurrency(cockpitKpis.pjCostBonus) : '••••' },
+                  ]}
+                />
+                <PeopleKpiCard
+                  title="Aditivos ZapSign"
+                  value={insightCounts.aditivoPendente}
+                  icon={<Clock size={20} />}
+                  color={insightCounts.aditivoOverdue > 0 ? "amber" : "emerald"}
+                  onClick={() => setFilterInsight(filterInsight === 'aditivo_pendente' ? null : 'aditivo_pendente')}
+                  isActive={filterInsight === 'aditivo_pendente'}
+                  sub={insightCounts.aditivoOverdue > 0 ? `${insightCounts.aditivoOverdue} com SLA > 5d` : "Pendentes de assinatura"}
+                />
+                <PeopleKpiCard
+                  title="Camada"
+                  value={cockpitKpis.totalCamadasCount}
+                  icon={<Target size={20} />}
+                  color="slate"
+                  onClick={() => { setActiveKpiMode('strategic'); setIsKpiDrawerOpen(true); }}
+                  sub="Estrutura de Camadas (E, T, O)"
+                  breakdown={[
+                    { label: "Estratégico (E)", value: String(cockpitKpis.camadaECount) },
+                    { label: "Tático (T)", value: String(cockpitKpis.camadaTCount) },
+                    { label: "Operacional (O)", value: String(cockpitKpis.camadaOCount) },
+                  ]}
+                />
+                <PeopleKpiCard
+                  title="Saúde Crítica"
+                  value={cockpitKpis.criticalHealthCount}
+                  icon={<HeartPulse size={20} />}
+                  color="red"
+                  onClick={() => { setActiveKpiMode('health'); setIsKpiDrawerOpen(true); }}
+                  sub="Cadastros com qualidade Crítica (<50%)"
+                />
+                <PeopleKpiCard
+                  title="Alertas Auditoria"
+                  value={cockpitKpis.totalAuditIssues}
+                  icon={<AlertCircle size={20} />}
+                  color={cockpitKpis.totalAuditIssues > 0 ? "rose" : "emerald"}
+                  onClick={() => { setActiveKpiMode('audit'); setIsKpiDrawerOpen(true); }}
+                  sub="Erros de datas/regime contratual"
+                />
+                <PeopleKpiCard
+                  title="Sem PB-ID"
+                  value={cockpitKpis.noPbIdCount}
+                  icon={<ShieldAlert size={20} />}
+                  color="amber"
+                  onClick={() => { setActiveKpiMode('nopbid'); setIsKpiDrawerOpen(true); }}
+                  sub="Contratos sem ID Diana PB associado"
+                />
+              </>
+            )}
           </div>
 
           {/* 💰 Custos Históricos — Expansível */}
@@ -2045,7 +2225,7 @@ export default function PeoplePage() {
              <div className="flex items-center justify-between gap-4">
                <div className="flex items-center gap-2">
                  <h3 className="text-sm font-black text-slate-800 uppercase tracking-wider flex items-center gap-2">
-                   <Target size={18} className="text-purple-600"/> Monitoramento de Contratos
+                   <Target size={18} className="text-teal-700"/> Monitoramento de Contratos
                  </h3>
                  {filterInsight && (
                    <button onClick={() => setFilterInsight(null)} className="ml-2 text-[10px] font-bold text-slate-500 bg-slate-100 border border-slate-200 px-3 py-1 rounded-full hover:bg-slate-200 hover:text-slate-800 transition-colors uppercase">
@@ -2110,34 +2290,40 @@ export default function PeoplePage() {
                 </div>
              </div>
 
-             <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-3 mt-2">
-               <PeopleKpiCard
-                 title="Aditivos ZapSign"
-                 value={insightCounts.aditivoPendente}
-                 icon={<Clock size={20} />}
-                 color={insightCounts.aditivoOverdue > 0 ? "amber" : "emerald"}
-                 onClick={() => setFilterInsight(filterInsight === 'aditivo_pendente' ? null : 'aditivo_pendente')}
-                 isActive={filterInsight === 'aditivo_pendente'}
-                 sub={insightCounts.aditivoOverdue > 0 ? `${insightCounts.aditivoOverdue} com SLA > 5d` : "Pendentes de assinatura"}
-               />
-               <PeopleKpiCard
-                 title="Glosa na NF"
-                 value={insightCounts.glosa}
-                 icon={<AlertCircle size={20} />}
-                 color="amber"
-                 onClick={() => setFilterInsight(filterInsight === 'glosa' ? null : 'glosa')}
-                 isActive={filterInsight === 'glosa'}
-                 sub="Divergência ou Punição"
-               />
-               <PeopleKpiCard
-                 title="Com Empréstimo"
-                 value={insightCounts.emprestimo}
-                 icon={<Coins size={20} />}
-                 color="blue"
-                 onClick={() => setFilterInsight(filterInsight === 'emprestimo' ? null : 'emprestimo')}
-                 isActive={filterInsight === 'emprestimo'}
-                 sub="Saldo devedor ativo"
-               />
+             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 mt-2">
+               {activeScope === 'juridico_pj' && (
+                 <>
+                   <PeopleKpiCard
+                     title="Aditivos ZapSign"
+                     value={insightCounts.aditivoPendente}
+                     icon={<Clock size={20} />}
+                     color={insightCounts.aditivoOverdue > 0 ? "amber" : "emerald"}
+                     onClick={() => setFilterInsight(filterInsight === 'aditivo_pendente' ? null : 'aditivo_pendente')}
+                     isActive={filterInsight === 'aditivo_pendente'}
+                     sub={insightCounts.aditivoOverdue > 0 ? `${insightCounts.aditivoOverdue} com SLA > 5d` : "Pendentes de assinatura"}
+                   />
+                   <PeopleKpiCard
+                     title="Glosa na NF"
+                     value={insightCounts.glosa}
+                     icon={<AlertCircle size={20} />}
+                     color="amber"
+                     onClick={() => setFilterInsight(filterInsight === 'glosa' ? null : 'glosa')}
+                     isActive={filterInsight === 'glosa'}
+                     sub="Divergência ou Punição"
+                   />
+                 </>
+               )}
+               {activeScope === 'rh_clt' && (
+                 <PeopleKpiCard
+                   title="Com Empréstimo"
+                   value={insightCounts.emprestimo}
+                   icon={<Coins size={20} />}
+                   color="blue"
+                   onClick={() => setFilterInsight(filterInsight === 'emprestimo' ? null : 'emprestimo')}
+                   isActive={filterInsight === 'emprestimo'}
+                   sub="Saldo devedor ativo"
+                 />
+               )}
                <PeopleKpiCard
                  title="Mesmo R$ Base"
                  value={insightCounts.aumento}
@@ -2151,7 +2337,7 @@ export default function PeoplePage() {
                  title="Mesma Camada"
                  value={insightCounts.promocao}
                  icon={<Target size={20} />}
-                 color="indigo"
+                 color="blue"
                  onClick={() => setFilterInsight(filterInsight === 'promocao' ? null : 'promocao')}
                  isActive={filterInsight === 'promocao'}
                  sub={`Há mais de ${noPromoMonths} meses`}
@@ -2169,7 +2355,7 @@ export default function PeoplePage() {
                  title="Mesmo Nível"
                  value={insightCounts.nivel}
                  icon={<Award size={20} />}
-                 color="purple"
+                 color="teal"
                  onClick={() => setFilterInsight(filterInsight === 'nivel' ? null : 'nivel')}
                  isActive={filterInsight === 'nivel'}
                  sub={`Há mais de ${noNivelMonths} meses`}
@@ -2303,8 +2489,8 @@ export default function PeoplePage() {
           ) : viewMode === 'table' ? (
             <PeopleTable
               employees={filteredEmployees}
-              allEmployees={employees}
-              monthlyCosts={monthlyCosts}
+              allEmployees={scopedEmployees}
+              monthlyCosts={scopedMonthlyCosts}
               onEdit={handleEmployeeClick}
               onDelete={(emp) => setDeleteTarget(emp)}
               onEmployeeClick={handleEmployeeClick}
@@ -2348,29 +2534,31 @@ export default function PeoplePage() {
                     <span>{expandAllCards ? 'Recolher Cards' : 'Expandir Cards'}</span>
                   </button>
 
-                  {/* Filtro Rápido: Aditivos PJ Pendentes no ZapSign */}
-                  <button
-                    type="button"
-                    onClick={() => setFilterInsight(filterInsight === 'aditivo_pendente' ? null : 'aditivo_pendente')}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 border rounded-xl text-xs font-bold transition-all active:scale-95 shrink-0 uppercase shadow-sm ${
-                      filterInsight === 'aditivo_pendente'
-                        ? 'border-amber-400 bg-amber-100 text-amber-900 font-black ring-2 ring-amber-400/30'
-                        : insightCounts.aditivoOverdue > 0
-                        ? 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800'
-                        : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-600'
-                    }`}
-                    title="Filtrar apenas colaboradores PJ com Termo Aditivo pendente de assinatura no ZapSign"
-                  >
-                    <Clock size={13} className={insightCounts.aditivoOverdue > 0 || filterInsight === 'aditivo_pendente' ? 'text-amber-600' : 'text-emerald-600'} />
-                    <span>Aditivos Pendentes ZapSign</span>
-                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-                      filterInsight === 'aditivo_pendente' || insightCounts.aditivoOverdue > 0
-                        ? 'bg-amber-600 text-white'
-                        : 'bg-slate-100 text-slate-600'
-                    }`}>
-                      {insightCounts.aditivoPendente}
-                    </span>
-                  </button>
+                  {/* Filtro Rápido: Aditivos PJ Pendentes no ZapSign (somente Jurídico PJ) */}
+                  {activeScope === 'juridico_pj' && (
+                    <button
+                      type="button"
+                      onClick={() => setFilterInsight(filterInsight === 'aditivo_pendente' ? null : 'aditivo_pendente')}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 border rounded-xl text-xs font-bold transition-all active:scale-95 shrink-0 uppercase shadow-sm ${
+                        filterInsight === 'aditivo_pendente'
+                          ? 'border-amber-400 bg-amber-100 text-amber-900 font-black ring-2 ring-amber-400/30'
+                          : insightCounts.aditivoOverdue > 0
+                          ? 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800'
+                          : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-600'
+                      }`}
+                      title="Filtrar apenas contratadas PJ com Termo Aditivo pendente de assinatura no ZapSign"
+                    >
+                      <Clock size={13} className={insightCounts.aditivoOverdue > 0 || filterInsight === 'aditivo_pendente' ? 'text-amber-600' : 'text-emerald-600'} />
+                      <span>Aditivos Pendentes ZapSign</span>
+                      <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                        filterInsight === 'aditivo_pendente' || insightCounts.aditivoOverdue > 0
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}>
+                        {insightCounts.aditivoPendente}
+                      </span>
+                    </button>
+                  )}
 
                   {/* Botão Limpar Filtros na barra superior de Cards */}
                   {hasActiveFilters && (
@@ -2457,7 +2645,7 @@ export default function PeoplePage() {
                       <PeopleMobileCard
                         key={emp.id}
                         employee={emp}
-                        allEmployees={employees}
+                        allEmployees={scopedEmployees}
                         onClick={handleEmployeeClick}
                         onEdit={handleEmployeeClick}
                         onDelete={(e) => setDeleteTarget(e)}
@@ -2531,6 +2719,7 @@ export default function PeoplePage() {
         isOpen={isProfileDrawerOpen}
         setores={setores}
         initialTab={drawerInitialTab}
+        defaultLinkType={activeScope === 'juridico_pj' ? 'PJ' : 'CLT'}
         onOpenBatchAudit={() => setIsBatchPdfModalOpen(true)}
         onOpenCompetenciasList={(empName, comp) => {
           setCompListSearch(empName || '');
@@ -2567,7 +2756,7 @@ export default function PeoplePage() {
         }}
         mode={activeKpiMode}
         employees={filteredEmployees}
-        monthlyCosts={monthlyCosts}
+        monthlyCosts={scopedMonthlyCosts}
         loanStats={loanStats}
         auditIssues={Object.fromEntries(Object.entries(allAuditIssues).filter(([id]) => filteredEmployees.some(e => e.id === id)))}
       />
@@ -2578,15 +2767,16 @@ export default function PeoplePage() {
         onSuccess={() => {
           fetchData();
         }}
-        employees={employees}
+        employees={scopedEmployees}
         isTestMode={isTestMode}
       />
 
       <BatchPdfExportModal
         isOpen={isBatchPdfModalOpen}
         onClose={() => setIsBatchPdfModalOpen(false)}
-        employees={employees}
-        allMonthlyCosts={monthlyCosts}
+        employees={scopedEmployees}
+        allMonthlyCosts={scopedMonthlyCosts}
+        domainScope={activeScope}
       />
 
       {exportTargetEmp && (
@@ -2624,13 +2814,13 @@ export default function PeoplePage() {
         onSuccess={() => {
           fetchData();
         }}
-        employees={employees}
+        employees={scopedEmployees}
       />
 
       <ClearCostHistoryModal
         isOpen={isClearCostHistoryModalOpen}
         onClose={() => setIsClearCostHistoryModalOpen(false)}
-        availableCompetencias={Array.from(new Set(monthlyCosts.map(c => c.competencia))).sort()}
+        availableCompetencias={Array.from(new Set(scopedMonthlyCosts.map(c => c.competencia))).sort()}
         onSuccess={() => {
           fetchData();
         }}
@@ -2642,7 +2832,7 @@ export default function PeoplePage() {
         onSuccess={() => {
           fetchData();
         }}
-        existingEmployees={employees}
+        existingEmployees={scopedEmployees}
       />
 
       <PjImportAuditModal
@@ -2651,7 +2841,7 @@ export default function PeoplePage() {
         onImportSuccess={() => {
           fetchData();
         }}
-        existingEmployees={employees}
+        existingEmployees={scopedEmployees}
       />
 
       <BatchReplicateCostsModal
@@ -2671,16 +2861,16 @@ export default function PeoplePage() {
       <BprCockpitModal
         isOpen={isBprModalOpen}
         onClose={() => setIsBprModalOpen(false)}
-        employees={employees}
-        monthlyCosts={monthlyCosts}
+        employees={scopedEmployees}
+        monthlyCosts={scopedMonthlyCosts}
       />
 
       <CompetenciasCostsListModal
         isOpen={isCompetenciasCostsModalOpen}
         onClose={() => setIsCompetenciasCostsModalOpen(false)}
-        employees={employees}
+        employees={scopedEmployees}
         filteredEmployees={filteredEmployees}
-        monthlyCosts={monthlyCosts}
+        monthlyCosts={scopedMonthlyCosts}
         showValues={showValues}
         initialSearch={compListSearch}
         initialCompetencia={compListCompetencia}

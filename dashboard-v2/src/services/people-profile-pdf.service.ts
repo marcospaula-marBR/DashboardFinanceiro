@@ -126,6 +126,32 @@ export interface BatchProfilesFullPdfParams {
   generatedAt?: Date;
 }
 
+export interface BatchAuditSummaryItem {
+  employee: Partial<Employee>;
+  identity: ProfilePdfIdentity;
+  costsCount: number;
+  previstoMensal: number;
+  mediaReal: number;
+  totalReal: number;
+  diff: number;
+}
+
+export interface BatchAuditPdfParams {
+  employees: Partial<Employee>[];
+  allMonthlyCosts: MonthlyCost[];
+  selectedYear: string;
+  scopeLabel?: string;
+  generatedAt?: Date;
+}
+
+export interface BatchAuditCsvParams {
+  employees: Partial<Employee>[];
+  allMonthlyCosts: MonthlyCost[];
+  selectedYear: string;
+  scopeLabel?: string;
+  generatedAt?: Date;
+}
+
 const PJ_LINK_KEYWORDS = [
   'PJ',
   'MEI',
@@ -1420,4 +1446,426 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
   `;
 
   return batchHtml;
+}
+
+function roundAuditCurrency(value: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+}
+
+export interface ComputedBatchAuditSummaries {
+  allItems: BatchAuditSummaryItem[];
+  internalItems: BatchAuditSummaryItem[];
+  pjItems: BatchAuditSummaryItem[];
+  totalPrevistoGeral: number;
+  totalRealGeral: number;
+  totalDiffGeral: number;
+  totalCompetenciasCount: number;
+}
+
+export function computeBatchAuditSummaries(
+  employees: Partial<Employee>[],
+  allMonthlyCosts: MonthlyCost[],
+  selectedYear: string
+): ComputedBatchAuditSummaries {
+  const allItems: BatchAuditSummaryItem[] = [];
+  const internalItems: BatchAuditSummaryItem[] = [];
+  const pjItems: BatchAuditSummaryItem[] = [];
+
+  let totalPrevistoGeral = 0;
+  let totalRealGeral = 0;
+  let totalCompetenciasCount = 0;
+
+  for (const emp of employees || []) {
+    const identity = resolveProfilePdfIdentity(emp);
+    const empCosts = (allMonthlyCosts || [])
+      .filter((c) => {
+        if (c.employee_id !== emp.id) return false;
+        if (selectedYear && selectedYear !== 'all') {
+          return String(c.competencia || '').startsWith(selectedYear);
+        }
+        return true;
+      })
+      .sort((a, b) => String(a.competencia || '').localeCompare(String(b.competencia || '')));
+
+    const previstoMensal = roundAuditCurrency(Number(emp.remuneration_fixed || emp.remuneration || 0));
+    const totalRealRaw = empCosts.reduce((acc, c) => {
+      const isCLT = c.vinculo_tipo === 'CLT';
+      return acc + (Number(c.valor_liquido || 0) + (isCLT ? Number(c.valor_adiantamento || 0) : 0));
+    }, 0);
+    const totalReal = roundAuditCurrency(totalRealRaw);
+    const mediaReal = empCosts.length > 0 ? roundAuditCurrency(totalReal / empCosts.length) : 0;
+    const previstoAccum = roundAuditCurrency(previstoMensal * empCosts.length);
+    const diff = roundAuditCurrency(totalReal - previstoAccum);
+
+    totalPrevistoGeral += previstoAccum;
+    totalRealGeral += totalReal;
+    totalCompetenciasCount += empCosts.length;
+
+    const item: BatchAuditSummaryItem = {
+      employee: emp,
+      identity,
+      costsCount: empCosts.length,
+      previstoMensal,
+      mediaReal,
+      totalReal,
+      diff,
+    };
+
+    allItems.push(item);
+    if (identity.isPJ) {
+      pjItems.push(item);
+    } else {
+      internalItems.push(item);
+    }
+  }
+
+  return {
+    allItems,
+    internalItems,
+    pjItems,
+    totalPrevistoGeral: roundAuditCurrency(totalPrevistoGeral),
+    totalRealGeral: roundAuditCurrency(totalRealGeral),
+    totalDiffGeral: roundAuditCurrency(totalRealGeral - totalPrevistoGeral),
+    totalCompetenciasCount,
+  };
+}
+
+function buildAuditInternalTableHtml(items: BatchAuditSummaryItem[]): string {
+  const sumReal = roundAuditCurrency(items.reduce((s, x) => s + x.totalReal, 0));
+  const sumDiff = roundAuditCurrency(items.reduce((s, x) => s + x.diff, 0));
+  const sumMonths = items.reduce((s, x) => s + x.costsCount, 0);
+
+  return `
+    <table>
+      <thead>
+        <tr>
+          <th>Colaborador</th>
+          <th>CPF</th>
+          <th>Empresa</th>
+          <th>Regime</th>
+          <th>Cargo</th>
+          <th style="text-align: right;">Previsto / Mês</th>
+          <th style="text-align: center;">Meses</th>
+          <th style="text-align: right;">Média Real</th>
+          <th style="text-align: right;">Total Real</th>
+          <th style="text-align: right;">Diferença</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${items
+          .map((item) => {
+            const emp = item.employee;
+            const cpf = (emp.document_id || '-').trim() || '-';
+            return `
+              <tr>
+                <td><strong>${escapeHtml(item.identity.headerTitle)}</strong></td>
+                <td style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8.5px;">${escapeHtml(cpf)}</td>
+                <td>${escapeHtml(emp.company || 'MarBR')}</td>
+                <td>${escapeHtml(item.identity.regimeLabel)}</td>
+                <td>${escapeHtml(emp.job_role || '-')}</td>
+                <td class="amount">${formatCurrencyBrl(item.previstoMensal)}</td>
+                <td style="text-align: center;">${item.costsCount}</td>
+                <td class="amount">${formatCurrencyBrl(item.mediaReal)}</td>
+                <td class="amount" style="color: #047857;">${formatCurrencyBrl(item.totalReal)}</td>
+                <td class="amount" style="color: ${item.diff > 0 ? '#b45309' : item.diff < 0 ? '#047857' : '#64748b'};">
+                  ${item.diff > 0 ? '+' : ''}${formatCurrencyBrl(item.diff)}
+                </td>
+              </tr>
+            `;
+          })
+          .join('')}
+      </tbody>
+      <tfoot>
+        <tr class="total-row">
+          <td colspan="6" style="text-align: right;">TOTAL CLT / ESTÁGIO (${items.length}):</td>
+          <td style="text-align: center;">${sumMonths}</td>
+          <td class="amount">-</td>
+          <td class="amount" style="color: #047857;">${formatCurrencyBrl(sumReal)}</td>
+          <td class="amount" style="color: ${sumDiff > 0 ? '#b45309' : sumDiff < 0 ? '#047857' : '#334155'};">
+            ${sumDiff > 0 ? '+' : ''}${formatCurrencyBrl(sumDiff)}
+          </td>
+        </tr>
+      </tfoot>
+    </table>
+  `;
+}
+
+function buildAuditPjTableHtml(items: BatchAuditSummaryItem[]): string {
+  const sumReal = roundAuditCurrency(items.reduce((s, x) => s + x.totalReal, 0));
+  const sumDiff = roundAuditCurrency(items.reduce((s, x) => s + x.diff, 0));
+  const sumMonths = items.reduce((s, x) => s + x.costsCount, 0);
+
+  return `
+    <table>
+      <thead>
+        <tr>
+          <th>Contratada (Razão Social)</th>
+          <th>CNPJ</th>
+          <th>Responsável Legal pelo CNPJ</th>
+          <th>Contratante</th>
+          <th>Regime</th>
+          <th>Escopo</th>
+          <th style="text-align: right;">Previsto / Mês</th>
+          <th style="text-align: center;">Meses</th>
+          <th style="text-align: right;">Média Real</th>
+          <th style="text-align: right;">Total Real</th>
+          <th style="text-align: right;">Diferença</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${items
+          .map((item) => {
+            const emp = item.employee;
+            const rep = item.identity.legalRepresentative;
+            return `
+              <tr>
+                <td><strong>${escapeHtml(item.identity.headerTitle)}</strong></td>
+                <td style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8.5px;">${escapeHtml(item.identity.cnpj || '-')}</td>
+                <td>
+                  <div style="font-weight: 700; color: #0f172a;">${escapeHtml(rep.name)}</div>
+                  ${rep.cpf ? `<div style="font-size: 8px; color: #475569; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;">CPF: ${escapeHtml(rep.cpf)}</div>` : ''}
+                </td>
+                <td>${escapeHtml(emp.company || 'MarBR')}</td>
+                <td>${escapeHtml(item.identity.regimeLabel)}</td>
+                <td>${escapeHtml(emp.job_role || '-')}</td>
+                <td class="amount">${formatCurrencyBrl(item.previstoMensal)}</td>
+                <td style="text-align: center;">${item.costsCount}</td>
+                <td class="amount">${formatCurrencyBrl(item.mediaReal)}</td>
+                <td class="amount" style="color: #0f766e;">${formatCurrencyBrl(item.totalReal)}</td>
+                <td class="amount" style="color: ${item.diff > 0 ? '#b45309' : item.diff < 0 ? '#0f766e' : '#64748b'};">
+                  ${item.diff > 0 ? '+' : ''}${formatCurrencyBrl(item.diff)}
+                </td>
+              </tr>
+            `;
+          })
+          .join('')}
+      </tbody>
+      <tfoot>
+        <tr class="total-row">
+          <td colspan="7" style="text-align: right;">TOTAL CONTRATADAS PJ / MEI (${items.length}):</td>
+          <td style="text-align: center;">${sumMonths}</td>
+          <td class="amount">-</td>
+          <td class="amount" style="color: #0f766e;">${formatCurrencyBrl(sumReal)}</td>
+          <td class="amount" style="color: ${sumDiff > 0 ? '#b45309' : sumDiff < 0 ? '#0f766e' : '#334155'};">
+            ${sumDiff > 0 ? '+' : ''}${formatCurrencyBrl(sumDiff)}
+          </td>
+        </tr>
+      </tfoot>
+    </table>
+  `;
+}
+
+export function buildBatchAuditPdfHtml(params: BatchAuditPdfParams): string {
+  const { employees, allMonthlyCosts, selectedYear, scopeLabel, generatedAt } = params;
+  const now = generatedAt || new Date();
+  const summary = computeBatchAuditSummaries(employees, allMonthlyCosts, selectedYear);
+
+  const isOnlyPj = summary.pjItems.length > 0 && summary.internalItems.length === 0;
+  const isOnlyInternal = summary.internalItems.length > 0 && summary.pjItems.length === 0;
+  const isMixed = summary.internalItems.length > 0 && summary.pjItems.length > 0;
+
+  const docTitle = isOnlyPj
+    ? 'Auditoria Consolidada de Contratos & Honorários (PJ / MEI)'
+    : isOnlyInternal
+      ? 'Auditoria Consolidada de Folha & Custos (CLT / Estágio)'
+      : 'Auditoria Consolidada por Natureza Jurídica (CLT • Estágio • PJ/MEI)';
+
+  const rightBrand = isOnlyPj ? 'GOVERNANÇA DE CONTRATOS B2B' : 'MAR BRASIL • DZM • G2';
+  const periodLabel = selectedYear === 'all' ? 'Todas as Competências' : `Competências de ${selectedYear}`;
+  const countUnit = isOnlyPj ? 'Contratadas PJ/MEI' : isOnlyInternal ? 'Colaboradores CLT/Estágio' : 'Registros Auditados';
+  const scopeMeta = `${periodLabel} • ${summary.allItems.length} ${countUnit} • ${summary.totalCompetenciasCount} Lançamentos Auditados${scopeLabel ? ` • ${scopeLabel}` : ''}`;
+
+  let tablesHtml = '';
+  if (summary.allItems.length === 0) {
+    tablesHtml = '<div class="empty-box">Nenhum registro selecionado para auditoria consolidada.</div>';
+  } else if (isOnlyPj) {
+    tablesHtml = buildAuditPjTableHtml(summary.pjItems);
+  } else if (isOnlyInternal) {
+    tablesHtml = buildAuditInternalTableHtml(summary.internalItems);
+  } else if (isMixed) {
+    tablesHtml = `
+      <div class="section-banner banner-clt">
+        <span>SEÇÃO 1 • QUADRO INTERNO (CLT &amp; ESTÁGIO)</span>
+        <span>${summary.internalItems.length} Colaboradores</span>
+      </div>
+      ${buildAuditInternalTableHtml(summary.internalItems)}
+
+      <div class="pj-booklet-break">
+        <div class="header" style="border-bottom-color: #0f766e;">
+          <div>
+            <h1 class="title" style="color: #134e4a;">Auditoria Consolidada • Contratos PJ / MEI (B2B)</h1>
+            <div class="meta">${escapeHtml(periodLabel)} • ${summary.pjItems.length} Empresas Contratadas PJ/MEI</div>
+          </div>
+          <div style="text-align: right;">
+            <span style="font-size: 11px; font-weight: 900; color: #0f766e;">GOVERNANÇA DE CONTRATOS B2B</span>
+          </div>
+        </div>
+        <div class="section-banner banner-pj">
+          <span>SEÇÃO 2 • EMPRESAS CONTRATADAS (PJ / MEI)</span>
+          <span>${summary.pjItems.length} Contratadas</span>
+        </div>
+        ${buildAuditPjTableHtml(summary.pjItems)}
+      </div>
+    `;
+  }
+
+  return `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(docTitle)} (${summary.allItems.length})</title>
+  <style>
+    @page { size: A4 landscape; margin: 12mm 10mm 12mm 10mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #0f172a; background: #fff; margin: 0; padding: 0; font-size: 10px; }
+    .header { border-bottom: 2px solid ${isOnlyPj ? '#0f766e' : '#f59e0b'}; padding-bottom: 10px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: flex-end; }
+    .title { font-size: 16px; font-weight: 900; color: #0f172a; text-transform: uppercase; margin: 0; }
+    .meta { font-size: 9px; color: #64748b; font-weight: 700; text-transform: uppercase; margin-top: 3px; }
+    .kpis { display: flex; gap: 8px; margin-bottom: 12px; }
+    .kpi-card { flex: 1; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 10px; }
+    .kpi-label { font-size: 8px; font-weight: 700; color: #64748b; text-transform: uppercase; }
+    .kpi-value { font-size: 12px; font-weight: 900; color: #0f172a; margin-top: 2px; }
+    .section-banner { display: flex; justify-content: space-between; align-items: center; padding: 5px 9px; border-radius: 6px; font-size: 8.5px; font-weight: 900; text-transform: uppercase; margin: 8px 0 6px 0; }
+    .banner-clt { background: #eff6ff; color: #1e3a8a; border: 1px solid #bfdbfe; border-left: 4px solid #2563eb; }
+    .banner-pj { background: #f0fdfa; color: #134e4a; border: 1px solid #99f6e4; border-left: 4px solid #0f766e; }
+    .pj-booklet-break { page-break-before: always; break-before: page; }
+    .empty-box { border: 1px dashed #cbd5e1; border-radius: 8px; padding: 20px; text-align: center; color: #64748b; font-weight: 700; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 9px; }
+    thead { display: table-header-group; }
+    tr { page-break-inside: avoid; break-inside: avoid; }
+    th { background: #0f172a; color: white; font-weight: 800; text-transform: uppercase; padding: 5px 6px; border: 1px solid #0f172a; text-align: left; }
+    td { padding: 4.5px 6px; border: 1px solid #e2e8f0; }
+    tr:nth-child(even) td { background: #f8fafc; }
+    .total-row td { background: #e2e8f0 !important; font-weight: 900; border-top: 2px solid #0f766e; }
+    .amount { text-align: right; font-weight: 800; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; white-space: nowrap; }
+    @media print { .no-print { display: none; } }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1 class="title">${escapeHtml(docTitle)}</h1>
+      <div class="meta">${escapeHtml(scopeMeta)}</div>
+      <div class="meta" style="color: #94a3b8;">Emissão: ${now.toLocaleDateString('pt-BR')} às ${now.toLocaleTimeString('pt-BR')}</div>
+    </div>
+    <div style="text-align: right;">
+      <span style="font-size: 11px; font-weight: 900; color: ${isOnlyPj ? '#0f766e' : '#0f172a'};">${escapeHtml(rightBrand)}</span>
+    </div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi-card">
+      <div class="kpi-label">${isOnlyPj ? 'Total Real Desembolsado (PJ)' : 'Total Real Desembolsado'}</div>
+      <div class="kpi-value" style="color: ${isOnlyPj ? '#0f766e' : '#047857'};">${formatCurrencyBrl(summary.totalRealGeral)}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Total Previsto Acumulado</div>
+      <div class="kpi-value">${formatCurrencyBrl(summary.totalPrevistoGeral)}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Variação Geral (Real - Previsto)</div>
+      <div class="kpi-value" style="color: ${summary.totalDiffGeral >= 0 ? '#b45309' : '#047857'};">
+        ${summary.totalDiffGeral > 0 ? '+' : ''}${formatCurrencyBrl(summary.totalDiffGeral)}
+      </div>
+    </div>
+  </div>
+
+  ${tablesHtml}
+
+  <script>
+    window.onload = function() {
+      setTimeout(function() {
+        window.print();
+      }, 400);
+    };
+  </script>
+</body>
+</html>`;
+}
+
+export function buildBatchAuditCsv(params: BatchAuditCsvParams): string {
+  const { employees, allMonthlyCosts, selectedYear, scopeLabel, generatedAt } = params;
+  const now = generatedAt || new Date();
+  const sanitize = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+
+  let filteredCount = 0;
+  for (const emp of employees || []) {
+    for (const c of allMonthlyCosts || []) {
+      if (c.employee_id !== emp.id) continue;
+      if (selectedYear && selectedYear !== 'all' && !String(c.competencia || '').startsWith(selectedYear)) continue;
+      filteredCount += 1;
+    }
+  }
+
+  let csv = '';
+  csv += `"RELATÓRIO CONSOLIDADO DE AUDITORIA DE FATURAMENTO E CUSTOS"\n`;
+  csv += `"Data de Emissão: ${now.toLocaleDateString('pt-BR')} às ${now.toLocaleTimeString('pt-BR')}"\n`;
+  csv += `"Escopo: ${(employees || []).length} registros selecionados | ${filteredCount} competências analisadas${scopeLabel ? ` | ${scopeLabel}` : ''}"\n`;
+  csv += `"Filtro de Ano: ${selectedYear === 'all' ? 'Todas as Competências' : `Ano ${selectedYear}`}"\n\n`;
+
+  csv += `Natureza;Contratada / Colaborador;Tipo Doc;CPF / CNPJ;Responsável Legal pelo CNPJ;CPF Resp. Legal;Empresa;Regime;Cargo / Escopo;Competência;Fonte / Origem da Informação;Valor Previsto Contratual;Valor Fixo Real;Bônus;Comissão;Horas Extras;Benefícios;FGTS;13º & Férias;Glosas / Descontos;Custo Real Desembolsado;Diferença (Real - Previsto);Status Auditoria;Observações\n`;
+
+  let totalGeralPrevisto = 0;
+  let totalGeralFixo = 0;
+  let totalGeralBonus = 0;
+  let totalGeralComissao = 0;
+  let totalGeralExtras = 0;
+  let totalGeralBeneficios = 0;
+  let totalGeralFgts = 0;
+  let totalGeralDecFer = 0;
+  let totalGeralDescontos = 0;
+  let totalGeralReal = 0;
+
+  for (const emp of employees || []) {
+    const identity = resolveProfilePdfIdentity(emp);
+    const empCosts = (allMonthlyCosts || [])
+      .filter((c) => {
+        if (c.employee_id !== emp.id) return false;
+        if (selectedYear && selectedYear !== 'all') {
+          return String(c.competencia || '').startsWith(selectedYear);
+        }
+        return true;
+      })
+      .sort((a, b) => String(a.competencia || '').localeCompare(String(b.competencia || '')));
+
+    const previsto = Number(emp.remuneration_fixed || emp.remuneration || 0);
+    const naturezaLabel = identity.isPJ ? 'PJ / MEI' : 'CLT / Estágio';
+    const docType = identity.isPJ ? 'CNPJ' : 'CPF';
+    const docVal = identity.isPJ ? identity.cnpj || '-' : (emp.document_id || '-').trim() || '-';
+    const respNome = identity.isPJ ? identity.legalRepresentative.name : '-';
+    const respCpf = identity.isPJ ? identity.legalRepresentative.cpf || '-' : '-';
+
+    for (const cost of empCosts) {
+      const isCLT = cost.vinculo_tipo === 'CLT';
+      const realCost = Number(cost.valor_liquido || 0) + (isCLT ? Number(cost.valor_adiantamento || 0) : 0);
+      const diff = realCost - previsto;
+      const statusAuditoria =
+        Math.abs(diff) < 0.01 ? 'CONCILIADO' : diff > 0 ? 'ACIMA DO PREVISTO' : 'ABAIXO DO PREVISTO';
+      const totalBen =
+        Number(cost.valor_vr || 0) +
+        Number(cost.valor_vt || 0) +
+        Number(cost.valor_cesta || 0) +
+        Number(cost.valor_ajuda_custo || 0);
+      const totalDecFer = Number(cost.valor_decimo_terceiro || 0) + Number(cost.valor_ferias || 0);
+
+      totalGeralPrevisto += previsto;
+      totalGeralFixo += Number(cost.valor_fixo || 0);
+      totalGeralBonus += Number(cost.valor_bonus || 0);
+      totalGeralComissao += Number(cost.valor_comissao || 0);
+      totalGeralExtras += Number(cost.valor_hora_extra || 0);
+      totalGeralBeneficios += totalBen;
+      totalGeralFgts += Number(cost.valor_fgts || 0);
+      totalGeralDecFer += totalDecFer;
+      totalGeralDescontos += Number(cost.valor_descontos || 0);
+      totalGeralReal += realCost;
+
+      csv += `${sanitize(naturezaLabel)};${sanitize(identity.headerTitle)};${sanitize(docType)};${sanitize(docVal)};${sanitize(respNome)};${sanitize(respCpf)};${sanitize(emp.company)};${sanitize(identity.regimeLabel)};${sanitize(emp.job_role)};${sanitize(String(cost.competencia || '').slice(0, 7))};${sanitize(formatCostOrigem(cost.origem))};${previsto.toFixed(2)};${Number(cost.valor_fixo || 0).toFixed(2)};${Number(cost.valor_bonus || 0).toFixed(2)};${Number(cost.valor_comissao || 0).toFixed(2)};${Number(cost.valor_hora_extra || 0).toFixed(2)};${totalBen.toFixed(2)};${Number(cost.valor_fgts || 0).toFixed(2)};${totalDecFer.toFixed(2)};${Number(cost.valor_descontos || 0).toFixed(2)};${realCost.toFixed(2)};${diff.toFixed(2)};${statusAuditoria};${sanitize(cost.observacao || '')}\n`;
+    }
+  }
+
+  csv += `\n"TOTAL GERAL CONSOLIDADO";"";"";"";"";"";"";"";"";"";"";${totalGeralPrevisto.toFixed(2)};${totalGeralFixo.toFixed(2)};${totalGeralBonus.toFixed(2)};${totalGeralComissao.toFixed(2)};${totalGeralExtras.toFixed(2)};${totalGeralBeneficios.toFixed(2)};${totalGeralFgts.toFixed(2)};${totalGeralDecFer.toFixed(2)};${totalGeralDescontos.toFixed(2)};${totalGeralReal.toFixed(2)};${(totalGeralReal - totalGeralPrevisto).toFixed(2)};"";""\n`;
+
+  return csv;
 }

@@ -94,11 +94,12 @@ interface ProfileDrawerProps {
   setores?: string[];
   initialTab?: 'pessoal' | 'endereco' | 'complementar' | 'fichaExecutiva' | 'trajetoria' | 'custo' | 'auditoria' | 'acessos' | 'bpr';
   initialEditMode?: boolean;
+  defaultLinkType?: 'CLT' | 'PJ';
   onOpenBatchAudit?: () => void;
   onOpenCompetenciasList?: (employeeName?: string, competencia?: string) => void;
 }
 
-export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTestMode: propIsTestMode, setores = [], initialTab = 'pessoal', initialEditMode = false, onOpenBatchAudit, onOpenCompetenciasList }: ProfileDrawerProps) {
+export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTestMode: propIsTestMode, setores = [], initialTab = 'pessoal', initialEditMode = false, defaultLinkType = 'CLT', onOpenBatchAudit, onOpenCompetenciasList }: ProfileDrawerProps) {
   const { isTestMode: contextIsTestMode } = useDataMode();
   const isTestMode = propIsTestMode ?? contextIsTestMode;
   
@@ -350,7 +351,7 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
         // Modo criação
         setProfile({
           company: 'MarBR',
-          linkType: 'CLT',
+          linkType: defaultLinkType,
           status: 'Ativo',
           remuneration: 0
         });

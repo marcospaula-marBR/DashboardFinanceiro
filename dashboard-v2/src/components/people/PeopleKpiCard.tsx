@@ -5,7 +5,7 @@ interface PeopleKpiCardProps {
   title: string;
   value: string | number;
   icon: ReactNode;
-  color?: "emerald" | "blue" | "amber" | "slate" | "red" | "rose" | "indigo" | "purple";
+  color?: "emerald" | "blue" | "amber" | "teal" | "slate" | "red" | "rose" | "indigo" | "purple";
   sub?: string;
   breakdown?: { label: string; value: string }[];
   onClick?: () => void;
@@ -30,6 +30,12 @@ const colorMap = {
     icon: "bg-amber-100 text-amber-600",
     border: "border-amber-100",
     value: "text-amber-700",
+  },
+  teal: {
+    bg: "bg-teal-50",
+    icon: "bg-teal-100 text-teal-600",
+    border: "border-teal-100",
+    value: "text-teal-700",
   },
   slate: {
     bg: "bg-slate-50",

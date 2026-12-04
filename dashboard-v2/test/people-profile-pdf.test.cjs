@@ -43,6 +43,8 @@ const {
   buildSingleProfileAuditPdfHtml,
   buildSingleProfileFullPdfHtml,
   buildBatchProfilesFullPdfHtml,
+  buildBatchAuditPdfHtml,
+  buildBatchAuditCsv,
 } = svc;
 
 console.log('=== TESTES UNITÁRIOS: PEOPLE PDF PJ (RAZÃO SOCIAL, SEM FOTO, RESPONSÁVEL LEGAL) ===\n');
@@ -371,4 +373,79 @@ assert(!xssPjHtml.includes('onerror=alert(2)>'), 'Tag maliciosa na Razão Social
 assert(!/violet|purple|#7c3aed|#8b5cf6/i.test(fullHtmlLp + auditHtmlPj + batchHtml), 'Paleta não deve usar violeta/roxo');
 console.log('✓ 6. Fallback seguro sem Razão Social, remoção de contratante, XSS e Purple Ban validados');
 
-console.log('\nTodos os 6 blocos de teste People Profile PDF passaram com sucesso!');
+// 7. Auditoria Consolidada em Lote (PDF) — PJ exclusivo (CNPJ + Responsável Legal), CLT exclusivo e Misto
+const batchAuditCosts = [
+  ...sampleCostsPj,
+  {
+    id: 'c2',
+    employee_id: 'pj-lp-1',
+    competencia: '2026-10-01',
+    vinculo_tipo: 'MEI',
+    valor_fixo: 9200,
+    valor_liquido: 9200,
+    origem: 'omie_pj_sync',
+  },
+  {
+    id: 'c3',
+    employee_id: 'clt-1',
+    competencia: '2026-10-01',
+    vinculo_tipo: 'CLT',
+    valor_fixo: 2100,
+    valor_adiantamento: 400,
+    valor_liquido: 1700,
+    origem: 'dianna_batch_clt',
+  },
+];
+
+const batchAuditPjHtml = buildBatchAuditPdfHtml({
+  employees: [samplePjMei, samplePjLucroPresumido],
+  allMonthlyCosts: batchAuditCosts,
+  selectedYear: '2026',
+  scopeLabel: 'Jurídico • PJ / MEI',
+});
+assert(batchAuditPjHtml.includes('Auditoria Consolidada de Contratos &amp; Honorários (PJ / MEI)'));
+assert(batchAuditPjHtml.includes('Contratada (Razão Social)'));
+assert(batchAuditPjHtml.includes('CNPJ'));
+assert(batchAuditPjHtml.includes('Responsável Legal pelo CNPJ'));
+assert(batchAuditPjHtml.includes('55.123.456 OLIVEIRA TECH SERVICOS'));
+assert(batchAuditPjHtml.includes('55.123.456/0001-80'));
+assert(batchAuditPjHtml.includes('CPF: 111.222.333-44'));
+assert(batchAuditPjHtml.includes('FERREIRA CONSULTORIA EMPRESARIAL LTDA'));
+assert(batchAuditPjHtml.includes('22.333.444/0001-99'));
+assert(!batchAuditPjHtml.includes('bruno-clt.jpg') && !batchAuditPjHtml.includes('carlos-mei.jpg'));
+assert(!batchAuditPjHtml.includes('Colaborador'), 'Auditoria PJ exclusiva não deve usar termo CLT Colaborador');
+
+const batchAuditCltHtml = buildBatchAuditPdfHtml({
+  employees: [sampleClt],
+  allMonthlyCosts: batchAuditCosts,
+  selectedYear: '2026',
+  scopeLabel: 'RH • CLT & Estágio',
+});
+assert(batchAuditCltHtml.includes('Auditoria Consolidada de Folha &amp; Custos (CLT / Estágio)'));
+assert(batchAuditCltHtml.includes('Bruno Viana de Sousa'));
+assert(batchAuditCltHtml.includes('456.671.868-96'));
+assert(!batchAuditCltHtml.includes('55.123.456 OLIVEIRA TECH SERVICOS'));
+
+const batchAuditMixedHtml = buildBatchAuditPdfHtml({
+  employees: [sampleClt, samplePjMei],
+  allMonthlyCosts: batchAuditCosts,
+  selectedYear: 'all',
+});
+assert(batchAuditMixedHtml.includes('SEÇÃO 1 • QUADRO INTERNO (CLT &amp; ESTÁGIO)'));
+assert(batchAuditMixedHtml.includes('SEÇÃO 2 • EMPRESAS CONTRATADAS (PJ / MEI)'));
+assert(batchAuditMixedHtml.includes('pj-booklet-break'), 'Modo misto deve destacar caderno PJ em quebra própria');
+assert(!/violet|purple|#7c3aed|#8b5cf6/i.test(batchAuditPjHtml + batchAuditCltHtml + batchAuditMixedHtml), 'Paleta Auditoria em lote sem roxo/violeta');
+console.log('✓ 7. Auditoria Consolidada em Lote PDF (PJ com CNPJ/Responsável Legal, CLT e Misto) validada');
+
+// 8. Auditoria Consolidada em Lote (CSV) — PJ vs CLT
+const batchAuditCsv = buildBatchAuditCsv({
+  employees: [sampleClt, samplePjMei],
+  allMonthlyCosts: batchAuditCosts,
+  selectedYear: '2026',
+});
+assert(batchAuditCsv.includes('Natureza;Contratada / Colaborador;Tipo Doc;CPF / CNPJ;Responsável Legal pelo CNPJ;CPF Resp. Legal'));
+assert(batchAuditCsv.includes('"PJ / MEI";"55.123.456 OLIVEIRA TECH SERVICOS";"CNPJ";"55.123.456/0001-80";"Carlos Eduardo Oliveira";"111.222.333-44"'));
+assert(batchAuditCsv.includes('"CLT / Estágio";"Bruno Viana de Sousa";"CPF";"456.671.868-96";"-";"-"'));
+console.log('✓ 8. CSV de Auditoria Consolidada em Lote (CNPJ + Responsável Legal para PJ) validado');
+
+console.log('\nTodos os 8 blocos de teste People Profile PDF passaram com sucesso!');

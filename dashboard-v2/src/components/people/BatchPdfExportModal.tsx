@@ -18,7 +18,13 @@ import {
 } from '@/services/people-headcount-report.service';
 import { getCompanyLogoUrl } from './PeopleBadges';
 import { formatCostOrigem, getCostOrigemBadgeStyle } from './ProfileExportModal';
-import { buildBatchProfilesFullPdfHtml, resolveProfilePdfIdentity } from '@/services/people-profile-pdf.service';
+import {
+  buildBatchAuditCsv,
+  buildBatchAuditPdfHtml,
+  buildBatchProfilesFullPdfHtml,
+  resolveProfilePdfIdentity,
+} from '@/services/people-profile-pdf.service';
+import type { PeopleDomainScope } from '@/services/people-access-scope.service';
 
 export const getEmployeeDisplayName = (e: { name?: string; corporate_name?: string; linkType?: string; company?: string }) => {
   return resolveProfilePdfIdentity(e as Partial<Employee>).headerTitle;
@@ -72,6 +78,7 @@ interface BatchPdfExportModalProps {
   employees: Employee[];
   allMonthlyCosts?: MonthlyCost[];
   allBonds?: EmploymentContract[];
+  domainScope?: PeopleDomainScope | null;
 }
 
 export function BatchPdfExportModal({
@@ -79,7 +86,8 @@ export function BatchPdfExportModal({
   onClose,
   employees,
   allMonthlyCosts = [],
-  allBonds = []
+  allBonds = [],
+  domainScope = null,
 }: BatchPdfExportModalProps) {
   // Modo do relatório e formato
   const [reportMode, setReportMode] = useState<'general' | 'audit' | 'full'>('general');
@@ -372,67 +380,21 @@ export function BatchPdfExportModal({
       return;
     }
 
+    const auditScopeLabel =
+      [
+        domainScope === 'juridico_pj' ? 'Jurídico • PJ / MEI' : domainScope === 'rh_clt' ? 'RH • CLT & Estágio' : null,
+        selectedCompanies.length > 0 ? selectedCompanies.join(', ') : null,
+      ]
+        .filter(Boolean)
+        .join(' • ') || undefined;
+
     if (reportMode === 'audit') {
-      csv += `"RELATÓRIO CONSOLIDADO DE AUDITORIA DE FATURAMENTO E CUSTOS"
-`;
-      csv += `"Data de Emissão: ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR')}"
-`;
-      csv += `"Escopo: ${targetEmployees.length} contratados selecionados | ${filteredCostsScope.length} competências analisadas"
-`;
-      csv += `"Filtro de Ano: ${selectedYear === 'all' ? 'Todas as Competências' : `Ano ${selectedYear}`}"
-
-`;
-
-      csv += `Colaborador;CPF / CNPJ;Empresa;Regime;Cargo / Escopo;Competência;Fonte / Origem da Informação;Valor Previsto Contratual;Valor Fixo Real;Bônus;Comissão;Horas Extras;Benefícios;FGTS;13º & Férias;Glosas / Descontos;Custo Real Desembolsado;Diferença (Real - Previsto);Status Auditoria;Observações
-`;
-
-      let totalGeralPrevisto = 0;
-      let totalGeralFixo = 0;
-      let totalGeralBonus = 0;
-      let totalGeralComissao = 0;
-      let totalGeralExtras = 0;
-      let totalGeralBeneficios = 0;
-      let totalGeralFgts = 0;
-      let totalGeralDecFer = 0;
-      let totalGeralDescontos = 0;
-      let totalGeralReal = 0;
-
-      targetEmployees.forEach(emp => {
-        const empCosts = allMonthlyCosts.filter(c => {
-          if (c.employee_id !== emp.id) return false;
-          if (selectedYear !== 'all') return c.competencia.startsWith(selectedYear);
-          return true;
-        }).sort((a, b) => a.competencia.localeCompare(b.competencia));
-
-        const previsto = emp.remuneration_fixed || emp.remuneration || 0;
-
-        empCosts.forEach(cost => {
-          const isCLT = cost.vinculo_tipo === 'CLT';
-          const realCost = (cost.valor_liquido || 0) + (isCLT ? (cost.valor_adiantamento || 0) : 0);
-          const diff = realCost - previsto;
-          const statusAuditoria = Math.abs(diff) < 0.01 ? 'CONCILIADO' : (diff > 0 ? 'ACIMA DO PREVISTO' : 'ABAIXO DO PREVISTO');
-          const totalBen = (cost.valor_vr || 0) + (cost.valor_vt || 0) + (cost.valor_cesta || 0) + (cost.valor_ajuda_custo || 0);
-          const totalDecFer = (cost.valor_decimo_terceiro || 0) + (cost.valor_ferias || 0);
-
-          totalGeralPrevisto += previsto;
-          totalGeralFixo += cost.valor_fixo || 0;
-          totalGeralBonus += cost.valor_bonus || 0;
-          totalGeralComissao += cost.valor_comissao || 0;
-          totalGeralExtras += cost.valor_hora_extra || 0;
-          totalGeralBeneficios += totalBen;
-          totalGeralFgts += cost.valor_fgts || 0;
-          totalGeralDecFer += totalDecFer;
-          totalGeralDescontos += cost.valor_descontos || 0;
-          totalGeralReal += realCost;
-
-          csv += `${sanitize(getEmployeeDisplayName(emp))};${sanitize(emp.document_id || emp.pj_type)};${sanitize(emp.company)};${sanitize(emp.linkType)};${sanitize(emp.job_role)};${sanitize(cost.competencia.slice(0, 7))};${sanitize(formatCostOrigem(cost.origem))};${previsto.toFixed(2)};${(cost.valor_fixo || 0).toFixed(2)};${(cost.valor_bonus || 0).toFixed(2)};${(cost.valor_comissao || 0).toFixed(2)};${(cost.valor_hora_extra || 0).toFixed(2)};${totalBen.toFixed(2)};${(cost.valor_fgts || 0).toFixed(2)};${totalDecFer.toFixed(2)};${(cost.valor_descontos || 0).toFixed(2)};${realCost.toFixed(2)};${diff.toFixed(2)};${statusAuditoria};${sanitize(cost.observacao || '')}
-`;
-        });
+      csv = buildBatchAuditCsv({
+        employees: targetEmployees,
+        allMonthlyCosts,
+        selectedYear,
+        scopeLabel: auditScopeLabel,
       });
-
-      csv += `
-"TOTAL GERAL CONSOLIDADO";"";"";"";"";"";"";${totalGeralPrevisto.toFixed(2)};${totalGeralFixo.toFixed(2)};${totalGeralBonus.toFixed(2)};${totalGeralComissao.toFixed(2)};${totalGeralExtras.toFixed(2)};${totalGeralBeneficios.toFixed(2)};${totalGeralFgts.toFixed(2)};${totalGeralDecFer.toFixed(2)};${totalGeralDescontos.toFixed(2)};${totalGeralReal.toFixed(2)};${(totalGeralReal - totalGeralPrevisto).toFixed(2)};"";""
-`;
 
       const blob = new Blob(["\uFEFF" + csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
@@ -552,135 +514,20 @@ export function BatchPdfExportModal({
 
     // MODO 1: RELATÓRIO CONSOLIDADO DE AUDITORIA DE FATURAMENTO E CUSTOS
     if (reportMode === 'audit') {
-      let totalPrevistoConsolidado = 0;
-      let totalRealConsolidado = 0;
-      let totalCompetenciasCount = 0;
+      const auditScopeLabel =
+        [
+          domainScope === 'juridico_pj' ? 'Jurídico • PJ / MEI' : domainScope === 'rh_clt' ? 'RH • CLT & Estágio' : null,
+          selectedCompanies.length > 0 ? selectedCompanies.join(', ') : null,
+        ]
+          .filter(Boolean)
+          .join(' • ') || undefined;
 
-      const collaboratorsSummary = targetEmployees.map(emp => {
-        const empCosts = allMonthlyCosts.filter(c => {
-          if (c.employee_id !== emp.id) return false;
-          if (selectedYear !== 'all') return c.competencia.startsWith(selectedYear);
-          return true;
-        }).sort((a, b) => a.competencia.localeCompare(b.competencia));
-
-        const previsto = emp.remuneration_fixed || emp.remuneration || 0;
-        const totalReal = empCosts.reduce((acc, c) => {
-          const isCLT = c.vinculo_tipo === 'CLT';
-          return acc + (c.valor_liquido || 0) + (isCLT ? (c.valor_adiantamento || 0) : 0);
-        }, 0);
-
-        totalPrevistoConsolidado += (previsto * empCosts.length);
-        totalRealConsolidado += totalReal;
-        totalCompetenciasCount += empCosts.length;
-
-        return {
-          emp,
-          costs: empCosts,
-          previsto,
-          totalReal,
-          mediaReal: empCosts.length > 0 ? totalReal / empCosts.length : 0,
-          diff: totalReal - (previsto * empCosts.length)
-        };
+      const auditBatchHtml = buildBatchAuditPdfHtml({
+        employees: targetEmployees,
+        allMonthlyCosts,
+        selectedYear,
+        scopeLabel: auditScopeLabel,
       });
-
-      const auditBatchHtml = `
-        <!DOCTYPE html>
-        <html>
-        <head>
-          <title>Relatório Consolidado de Auditoria (${targetEmployees.length} Contratados)</title>
-          <style>
-            @page { size: A4 landscape; margin: 12mm 10mm 12mm 10mm; }
-            * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #0f172a; background: #fff; margin: 0; padding: 0; font-size: 10px; }
-            .header { border-bottom: 2px solid #f59e0b; padding-bottom: 10px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: flex-end; }
-            .title { font-size: 16px; font-weight: 900; color: #0f172a; text-transform: uppercase; margin: 0; }
-            .meta { font-size: 9px; color: #64748b; font-weight: 700; text-transform: uppercase; margin-top: 3px; }
-            .kpis { display: flex; gap: 8px; margin-bottom: 12px; }
-            .kpi-card { flex: 1; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 10px; }
-            .kpi-label { font-size: 8px; font-weight: 700; color: #64748b; text-transform: uppercase; }
-            .kpi-value { font-size: 12px; font-weight: 900; color: #0f172a; margin-top: 2px; }
-            table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 9px; }
-            th { background: #0f172a; color: white; font-weight: 800; text-transform: uppercase; padding: 5px 6px; border: 1px solid #0f172a; text-align: left; }
-            td { padding: 4.5px 6px; border: 1px solid #e2e8f0; }
-            tr:nth-child(even) td { background: #f8fafc; }
-            .amount { text-align: right; font-weight: 800; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
-            .page-break { page-break-after: always; }
-            @media print { .no-print { display: none; } }
-          </style>
-        </head>
-        <body>
-          <div class="header">
-            <div>
-              <h1 class="title">Auditoria Consolidada de Faturamento &amp; Custos</h1>
-              <div class="meta">
-                ${selectedYear === 'all' ? 'Todas as Competências' : `Competências de ${selectedYear}`} • ${targetEmployees.length} Contratados • ${totalCompetenciasCount} Lançamentos Auditados
-              </div>
-            </div>
-            <div style="text-align: right;">
-              <span style="font-size: 11px; font-weight: 900; color: #0f172a;">MAR BRASIL • DZM • G2</span>
-            </div>
-          </div>
-
-          <div class="kpis">
-            <div class="kpi-card">
-              <div class="kpi-label">Total Real Desembolsado</div>
-              <div class="kpi-value" style="color: #047857;">${formatCurrency(totalRealConsolidado)}</div>
-            </div>
-            <div class="kpi-card">
-              <div class="kpi-label">Total Previsto Acumulado</div>
-              <div class="kpi-value">${formatCurrency(totalPrevistoConsolidado)}</div>
-            </div>
-            <div class="kpi-card">
-              <div class="kpi-label">Variação Geral (Real - Previsto)</div>
-              <div class="kpi-value" style="color: ${totalRealConsolidado - totalPrevistoConsolidado >= 0 ? '#b45309' : '#047857'};">
-                ${formatCurrency(totalRealConsolidado - totalPrevistoConsolidado)}
-              </div>
-            </div>
-          </div>
-
-          <table>
-            <thead>
-              <tr>
-                <th>Contratado</th>
-                <th>Empresa</th>
-                <th>Regime</th>
-                <th>Cargo / Escopo</th>
-                <th style="text-align: right;">Previsto / Mês</th>
-                <th style="text-align: center;">Meses</th>
-                <th style="text-align: right;">Média Real</th>
-                <th style="text-align: right;">Total Real</th>
-                <th style="text-align: right;">Diferença</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${collaboratorsSummary.map(c => `
-                <tr>
-                  <td><strong>${getEmployeeDisplayName(c.emp)}</strong></td>
-                  <td>${c.emp.company || 'MarBR'}</td>
-                  <td>${c.emp.linkType || 'CLT'}</td>
-                  <td>${c.emp.job_role || '-'}</td>
-                  <td class="amount">${formatCurrency(c.previsto)}</td>
-                  <td style="text-align: center;">${c.costs.length}</td>
-                  <td class="amount">${formatCurrency(c.mediaReal)}</td>
-                  <td class="amount" style="color: #047857;">${formatCurrency(c.totalReal)}</td>
-                  <td class="amount" style="color: ${c.diff > 0 ? '#b45309' : c.diff < 0 ? '#047857' : '#64748b'};">
-                    ${c.diff > 0 ? '+' : ''}${formatCurrency(c.diff)}
-                  </td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-
-          <script>
-            window.onload = function() {
-              setTimeout(function() {
-                window.print();
-              }, 400);
-            }
-          </script>
-        </body>
-        </html>
-      `;
 
       printWindow.document.open();
       printWindow.document.write(auditBatchHtml);
@@ -719,10 +566,21 @@ export function BatchPdfExportModal({
               {reportMode === 'general' ? <Users size={20} /> : reportMode === 'audit' ? <Calculator size={20} /> : <Printer size={20} />}
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-black uppercase tracking-wide">
                   Central de Emissão de Relatórios — People
                 </h2>
+                {domainScope && (
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider border ${
+                      domainScope === 'juridico_pj'
+                        ? 'bg-teal-900/60 text-teal-200 border-teal-600'
+                        : 'bg-blue-900/60 text-blue-200 border-blue-600'
+                    }`}
+                  >
+                    {domainScope === 'juridico_pj' ? 'Jurídico • PJ / MEI' : 'RH • CLT & Estágio'}
+                  </span>
+                )}
                 <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-amber-400 text-slate-950">
                   {targetEmployees.length} Selecionados
                 </span>
