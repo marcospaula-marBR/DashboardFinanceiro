@@ -165,7 +165,7 @@ export default function PeoplePage() {
   const [filterTerceirizado, setFilterTerceirizado] = useState<string[]>([]);
   const [filterLocalPrestacao, setFilterLocalPrestacao] = useState<string[]>([]);
   const [filterRegimeTributario, setFilterRegimeTributario] = useState<string[]>([]);
-  const [showInativos, setShowInativos] = useState(true);
+  const [showInativos, setShowInativos] = useState(false);
 
   // Novas variáveis de filtros do Cockpit
   const [filterEntityType, setFilterEntityType] = useState<string[]>([]);
@@ -544,7 +544,15 @@ export default function PeoplePage() {
     let result = [...scopedEmployees];
     const explicitlyShowingInativos = filterStatus.includes('Inativo');
     if (!showInativos && !explicitlyShowingInativos) {
-       result = result.filter(e => e.status !== 'Inativo');
+      result = result.filter(e => {
+        const st = String(e.status || '').trim().toLowerCase();
+        return (
+          st !== 'inativo' &&
+          st !== 'desligado' &&
+          st !== 'demitido' &&
+          (e as unknown as Record<string, unknown>).active !== false
+        );
+      });
     }
 
     if (filterSearch) {
@@ -791,7 +799,7 @@ export default function PeoplePage() {
     setFilterBpr([]);
     setFilterStatus([]);
     setFilterInsight(null);
-    setShowInativos(true);
+    setShowInativos(false);
   };
 
   const insightCounts = useMemo(() => {

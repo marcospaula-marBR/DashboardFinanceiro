@@ -316,7 +316,7 @@ export function PeopleDomainSubmenuBar({
                 }`}
               >
                 <Users size={14} />
-                <span>CLT &amp; Estágio ({counts.rhClt?.total ?? 0})</span>
+                <span>CLT &amp; Estágio ({counts.rhClt?.active ?? 0})</span>
               </button>
               <button
                 type="button"
@@ -328,7 +328,7 @@ export function PeopleDomainSubmenuBar({
                 }`}
               >
                 <Building2 size={14} />
-                <span>Contratos PJ ({counts.juridicoPj?.total ?? 0})</span>
+                <span>Contratos PJ ({counts.juridicoPj?.active ?? 0})</span>
               </button>
             </div>
 
