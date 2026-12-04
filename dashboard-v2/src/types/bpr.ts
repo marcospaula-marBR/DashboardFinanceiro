@@ -1,6 +1,6 @@
 export type BprCycle = 'ciclo_1' | 'ciclo_2' | 'custom';
 
-export type BprCamada = 'E' | 'T' | 'O'; // Estratégico, Tático, Operacional
+export type BprCamada = 'E' | 'T' | 'O' | 'OCLT'; // Estratégico, Tático, Operacional - PJ, Operacional - CLT
 
 export type BprSplitMode = 'percentage' | 'amount'; // Rateio por % ou por Valor R$ Fixo
 
@@ -71,15 +71,17 @@ export interface BprDedicatedGroupImpactPreview {
 }
 
 export interface BprTierSplit {
-  E: number; // % Estratégico (ex: 30)
-  T: number; // % Tático (ex: 40)
-  O: number; // % Operacional (ex: 30)
+  E: number;     // % Estratégico (ex: 30)
+  T: number;     // % Tático (ex: 30)
+  O: number;     // % Operacional - PJ (ex: 20)
+  OCLT?: number; // % Operacional - CLT (ex: 20)
 }
 
 export interface BprTierAmounts {
-  E: number; // R$ Estratégico (ex: 30000)
-  T: number; // R$ Tático (ex: 40000)
-  O: number; // R$ Operacional (ex: 30000)
+  E: number;     // R$ Estratégico (ex: 30000)
+  T: number;     // R$ Tático (ex: 30000)
+  O: number;     // R$ Operacional - PJ (ex: 20000)
+  OCLT?: number; // R$ Operacional - CLT (ex: 20000)
 }
 
 export interface BprRuleConfig {
@@ -288,6 +290,7 @@ export interface BprSavedScenario {
     amountPerE: number;
     amountPerT: number;
     amountPerO: number;
+    amountPerOCLT?: number;
     layers: Record<BprCamada, BprLayerSummary>;
   };
   candidatesSnapshot: BprCandidateResult[]; // Snapshot dos candidatos para impressão fiel histórica
