@@ -7,6 +7,7 @@ import {
   BprCandidateResult, 
   BprCycle, 
   BprCamada, 
+  BprCamadaVisual,
   BprAdditionalDeductionSource,
   BprDedicatedGroup,
   BprDedicatedGroupDistributionMode,
@@ -50,6 +51,15 @@ const isCandidatePj = (c: { linkType?: string; corporateName?: string }): boolea
   return linkUpper.includes('PJ') || linkUpper.includes('MEI') || Boolean(c.corporateName);
 };
 
+const parseSplitPercentInput = (raw: string): number => {
+  const num = parseFloat(String(raw ?? '').replace(',', '.'));
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(0, Math.min(100, Number(num.toFixed(1))));
+};
+
+const formatSplitPct = (val?: number): string =>
+  `${Number(val || 0).toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 1 })}%`;
+
 export function BprCockpitModal({
   isOpen,
   onClose,
@@ -74,7 +84,7 @@ export function BprCockpitModal({
 
   // Modos de Visualização e Filtros da Tabela - SEMPRE FOCAR EM ELEGÍVEIS LOGO AO ABRIR
   const [statusFilter, setStatusFilter] = useState<'all' | 'eligible' | 'ineligible'>('eligible');
-  const [camadaFilter, setCamadaFilter] = useState<'all' | BprCamada | 'dedicated'>('all');
+  const [camadaFilter, setCamadaFilter] = useState<'all' | BprCamadaVisual | 'dedicated'>('all');
   const [jobRoleFilter, setJobRoleFilter] = useState<string>('');
   const [departmentFilter, setDepartmentFilter] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -91,15 +101,14 @@ export function BprCockpitModal({
         E: raw.E ?? 2.0,
         T: raw.T ?? 1.5,
         O: raw.O ?? 1.0,
-        OCLT: raw.OCLT ?? raw.O ?? 1.0,
       };
     }
-    return { E: 2.0, T: 1.5, O: 1.0, OCLT: 1.0 };
+    return { E: 2.0, T: 1.5, O: 1.0 };
   });
 
   // Atalho opcional de Piso Mínimo por Nível no Abatimento de Adicionais
   const [isFloorHelperOpen, setIsFloorHelperOpen] = useState(false);
-  const [floorTargetLayer, setFloorTargetLayer] = useState<BprCamada>('OCLT');
+  const [floorTargetLayer, setFloorTargetLayer] = useState<BprCamada>('O');
   const [floorMinAmountInput, setFloorMinAmountInput] = useState<string>('1000');
 
   // Rastreabilidade de sincronização das preferências na nuvem (Supabase)
@@ -136,7 +145,7 @@ export function BprCockpitModal({
 
   // Filtros de Escopo do Relatório
   const [exportEligibility, setExportEligibility] = useState<'eligible_only' | 'ineligible_only' | 'all'>('eligible_only');
-  const [exportSelectedCamadas, setExportSelectedCamadas] = useState<BprCamada[]>(['E', 'T', 'O', 'OCLT']);
+  const [exportSelectedCamadas, setExportSelectedCamadas] = useState<BprCamadaVisual[]>(['E', 'T', 'O_PJ', 'O_CLT']);
   const [exportSelectedCompanies, setExportSelectedCompanies] = useState<string[]>([]);
   const [exportSelectedDedicatedGroupIds, setExportSelectedDedicatedGroupIds] = useState<string[]>([]);
   const [exportNameQuery, setExportNameQuery] = useState('');
@@ -164,8 +173,8 @@ export function BprCockpitModal({
   const [cloneCriteriaInput, setCloneCriteriaInput] = useState('');
   const [cloneSplitMode, setCloneSplitMode] = useState<'percentage' | 'amount'>('percentage');
   const [cloneTotalPool, setCloneTotalPool] = useState(0);
-  const [cloneTierSplits, setCloneTierSplits] = useState<Record<BprCamada, number>>({ E: 30, T: 30, O: 20, OCLT: 20 });
-  const [cloneTierAmounts, setCloneTierAmounts] = useState<Record<BprCamada, number>>({ E: 0, T: 0, O: 0, OCLT: 0 });
+  const [cloneTierSplits, setCloneTierSplits] = useState<Record<BprCamada, number>>({ E: 30, T: 40, O: 30 });
+  const [cloneTierAmounts, setCloneTierAmounts] = useState<Record<BprCamada, number>>({ E: 0, T: 0, O: 0 });
 
   // Carrega preferências e cenários do Supabase ao abrir o modal, mantendo cache local como fallback
   useEffect(() => {
@@ -201,7 +210,6 @@ export function BprCockpitModal({
             E: rawM.E ?? 2.0,
             T: rawM.T ?? 1.5,
             O: rawM.O ?? 1.0,
-            OCLT: rawM.OCLT ?? rawM.O ?? 1.0,
           };
           setTargetMultiples(nextMultiples);
         }
@@ -326,7 +334,7 @@ export function BprCockpitModal({
       ...cloneTargetScenario.config,
       splitMode: cloneSplitMode,
       totalPoolAmount: cloneSplitMode === 'amount'
-        ? Number(((cloneTierAmounts.E || 0) + (cloneTierAmounts.T || 0) + (cloneTierAmounts.O || 0) + (cloneTierAmounts.OCLT || 0)).toFixed(2))
+        ? Number(((cloneTierAmounts.E || 0) + (cloneTierAmounts.T || 0) + (cloneTierAmounts.O || 0)).toFixed(2))
         : cloneTotalPool,
       tierSplits: cloneTierSplits,
       tierAmounts: cloneTierAmounts
@@ -349,9 +357,10 @@ export function BprCockpitModal({
     monthlyCosts
   ]);
 
-  // Validação da Soma de Splits ou Montante
+  // Validação da Soma de Splits (aceita 1 casa decimal) ou Montante
   const isAmountMode = config.splitMode === 'amount';
-  const totalSplitPercent = config.tierSplits.E + config.tierSplits.T + config.tierSplits.O + (config.tierSplits.OCLT ?? 0);
+  const totalSplitPercent = Number((config.tierSplits.E + config.tierSplits.T + config.tierSplits.O).toFixed(1));
+  const splitPercentDiff = Number((100 - totalSplitPercent).toFixed(1));
   const totalAdditionalAmount = summary.totalAdditionalAmount || 0;
   const manualPercentReductionAmount = totalSplitPercent < 100
     ? ((100 - totalSplitPercent) / 100) * (config.totalPoolAmount || 0)
@@ -359,7 +368,7 @@ export function BprCockpitModal({
   const isSplitValid = isAmountMode
     ? (summary.totalPoolAmount > 0)
     : (
-        totalSplitPercent === 100 ||
+        Math.abs(totalSplitPercent - 100) < 0.05 ||
         (config.additionalDeductionSource !== 'extra_bonus' && totalSplitPercent < 100 && totalAdditionalAmount > 0 && Math.abs(manualPercentReductionAmount - totalAdditionalAmount) <= 1.0)
       );
 
@@ -417,8 +426,7 @@ export function BprCockpitModal({
     config.additionalDeductionSource === 'selected_layers' ||
     config.additionalDeductionSource === 'E' ||
     config.additionalDeductionSource === 'T' ||
-    config.additionalDeductionSource === 'O' ||
-    config.additionalDeductionSource === 'OCLT';
+    config.additionalDeductionSource === 'O';
 
   const handleToggleAdditionalDeductionLayer = (layer: BprCamada) => {
     setConfig(prev => {
@@ -428,7 +436,7 @@ export function BprCockpitModal({
         return prev; // Garante ao menos 1 camada marcada
       }
       const nextRaw = exists ? current.filter(k => k !== layer) : [...current, layer];
-      const nextLayers = (['E', 'T', 'O', 'OCLT'] as BprCamada[]).filter(k => nextRaw.includes(k));
+      const nextLayers = (['E', 'T', 'O'] as BprCamada[]).filter(k => nextRaw.includes(k));
       return {
         ...prev,
         additionalDeductionSource: 'selected_layers',
@@ -450,8 +458,7 @@ export function BprCockpitModal({
     const layerNames: Record<BprCamada, string> = {
       E: 'Estratégico (E)',
       T: 'Tático (T)',
-      O: 'Operacional - PJ (O-PJ)',
-      OCLT: 'Operacional - CLT (O-CLT)',
+      O: 'Operacional (O)',
     };
 
     setConfig(prev => {
@@ -657,8 +664,7 @@ export function BprCockpitModal({
       extra_bonus: 'Acréscimo Extra (Não Abate)',
       E: 'Abate da Camada E',
       T: 'Abate da Camada T',
-      O: 'Abate da Camada O-PJ',
-      OCLT: 'Abate da Camada O-CLT',
+      O: 'Abate da Camada O',
     };
     return map[src] || src;
   };
@@ -729,7 +735,6 @@ export function BprCockpitModal({
       E: summary.layers.E.bprMultipleOfMonthlyAvg || 2.0,
       T: summary.layers.T.bprMultipleOfMonthlyAvg || 1.5,
       O: summary.layers.O.bprMultipleOfMonthlyAvg || 1.0,
-      OCLT: summary.layers.OCLT?.bprMultipleOfMonthlyAvg || 1.0,
     });
   };
 
@@ -743,13 +748,11 @@ export function BprCockpitModal({
         E: targetMultipleSimulation.layers.E.requiredLayerAmount,
         T: targetMultipleSimulation.layers.T.requiredLayerAmount,
         O: targetMultipleSimulation.layers.O.requiredLayerAmount,
-        OCLT: targetMultipleSimulation.layers.OCLT?.requiredLayerAmount || 0,
       },
       tierSplits: {
         E: targetMultipleSimulation.layers.E.equivalentPercentage,
         T: targetMultipleSimulation.layers.T.equivalentPercentage,
         O: targetMultipleSimulation.layers.O.equivalentPercentage,
-        OCLT: targetMultipleSimulation.layers.OCLT?.equivalentPercentage || 0,
       }
     }));
   };
@@ -778,7 +781,7 @@ export function BprCockpitModal({
         if (statusFilter === 'eligible' && !c.isEligible) return false;
         if (statusFilter === 'ineligible' && c.isEligible) return false;
         if (camadaFilter === 'dedicated' && !c.dedicatedGroupId) return false;
-        if (camadaFilter !== 'all' && camadaFilter !== 'dedicated' && c.camada !== camadaFilter) return false;
+        if (camadaFilter !== 'all' && camadaFilter !== 'dedicated' && BprService.resolveCandidateVisualCamada(c) !== camadaFilter) return false;
         if (jobRoleFilter && c.jobRole !== jobRoleFilter) return false;
         if (departmentFilter && c.department !== departmentFilter) return false;
         return true;
@@ -799,7 +802,7 @@ export function BprCockpitModal({
       if (statusFilter === 'eligible' && !c.isEligible) return false;
       if (statusFilter === 'ineligible' && c.isEligible) return false;
       if (camadaFilter === 'dedicated' && !c.dedicatedGroupId) return false;
-      if (camadaFilter !== 'all' && camadaFilter !== 'dedicated' && c.camada !== camadaFilter) return false;
+      if (camadaFilter !== 'all' && camadaFilter !== 'dedicated' && BprService.resolveCandidateVisualCamada(c) !== camadaFilter) return false;
       if (jobRoleFilter && c.jobRole !== jobRoleFilter) return false;
       if (departmentFilter && c.department !== departmentFilter) return false;
       if (selectedEmployeeIdFilter && c.employeeId !== selectedEmployeeIdFilter) return false;
@@ -826,14 +829,14 @@ export function BprCockpitModal({
   const selectedCandidatesSummary = useMemo(() => {
     const selectedSet = new Set(selectedIdsForNewGroup);
     const chosen = summary.candidates.filter(c => selectedSet.has(c.employeeId) && !c.dedicatedGroupId);
-    const counts: Record<BprCamada, number> = { E: 0, T: 0, O: 0, OCLT: 0 };
+    const counts: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
     let eligibleInSelection = 0;
     chosen.forEach(c => {
       counts[c.camada] = (counts[c.camada] || 0) + 1;
       if (c.isEligible) eligibleInSelection += 1;
     });
-    const sorted = (['OCLT', 'O', 'T', 'E'] as BprCamada[]).sort((a, b) => counts[b] - counts[a]);
-    const predominantCamada: BprCamada = counts[sorted[0]] > 0 ? sorted[0] : 'OCLT';
+    const sorted = (['O', 'T', 'E'] as BprCamada[]).sort((a, b) => counts[b] - counts[a]);
+    const predominantCamada: BprCamada = counts[sorted[0]] > 0 ? sorted[0] : 'O';
     return { chosen, count: chosen.length, eligibleInSelection, predominantCamada };
   }, [selectedIdsForNewGroup, summary.candidates]);
 
@@ -923,8 +926,8 @@ export function BprCockpitModal({
   const generateCurrentCriteriaSummary = () => {
     const cycleLabel = config.cycle === 'ciclo_1' ? '1º Semestre' : config.cycle === 'ciclo_2' ? '2º Semestre' : 'Custom';
     const splitDesc = config.splitMode === 'amount' && config.tierAmounts
-      ? `Rateio por Valor R$: Estratégico R$ ${config.tierAmounts.E.toLocaleString('pt-BR')}, Tático R$ ${config.tierAmounts.T.toLocaleString('pt-BR')}, Operacional - PJ R$ ${config.tierAmounts.O.toLocaleString('pt-BR')}, Operacional - CLT R$ ${(config.tierAmounts.OCLT ?? 0).toLocaleString('pt-BR')}`
-      : `Rateio Percentual: Estratégico ${config.tierSplits.E}%, Tático ${config.tierSplits.T}%, Operacional - PJ ${config.tierSplits.O}%, Operacional - CLT ${config.tierSplits.OCLT ?? 0}%`;
+      ? `Rateio por Valor R$: Estratégico R$ ${config.tierAmounts.E.toLocaleString('pt-BR')}, Tático R$ ${config.tierAmounts.T.toLocaleString('pt-BR')}, Operacional R$ ${config.tierAmounts.O.toLocaleString('pt-BR')}`
+      : `Rateio Percentual: Estratégico ${formatSplitPct(config.tierSplits.E)}, Tático ${formatSplitPct(config.tierSplits.T)}, Operacional ${formatSplitPct(config.tierSplits.O)}`;
     const glosaDesc = config.allowGlosados
       ? `Glosados incluídos (${config.selectedGlosadosExceptions.length} exceções)`
       : 'Glosados desclassificados';
@@ -1001,7 +1004,6 @@ export function BprCockpitModal({
         amountPerE: summary.layers.E.amountPerEligible,
         amountPerT: summary.layers.T.amountPerEligible,
         amountPerO: summary.layers.O.amountPerEligible,
-        amountPerOCLT: summary.layers.OCLT?.amountPerEligible ?? 0,
         layers: summary.layers
       },
       candidatesSnapshot: summary.candidates
@@ -1042,25 +1044,25 @@ export function BprCockpitModal({
     const mode = scenario.config.splitMode || 'percentage';
     setCloneSplitMode(mode);
     setCloneTotalPool(scenario.config.totalPoolAmount || scenario.summary.totalPoolAmount || 0);
+    const rawScSplits = scenario.config.tierSplits as (typeof scenario.config.tierSplits & { OCLT?: number }) | undefined;
+    const rawScAmounts = scenario.config.tierAmounts as (typeof scenario.config.tierAmounts & { OCLT?: number }) | undefined;
     setCloneTierSplits(
-      scenario.config.tierSplits
+      rawScSplits
         ? {
-            E: scenario.config.tierSplits.E,
-            T: scenario.config.tierSplits.T,
-            O: scenario.config.tierSplits.O,
-            OCLT: scenario.config.tierSplits.OCLT ?? 0,
+            E: Number((rawScSplits.E || 0).toFixed(1)),
+            T: Number((rawScSplits.T || 0).toFixed(1)),
+            O: Number(((rawScSplits.O || 0) + (rawScSplits.OCLT || 0)).toFixed(1)),
           }
-        : { E: 30, T: 30, O: 20, OCLT: 20 }
+        : { E: 30, T: 40, O: 30 }
     );
     setCloneTierAmounts(
-      scenario.config.tierAmounts
+      rawScAmounts
         ? {
-            E: scenario.config.tierAmounts.E,
-            T: scenario.config.tierAmounts.T,
-            O: scenario.config.tierAmounts.O,
-            OCLT: scenario.config.tierAmounts.OCLT ?? 0,
+            E: rawScAmounts.E || 0,
+            T: rawScAmounts.T || 0,
+            O: Number(((rawScAmounts.O || 0) + (rawScAmounts.OCLT || 0)).toFixed(2)),
           }
-        : { E: 0, T: 0, O: 0, OCLT: 0 }
+        : { E: 0, T: 0, O: 0 }
     );
     setIsCloneScenarioModalOpen(true);
   };
@@ -1070,9 +1072,9 @@ export function BprCockpitModal({
     if (!cloneTargetScenario || !cloneNameInput.trim()) return;
 
     if (cloneSplitMode === 'percentage') {
-      const sumSplits = (cloneTierSplits.E || 0) + (cloneTierSplits.T || 0) + (cloneTierSplits.O || 0) + (cloneTierSplits.OCLT || 0);
-      if (sumSplits !== 100) {
-        alert(`A soma dos percentuais deve ser exatamente 100% (atual: ${sumSplits}%). Ajuste os valores antes de salvar.`);
+      const sumSplits = Number(((cloneTierSplits.E || 0) + (cloneTierSplits.T || 0) + (cloneTierSplits.O || 0)).toFixed(1));
+      if (Math.abs(sumSplits - 100) >= 0.05) {
+        alert(`A soma dos percentuais deve ser exatamente 100% (atual: ${formatSplitPct(sumSplits)}). Ajuste os valores antes de salvar.`);
         return;
       }
     }
@@ -1081,7 +1083,7 @@ export function BprCockpitModal({
       ...cloneTargetScenario.config,
       splitMode: cloneSplitMode,
       totalPoolAmount: cloneSplitMode === 'amount'
-        ? Number(((cloneTierAmounts.E || 0) + (cloneTierAmounts.T || 0) + (cloneTierAmounts.O || 0) + (cloneTierAmounts.OCLT || 0)).toFixed(2))
+        ? Number(((cloneTierAmounts.E || 0) + (cloneTierAmounts.T || 0) + (cloneTierAmounts.O || 0)).toFixed(2))
         : cloneTotalPool,
       tierSplits: cloneTierSplits,
       tierAmounts: cloneTierAmounts
@@ -1115,7 +1117,7 @@ export function BprCockpitModal({
       ...cloneTargetScenario.config,
       splitMode: cloneSplitMode,
       totalPoolAmount: cloneSplitMode === 'amount'
-        ? Number(((cloneTierAmounts.E || 0) + (cloneTierAmounts.T || 0) + (cloneTierAmounts.O || 0) + (cloneTierAmounts.OCLT || 0)).toFixed(2))
+        ? Number(((cloneTierAmounts.E || 0) + (cloneTierAmounts.T || 0) + (cloneTierAmounts.O || 0)).toFixed(2))
         : cloneTotalPool,
       tierSplits: cloneTierSplits,
       tierAmounts: cloneTierAmounts
@@ -1143,7 +1145,7 @@ export function BprCockpitModal({
     });
     // Padrão executivo: foco estrito em elegíveis
     setExportEligibility('eligible_only');
-    setExportSelectedCamadas(['E', 'T', 'O', 'OCLT']);
+    setExportSelectedCamadas(['E', 'T', 'O_PJ', 'O_CLT']);
     setExportSelectedCompanies([]);
     setExportSelectedDedicatedGroupIds([]);
     setExportNameQuery('');
@@ -1202,7 +1204,7 @@ export function BprCockpitModal({
     const activeConf = exportCustomTargetConfig || config;
     const selectedGroupLabels = exportSelectedDedicatedGroupIds.map(id => {
       if (id === '__ALL_DEDICATED__') return 'Somente Grupos Específicos';
-      if (id === '__STANDARD_LAYERS__') return 'Somente Camadas E/T/O-PJ/O-CLT';
+      if (id === '__STANDARD_LAYERS__') return 'Somente Camadas E/T/O';
       return availableExportDedicatedGroups.find(g => g.id === id)?.name || id;
     });
     const fullMeta: BprPdfMeta = {
@@ -1253,7 +1255,7 @@ export function BprCockpitModal({
   };
 
   // Alternar Seleção de Camada no Modal de Exportação
-  const handleToggleExportCamada = (camada: BprCamada) => {
+  const handleToggleExportCamada = (camada: BprCamadaVisual) => {
     setExportSelectedCamadas(prev => 
       prev.includes(camada) ? prev.filter(c => c !== camada) : [...prev, camada]
     );
@@ -1762,12 +1764,11 @@ export function BprCockpitModal({
                       const eAmt = prev.tierAmounts?.E ?? Math.round((prev.totalPoolAmount * prev.tierSplits.E) / 100);
                       const tAmt = prev.tierAmounts?.T ?? Math.round((prev.totalPoolAmount * prev.tierSplits.T) / 100);
                       const oAmt = prev.tierAmounts?.O ?? Math.round((prev.totalPoolAmount * prev.tierSplits.O) / 100);
-                      const ocltAmt = prev.tierAmounts?.OCLT ?? Math.round((prev.totalPoolAmount * (prev.tierSplits.OCLT ?? 0)) / 100);
                       return {
                         ...prev,
                         splitMode: 'amount',
-                        tierAmounts: { E: eAmt, T: tAmt, O: oAmt, OCLT: ocltAmt },
-                        totalPoolAmount: eAmt + tAmt + oAmt + ocltAmt
+                        tierAmounts: { E: eAmt, T: tAmt, O: oAmt },
+                        totalPoolAmount: eAmt + tAmt + oAmt
                       };
                     })}
                     className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
@@ -1793,10 +1794,10 @@ export function BprCockpitModal({
                 }`}>
                   {config.splitMode === 'amount' 
                     ? `Total: ${formatCurrency(summary.totalPoolAmount)}`
-                    : `Soma: ${totalSplitPercent}% ${
+                    : `Soma: ${formatSplitPct(totalSplitPercent)} ${
                         isSplitValid
-                          ? (totalSplitPercent < 100 ? '(Abate Adic.) ✓' : '✓')
-                          : `(Ajuste ${100 - totalSplitPercent > 0 ? `+${100 - totalSplitPercent}%` : `${100 - totalSplitPercent}%`})`
+                          ? (totalSplitPercent < 99.95 ? '(Abate Adic.) ✓' : '✓')
+                          : `(Ajuste ${splitPercentDiff > 0 ? `+${formatSplitPct(splitPercentDiff)}` : formatSplitPct(splitPercentDiff)})`
                       }`
                   }
                 </span>
@@ -1825,8 +1826,7 @@ export function BprCockpitModal({
                         tierAmounts: {
                           E: Math.round((val * prev.tierSplits.E) / 100),
                           T: Math.round((val * prev.tierSplits.T) / 100),
-                          O: Math.round((val * prev.tierSplits.O) / 100),
-                          OCLT: Math.round((val * (prev.tierSplits.OCLT ?? 0)) / 100)
+                          O: Math.round((val * prev.tierSplits.O) / 100)
                         }
                       }));
                     }}
@@ -1860,15 +1860,16 @@ export function BprCockpitModal({
                           onChange={e => {
                             const val = Math.max(0, parseFloat(e.target.value) || 0);
                             setConfig(prev => {
-                              const cur = prev.tierAmounts || { E: 0, T: 0, O: 0, OCLT: 0 };
-                              const updated = { ...cur, E: val, OCLT: cur.OCLT ?? 0 };
-                              const newTotal = updated.E + updated.T + updated.O + (updated.OCLT || 0);
-                              const newSplits = newTotal > 0 ? {
-                                E: Math.round((updated.E / newTotal) * 100),
-                                T: Math.round((updated.T / newTotal) * 100),
-                                O: Math.round((updated.O / newTotal) * 100),
-                                OCLT: Math.round(((updated.OCLT || 0) / newTotal) * 100)
-                              } : prev.tierSplits;
+                              const cur = prev.tierAmounts || { E: 0, T: 0, O: 0 };
+                              const updated = { ...cur, E: val };
+                              const newTotal = updated.E + updated.T + updated.O;
+                              let newSplits = prev.tierSplits;
+                              if (newTotal > 0) {
+                                const ePct = Number(((updated.E / newTotal) * 100).toFixed(1));
+                                const tPct = Number(((updated.T / newTotal) * 100).toFixed(1));
+                                const oPct = Math.max(0, Number((100 - ePct - tPct).toFixed(1)));
+                                newSplits = { E: ePct, T: tPct, O: oPct };
+                              }
                               return { ...prev, tierAmounts: updated, totalPoolAmount: newTotal, tierSplits: newSplits };
                             });
                           }}
@@ -1881,12 +1882,14 @@ export function BprCockpitModal({
                           type="number"
                           min="0"
                           max="100"
+                          step="0.1"
+                          aria-label="Percentual para Estratégico"
                           value={config.tierSplits.E}
                           onChange={e => setConfig(prev => ({
                             ...prev,
-                            tierSplits: { ...prev.tierSplits, E: parseInt(e.target.value) || 0 }
+                            tierSplits: { ...prev.tierSplits, E: parseSplitPercentInput(e.target.value) }
                           }))}
-                          className="w-16 bg-white border border-blue-200 rounded-lg px-2 py-1 text-right font-black text-sm text-blue-700 font-mono"
+                          className="w-20 bg-white border border-blue-200 rounded-lg px-2 py-1 text-right font-black text-sm text-blue-700 font-mono"
                         />
                         <span className="text-sm font-bold text-slate-500">%</span>
                       </div>
@@ -1896,7 +1899,7 @@ export function BprCockpitModal({
                   {config.splitMode === 'amount' ? (
                     <div className="flex justify-between items-center text-xs font-bold text-blue-600/80">
                       <span>Equivalência percentual:</span>
-                      <span>{summary.layers.E.allocatedPercentage}% do montante</span>
+                      <span>{formatSplitPct(summary.layers.E.allocatedPercentage)} do montante</span>
                     </div>
                   ) : (
                     <>
@@ -1904,10 +1907,12 @@ export function BprCockpitModal({
                         type="range"
                         min="0"
                         max="100"
+                        step="0.1"
+                        aria-label="Slider percentual para Estratégico"
                         value={config.tierSplits.E}
                         onChange={e => setConfig(prev => ({
                           ...prev,
-                          tierSplits: { ...prev.tierSplits, E: parseInt(e.target.value) || 0 }
+                          tierSplits: { ...prev.tierSplits, E: parseSplitPercentInput(e.target.value) }
                         }))}
                         className="w-full h-2 bg-blue-200 rounded-lg appearance-none cursor-pointer accent-blue-500"
                       />
@@ -1938,15 +1943,16 @@ export function BprCockpitModal({
                           onChange={e => {
                             const val = Math.max(0, parseFloat(e.target.value) || 0);
                             setConfig(prev => {
-                              const cur = prev.tierAmounts || { E: 0, T: 0, O: 0, OCLT: 0 };
-                              const updated = { ...cur, T: val, OCLT: cur.OCLT ?? 0 };
-                              const newTotal = updated.E + updated.T + updated.O + (updated.OCLT || 0);
-                              const newSplits = newTotal > 0 ? {
-                                E: Math.round((updated.E / newTotal) * 100),
-                                T: Math.round((updated.T / newTotal) * 100),
-                                O: Math.round((updated.O / newTotal) * 100),
-                                OCLT: Math.round(((updated.OCLT || 0) / newTotal) * 100)
-                              } : prev.tierSplits;
+                              const cur = prev.tierAmounts || { E: 0, T: 0, O: 0 };
+                              const updated = { ...cur, T: val };
+                              const newTotal = updated.E + updated.T + updated.O;
+                              let newSplits = prev.tierSplits;
+                              if (newTotal > 0) {
+                                const ePct = Number(((updated.E / newTotal) * 100).toFixed(1));
+                                const tPct = Number(((updated.T / newTotal) * 100).toFixed(1));
+                                const oPct = Math.max(0, Number((100 - ePct - tPct).toFixed(1)));
+                                newSplits = { E: ePct, T: tPct, O: oPct };
+                              }
                               return { ...prev, tierAmounts: updated, totalPoolAmount: newTotal, tierSplits: newSplits };
                             });
                           }}
@@ -1959,12 +1965,14 @@ export function BprCockpitModal({
                           type="number"
                           min="0"
                           max="100"
+                          step="0.1"
+                          aria-label="Percentual para Tático"
                           value={config.tierSplits.T}
                           onChange={e => setConfig(prev => ({
                             ...prev,
-                            tierSplits: { ...prev.tierSplits, T: parseInt(e.target.value) || 0 }
+                            tierSplits: { ...prev.tierSplits, T: parseSplitPercentInput(e.target.value) }
                           }))}
-                          className="w-16 bg-white border border-indigo-200 rounded-lg px-2 py-1 text-right font-black text-sm text-indigo-700 font-mono"
+                          className="w-20 bg-white border border-indigo-200 rounded-lg px-2 py-1 text-right font-black text-sm text-indigo-700 font-mono"
                         />
                         <span className="text-sm font-bold text-slate-500">%</span>
                       </div>
@@ -1974,7 +1982,7 @@ export function BprCockpitModal({
                   {config.splitMode === 'amount' ? (
                     <div className="flex justify-between items-center text-xs font-bold text-indigo-600/80">
                       <span>Equivalência percentual:</span>
-                      <span>{summary.layers.T.allocatedPercentage}% do montante</span>
+                      <span>{formatSplitPct(summary.layers.T.allocatedPercentage)} do montante</span>
                     </div>
                   ) : (
                     <>
@@ -1982,10 +1990,12 @@ export function BprCockpitModal({
                         type="range"
                         min="0"
                         max="100"
+                        step="0.1"
+                        aria-label="Slider percentual para Tático"
                         value={config.tierSplits.T}
                         onChange={e => setConfig(prev => ({
                           ...prev,
-                          tierSplits: { ...prev.tierSplits, T: parseInt(e.target.value) || 0 }
+                          tierSplits: { ...prev.tierSplits, T: parseSplitPercentInput(e.target.value) }
                         }))}
                         className="w-full h-2 bg-indigo-200 rounded-lg appearance-none cursor-pointer accent-indigo-500"
                       />
@@ -1997,94 +2007,18 @@ export function BprCockpitModal({
                   )}
                 </div>
 
-                {/* Operacional - PJ (O-PJ) */}
-                <div className="bg-teal-50 p-3.5 rounded-xl border border-teal-100 space-y-2">
-                  <div className="flex justify-between items-center">
-                    <span className="text-sm font-black text-teal-700 flex items-center gap-1.5">
-                      <span className="w-2.5 h-2.5 rounded-full bg-teal-500 inline-block"></span>
-                      Operacional - PJ (O-PJ)
-                    </span>
-
-                    {config.splitMode === 'amount' ? (
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-bold text-teal-600">R$</span>
-                        <input
-                          type="number"
-                          step="1000"
-                          min="0"
-                          aria-label="Valor fixo em reais para Operacional PJ"
-                          value={config.tierAmounts?.O ?? Math.round((config.totalPoolAmount * config.tierSplits.O) / 100)}
-                          onChange={e => {
-                            const val = Math.max(0, parseFloat(e.target.value) || 0);
-                            setConfig(prev => {
-                              const cur = prev.tierAmounts || { E: 0, T: 0, O: 0, OCLT: 0 };
-                              const updated = { ...cur, O: val, OCLT: cur.OCLT ?? 0 };
-                              const newTotal = updated.E + updated.T + updated.O + (updated.OCLT || 0);
-                              const newSplits = newTotal > 0 ? {
-                                E: Math.round((updated.E / newTotal) * 100),
-                                T: Math.round((updated.T / newTotal) * 100),
-                                O: Math.round((updated.O / newTotal) * 100),
-                                OCLT: Math.round(((updated.OCLT || 0) / newTotal) * 100)
-                              } : prev.tierSplits;
-                              return { ...prev, tierAmounts: updated, totalPoolAmount: newTotal, tierSplits: newSplits };
-                            });
-                          }}
-                          className="w-28 bg-white border border-teal-300 rounded-lg px-2.5 py-1 text-right font-black text-sm text-teal-800 font-mono shadow-sm"
-                        />
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-1">
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          aria-label="Percentual para Operacional PJ"
-                          value={config.tierSplits.O}
-                          onChange={e => setConfig(prev => ({
-                            ...prev,
-                            tierSplits: { ...prev.tierSplits, O: parseInt(e.target.value) || 0 }
-                          }))}
-                          className="w-16 bg-white border border-teal-200 rounded-lg px-2 py-1 text-right font-black text-sm text-teal-700 font-mono"
-                        />
-                        <span className="text-sm font-bold text-slate-500">%</span>
-                      </div>
-                    )}
-                  </div>
-
-                  {config.splitMode === 'amount' ? (
-                    <div className="flex justify-between items-center text-xs font-bold text-teal-600/80">
-                      <span>Equivalência percentual:</span>
-                      <span>{summary.layers.O.allocatedPercentage}% do montante</span>
-                    </div>
-                  ) : (
-                    <>
-                      <input
-                        type="range"
-                        min="0"
-                        max="100"
-                        aria-label="Slider percentual para Operacional PJ"
-                        value={config.tierSplits.O}
-                        onChange={e => setConfig(prev => ({
-                          ...prev,
-                          tierSplits: { ...prev.tierSplits, O: parseInt(e.target.value) || 0 }
-                        }))}
-                        className="w-full h-2 bg-teal-200 rounded-lg appearance-none cursor-pointer accent-teal-500"
-                      />
-                      <div className="flex justify-between items-center text-[11px] font-bold text-teal-600">
-                        <span>Equivalente em R$:</span>
-                        <span className="font-mono">{formatCurrency(summary.layers.O.totalLayerAmount)}</span>
-                      </div>
-                    </>
-                  )}
-                </div>
-
-                {/* Operacional - CLT (O-CLT) */}
+                {/* Operacional (O) — Montante Único (PJ + CLT) */}
                 <div className="bg-emerald-50 p-3.5 rounded-xl border border-emerald-100 space-y-2">
-                  <div className="flex justify-between items-center">
-                    <span className="text-sm font-black text-emerald-700 flex items-center gap-1.5">
-                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>
-                      Operacional - CLT (O-CLT)
-                    </span>
+                  <div className="flex justify-between items-center gap-2">
+                    <div>
+                      <span className="text-sm font-black text-emerald-700 flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>
+                        Operacional (O)
+                      </span>
+                      <span className="text-[10px] font-bold text-emerald-700/80 block">
+                        Montante único · PJ e CLT separados nos filtros
+                      </span>
+                    </div>
 
                     {config.splitMode === 'amount' ? (
                       <div className="flex items-center gap-1.5">
@@ -2093,20 +2027,21 @@ export function BprCockpitModal({
                           type="number"
                           step="1000"
                           min="0"
-                          aria-label="Valor fixo em reais para Operacional CLT"
-                          value={config.tierAmounts?.OCLT ?? Math.round((config.totalPoolAmount * (config.tierSplits.OCLT ?? 0)) / 100)}
+                          aria-label="Valor fixo em reais para Operacional"
+                          value={config.tierAmounts?.O ?? Math.round((config.totalPoolAmount * config.tierSplits.O) / 100)}
                           onChange={e => {
                             const val = Math.max(0, parseFloat(e.target.value) || 0);
                             setConfig(prev => {
-                              const cur = prev.tierAmounts || { E: 0, T: 0, O: 0, OCLT: 0 };
-                              const updated = { ...cur, OCLT: val };
-                              const newTotal = updated.E + updated.T + updated.O + updated.OCLT;
-                              const newSplits = newTotal > 0 ? {
-                                E: Math.round((updated.E / newTotal) * 100),
-                                T: Math.round((updated.T / newTotal) * 100),
-                                O: Math.round((updated.O / newTotal) * 100),
-                                OCLT: Math.round((updated.OCLT / newTotal) * 100)
-                              } : prev.tierSplits;
+                              const cur = prev.tierAmounts || { E: 0, T: 0, O: 0 };
+                              const updated = { ...cur, O: val };
+                              const newTotal = updated.E + updated.T + updated.O;
+                              let newSplits = prev.tierSplits;
+                              if (newTotal > 0) {
+                                const ePct = Number(((updated.E / newTotal) * 100).toFixed(1));
+                                const tPct = Number(((updated.T / newTotal) * 100).toFixed(1));
+                                const oPct = Math.max(0, Number((100 - ePct - tPct).toFixed(1)));
+                                newSplits = { E: ePct, T: tPct, O: oPct };
+                              }
                               return { ...prev, tierAmounts: updated, totalPoolAmount: newTotal, tierSplits: newSplits };
                             });
                           }}
@@ -2119,13 +2054,14 @@ export function BprCockpitModal({
                           type="number"
                           min="0"
                           max="100"
-                          aria-label="Percentual para Operacional CLT"
-                          value={config.tierSplits.OCLT ?? 0}
+                          step="0.1"
+                          aria-label="Percentual para Operacional"
+                          value={config.tierSplits.O}
                           onChange={e => setConfig(prev => ({
                             ...prev,
-                            tierSplits: { ...prev.tierSplits, OCLT: parseInt(e.target.value) || 0 }
+                            tierSplits: { ...prev.tierSplits, O: parseSplitPercentInput(e.target.value) }
                           }))}
-                          className="w-16 bg-white border border-emerald-200 rounded-lg px-2 py-1 text-right font-black text-sm text-emerald-700 font-mono"
+                          className="w-20 bg-white border border-emerald-200 rounded-lg px-2 py-1 text-right font-black text-sm text-emerald-700 font-mono"
                         />
                         <span className="text-sm font-bold text-slate-500">%</span>
                       </div>
@@ -2135,7 +2071,7 @@ export function BprCockpitModal({
                   {config.splitMode === 'amount' ? (
                     <div className="flex justify-between items-center text-xs font-bold text-emerald-600/80">
                       <span>Equivalência percentual:</span>
-                      <span>{summary.layers.OCLT?.allocatedPercentage ?? 0}% do montante</span>
+                      <span>{formatSplitPct(summary.layers.O.allocatedPercentage)} do montante</span>
                     </div>
                   ) : (
                     <>
@@ -2143,17 +2079,18 @@ export function BprCockpitModal({
                         type="range"
                         min="0"
                         max="100"
-                        aria-label="Slider percentual para Operacional CLT"
-                        value={config.tierSplits.OCLT ?? 0}
+                        step="0.1"
+                        aria-label="Slider percentual para Operacional"
+                        value={config.tierSplits.O}
                         onChange={e => setConfig(prev => ({
                           ...prev,
-                          tierSplits: { ...prev.tierSplits, OCLT: parseInt(e.target.value) || 0 }
+                          tierSplits: { ...prev.tierSplits, O: parseSplitPercentInput(e.target.value) }
                         }))}
                         className="w-full h-2 bg-emerald-200 rounded-lg appearance-none cursor-pointer accent-emerald-500"
                       />
                       <div className="flex justify-between items-center text-[11px] font-bold text-emerald-600">
                         <span>Equivalente em R$:</span>
-                        <span className="font-mono">{formatCurrency(summary.layers.OCLT?.totalLayerAmount ?? 0)}</span>
+                        <span className="font-mono">{formatCurrency(summary.layers.O.totalLayerAmount)}</span>
                       </div>
                     </>
                   )}
@@ -2203,7 +2140,7 @@ export function BprCockpitModal({
                     }}
                     className="w-full min-h-[40px] bg-white border border-amber-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800 outline-none focus:border-amber-500"
                   >
-                    <option value="total_pool">Total Rateado (Padrão — Desconta dos 4 Níveis)</option>
+                    <option value="total_pool">Total Rateado (Padrão — Desconta dos 3 Níveis)</option>
                     <option value="selected_layers">Níveis Específicos (Selecionar 1 ou mais camadas)</option>
                     <option value="own_layer">Própria Camada do Colaborador</option>
                     <option value="extra_bonus">Não descontar — Acréscimo de Bônus ao Total</option>
@@ -2215,7 +2152,7 @@ export function BprCockpitModal({
                     <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
                       Marque os níveis que irão custear os adicionais (1 ou mais):
                     </span>
-                    <div className="grid grid-cols-2 gap-1.5">
+                    <div className="grid grid-cols-3 gap-1.5">
                       {([
                         {
                           key: 'E' as BprCamada,
@@ -2231,13 +2168,7 @@ export function BprCockpitModal({
                         },
                         {
                           key: 'O' as BprCamada,
-                          short: 'Operac. PJ (O-PJ)',
-                          activeCls: 'bg-teal-600 text-white border-teal-700 shadow-xs',
-                          idleCls: 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-teal-50 hover:text-teal-700',
-                        },
-                        {
-                          key: 'OCLT' as BprCamada,
-                          short: 'Operac. CLT (O-CLT)',
+                          short: 'Operac. (O)',
                           activeCls: 'bg-emerald-600 text-white border-emerald-700 shadow-xs',
                           idleCls: 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-emerald-50 hover:text-emerald-700',
                         },
@@ -2301,8 +2232,7 @@ export function BprCockpitModal({
                             onChange={e => setFloorTargetLayer(e.target.value as BprCamada)}
                             className="w-full min-h-[40px] bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 outline-none focus:border-amber-500"
                           >
-                            <option value="OCLT">Operacional - CLT (O-CLT)</option>
-                            <option value="O">Operacional - PJ (O-PJ)</option>
+                            <option value="O">Operacional (O)</option>
                             <option value="T">Tático (T)</option>
                             <option value="E">Estratégico (E)</option>
                           </select>
@@ -2383,13 +2313,13 @@ export function BprCockpitModal({
                         <span className="font-sans font-semibold">(-) Adicionais Individuais:</span>
                         <span className="font-bold">- {formatCurrency(totalAdditionalAmount)}</span>
                       </div>
-                      {(['E', 'T', 'O', 'OCLT'] as BprCamada[]).some(k => (summary.layers[k]?.additionalDeductedFromLayer || 0) > 0) && (
+                      {(['E', 'T', 'O'] as BprCamada[]).some(k => (summary.layers[k]?.additionalDeductedFromLayer || 0) > 0) && (
                         <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-amber-800/90 font-sans pt-0.5">
-                          {(['E', 'T', 'O', 'OCLT'] as BprCamada[])
+                          {(['E', 'T', 'O'] as BprCamada[])
                             .filter(k => (summary.layers[k]?.additionalDeductedFromLayer || 0) > 0)
                             .map(k => (
                               <span key={k} className="font-mono font-bold">
-                                {k === 'O' ? 'O-PJ' : k === 'OCLT' ? 'O-CLT' : k}: -{formatCurrency(summary.layers[k]?.additionalDeductedFromLayer || 0)}
+                                {k}: -{formatCurrency(summary.layers[k]?.additionalDeductedFromLayer || 0)}
                               </span>
                             ))}
                         </div>
@@ -2412,11 +2342,11 @@ export function BprCockpitModal({
             <div className="lg:col-span-7 space-y-4">
               
               {/* Cards de Resumo por Camada */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {/* Estratégico */}
                 <div className="bg-gradient-to-br from-blue-50 to-white border border-blue-200 rounded-2xl p-5 space-y-2.5 shadow-sm">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-black uppercase text-blue-600 tracking-wider">Estratégico ({config.tierSplits.E}%)</span>
+                    <span className="text-xs font-black uppercase text-blue-600 tracking-wider">Estratégico ({formatSplitPct(config.tierSplits.E)})</span>
                     <span className="w-7 h-7 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center text-sm font-black">E</span>
                   </div>
                   <div>
@@ -2451,7 +2381,7 @@ export function BprCockpitModal({
                 {/* Tático */}
                 <div className="bg-gradient-to-br from-indigo-50 to-white border border-indigo-200 rounded-2xl p-5 space-y-2.5 shadow-sm">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-black uppercase text-indigo-600 tracking-wider">Tático ({config.tierSplits.T}%)</span>
+                    <span className="text-xs font-black uppercase text-indigo-600 tracking-wider">Tático ({formatSplitPct(config.tierSplits.T)})</span>
                     <span className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-600 flex items-center justify-center text-sm font-black">T</span>
                   </div>
                   <div>
@@ -2483,75 +2413,51 @@ export function BprCockpitModal({
                   </div>
                 </div>
 
-                {/* Operacional - PJ */}
-                <div className="bg-gradient-to-br from-teal-50 to-white border border-teal-200 rounded-2xl p-5 space-y-2.5 shadow-sm">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-black uppercase text-teal-700 tracking-wider">Operacional - PJ ({config.tierSplits.O}%)</span>
-                    <span className="px-2 h-7 rounded-lg bg-teal-100 text-teal-700 flex items-center justify-center text-xs font-black shrink-0">O-PJ</span>
-                  </div>
-                  <div>
-                    <div className="text-xl font-black text-slate-900 font-mono">{formatCurrency(summary.layers.O.totalLayerAmount)}</div>
-                    {((summary.layers.O.additionalDeductedFromLayer || 0) > 0 || (summary.layers.O.dedicatedGroupsDeductedFromLayer || 0) > 0) && (
-                      <div className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200/70 rounded-md px-1.5 py-0.5 mt-1 font-mono">
-                        Bruto: {formatCurrency(summary.layers.O.grossLayerAmount || 0)}
-                        {(summary.layers.O.dedicatedGroupsDeductedFromLayer || 0) > 0 && ` · (-) Grupos: -${formatCurrency(summary.layers.O.dedicatedGroupsDeductedFromLayer || 0)}`}
-                        {(summary.layers.O.additionalDeductedFromLayer || 0) > 0 && ` · (-) Adic.: -${formatCurrency(summary.layers.O.additionalDeductedFromLayer || 0)}`}
+                {/* Operacional (Montante Único — PJ + CLT) */}
+                {(() => {
+                  const opStdEligibles = (summary.candidates || []).filter(
+                    c => c.isEligible && !c.dedicatedGroupId && c.camada === 'O'
+                  );
+                  const opPjElig = opStdEligibles.filter(c => BprService.resolveCandidateVisualCamada(c) === 'O_PJ').length;
+                  const opCltElig = opStdEligibles.filter(c => BprService.resolveCandidateVisualCamada(c) === 'O_CLT').length;
+                  return (
+                    <div className="bg-gradient-to-br from-emerald-50 to-white border border-emerald-200 rounded-2xl p-5 space-y-2.5 shadow-sm">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-black uppercase text-emerald-700 tracking-wider">Operacional ({formatSplitPct(config.tierSplits.O)})</span>
+                        <span className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center text-sm font-black shrink-0">O</span>
                       </div>
-                    )}
-                    <div className="text-xs text-slate-500 font-bold mt-0.5">
-                      {summary.layers.O.eligibleCount} elegíveis ({summary.layers.O.ineligibleCount} fora)
+                      <div>
+                        <div className="text-xl font-black text-slate-900 font-mono">{formatCurrency(summary.layers.O.totalLayerAmount)}</div>
+                        {((summary.layers.O.additionalDeductedFromLayer || 0) > 0 || (summary.layers.O.dedicatedGroupsDeductedFromLayer || 0) > 0) && (
+                          <div className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200/70 rounded-md px-1.5 py-0.5 mt-1 font-mono">
+                            Bruto: {formatCurrency(summary.layers.O.grossLayerAmount || 0)}
+                            {(summary.layers.O.dedicatedGroupsDeductedFromLayer || 0) > 0 && ` · (-) Grupos: -${formatCurrency(summary.layers.O.dedicatedGroupsDeductedFromLayer || 0)}`}
+                            {(summary.layers.O.additionalDeductedFromLayer || 0) > 0 && ` · (-) Adic.: -${formatCurrency(summary.layers.O.additionalDeductedFromLayer || 0)}`}
+                          </div>
+                        )}
+                        <div className="text-xs text-slate-500 font-bold mt-0.5">
+                          {summary.layers.O.eligibleCount > 0 && opPjElig + opCltElig > 0
+                            ? `${summary.layers.O.eligibleCount} elegíveis (${opPjElig} PJ · ${opCltElig} CLT) · ${summary.layers.O.ineligibleCount} fora`
+                            : `${summary.layers.O.eligibleCount} elegíveis (${summary.layers.O.ineligibleCount} fora)`}
+                        </div>
+                      </div>
+                      <div className="pt-2 border-t border-emerald-100 space-y-1">
+                        <span className="text-[11px] font-bold text-slate-500 uppercase block">Valor por Pessoa:</span>
+                        <span className="text-lg font-black text-emerald-700 font-mono block">
+                          {summary.layers.O.eligibleCount > 0 ? formatCurrency(summary.layers.O.amountPerEligible) : '—'}
+                        </span>
+                        {(summary.layers.O.eligibleWithHistoryCount || 0) > 0 && (
+                          <div
+                            className="text-[10px] font-black text-sky-800 bg-sky-50 border border-sky-200 rounded-md px-1.5 py-0.5 font-mono inline-block"
+                            title={`Base: ${summary.layers.O.eligibleWithHistoryCount} de ${summary.layers.O.eligibleCount} elegíveis com histórico no período (Média mensal acumulada: ${formatCurrency(summary.layers.O.monthlyAverageBase || 0)} · ${formatPctPtBr(summary.layers.O.bprVsPeriodTotalPct)} do montante do período)`}
+                          >
+                            {formatPctPtBr(summary.layers.O.bprVsMonthlyAvgPct)} méd. ({formatMultiplePtBr(summary.layers.O.bprMultipleOfMonthlyAvg)})
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                  <div className="pt-2 border-t border-teal-100 space-y-1">
-                    <span className="text-[11px] font-bold text-slate-500 uppercase block">Valor por Pessoa:</span>
-                    <span className="text-lg font-black text-teal-700 font-mono block">
-                      {summary.layers.O.eligibleCount > 0 ? formatCurrency(summary.layers.O.amountPerEligible) : '—'}
-                    </span>
-                    {(summary.layers.O.eligibleWithHistoryCount || 0) > 0 && (
-                      <div
-                        className="text-[10px] font-black text-sky-800 bg-sky-50 border border-sky-200 rounded-md px-1.5 py-0.5 font-mono inline-block"
-                        title={`Base: ${summary.layers.O.eligibleWithHistoryCount} de ${summary.layers.O.eligibleCount} elegíveis com histórico no período (Média mensal acumulada: ${formatCurrency(summary.layers.O.monthlyAverageBase || 0)} · ${formatPctPtBr(summary.layers.O.bprVsPeriodTotalPct)} do montante do período)`}
-                      >
-                        {formatPctPtBr(summary.layers.O.bprVsMonthlyAvgPct)} méd. ({formatMultiplePtBr(summary.layers.O.bprMultipleOfMonthlyAvg)})
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Operacional - CLT */}
-                <div className="bg-gradient-to-br from-emerald-50 to-white border border-emerald-200 rounded-2xl p-5 space-y-2.5 shadow-sm">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-black uppercase text-emerald-700 tracking-wider">Operacional - CLT ({config.tierSplits.OCLT ?? 0}%)</span>
-                    <span className="px-2 h-7 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center text-xs font-black shrink-0">O-CLT</span>
-                  </div>
-                  <div>
-                    <div className="text-xl font-black text-slate-900 font-mono">{formatCurrency(summary.layers.OCLT?.totalLayerAmount ?? 0)}</div>
-                    {((summary.layers.OCLT?.additionalDeductedFromLayer || 0) > 0 || (summary.layers.OCLT?.dedicatedGroupsDeductedFromLayer || 0) > 0) && (
-                      <div className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200/70 rounded-md px-1.5 py-0.5 mt-1 font-mono">
-                        Bruto: {formatCurrency(summary.layers.OCLT?.grossLayerAmount || 0)}
-                        {(summary.layers.OCLT?.dedicatedGroupsDeductedFromLayer || 0) > 0 && ` · (-) Grupos: -${formatCurrency(summary.layers.OCLT?.dedicatedGroupsDeductedFromLayer || 0)}`}
-                        {(summary.layers.OCLT?.additionalDeductedFromLayer || 0) > 0 && ` · (-) Adic.: -${formatCurrency(summary.layers.OCLT?.additionalDeductedFromLayer || 0)}`}
-                      </div>
-                    )}
-                    <div className="text-xs text-slate-500 font-bold mt-0.5">
-                      {summary.layers.OCLT?.eligibleCount ?? 0} elegíveis ({summary.layers.OCLT?.ineligibleCount ?? 0} fora)
-                    </div>
-                  </div>
-                  <div className="pt-2 border-t border-emerald-100 space-y-1">
-                    <span className="text-[11px] font-bold text-slate-500 uppercase block">Valor por Pessoa:</span>
-                    <span className="text-lg font-black text-emerald-700 font-mono block">
-                      {(summary.layers.OCLT?.eligibleCount ?? 0) > 0 ? formatCurrency(summary.layers.OCLT?.amountPerEligible ?? 0) : '—'}
-                    </span>
-                    {(summary.layers.OCLT?.eligibleWithHistoryCount || 0) > 0 && (
-                      <div
-                        className="text-[10px] font-black text-sky-800 bg-sky-50 border border-sky-200 rounded-md px-1.5 py-0.5 font-mono inline-block"
-                        title={`Base: ${summary.layers.OCLT?.eligibleWithHistoryCount} de ${summary.layers.OCLT?.eligibleCount} elegíveis com histórico no período (Média mensal acumulada: ${formatCurrency(summary.layers.OCLT?.monthlyAverageBase || 0)} · ${formatPctPtBr(summary.layers.OCLT?.bprVsPeriodTotalPct)} do montante do período)`}
-                      >
-                        {formatPctPtBr(summary.layers.OCLT?.bprVsMonthlyAvgPct)} méd. ({formatMultiplePtBr(summary.layers.OCLT?.bprMultipleOfMonthlyAvg)})
-                      </div>
-                    )}
-                  </div>
-                </div>
+                  );
+                })()}
               </div>
 
               {/* Simulador de Meta por Múltiplo Salarial por Camada (x) */}
@@ -2582,15 +2488,14 @@ export function BprCockpitModal({
                 {isTargetMultiplePanelOpen && (
                   <div className="p-4 sm:p-5 space-y-3.5 border-t border-sky-100">
                     <p className="text-xs text-slate-600">
-                      Informe o múltiplo alvo sobre a <strong>média mensal recebida</strong> em cada camada (ex.: <span className="font-mono font-bold">2,0x</span> Estratégico, <span className="font-mono font-bold">1,5x</span> Tático, <span className="font-mono font-bold">1,0x</span> Operacional PJ/CLT) para calcular o montante necessário.
+                      Informe o múltiplo alvo sobre a <strong>média mensal recebida</strong> em cada camada (ex.: <span className="font-mono font-bold">2,0x</span> Estratégico, <span className="font-mono font-bold">1,5x</span> Tático, <span className="font-mono font-bold">1,0x</span> Operacional) para calcular o montante necessário.
                     </p>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       {([
                         { key: 'E' as BprCamada, title: 'Estratégico (E)', boxClass: 'bg-blue-50/60 border-blue-200', accentText: 'text-blue-700' },
                         { key: 'T' as BprCamada, title: 'Tático (T)', boxClass: 'bg-slate-50 border-slate-200', accentText: 'text-slate-800' },
-                        { key: 'O' as BprCamada, title: 'Operacional - PJ (O-PJ)', boxClass: 'bg-teal-50/60 border-teal-200', accentText: 'text-teal-700' },
-                        { key: 'OCLT' as BprCamada, title: 'Operacional - CLT (O-CLT)', boxClass: 'bg-emerald-50/60 border-emerald-200', accentText: 'text-emerald-700' },
+                        { key: 'O' as BprCamada, title: 'Operacional (O)', boxClass: 'bg-emerald-50/60 border-emerald-200', accentText: 'text-emerald-700' },
                       ]).map(item => {
                         const proj = targetMultipleSimulation.layers[item.key];
                         return (
@@ -2617,7 +2522,7 @@ export function BprCockpitModal({
                             {proj.eligibleWithHistoryCount > 0 ? (
                               <div className="text-[11px] font-mono space-y-0.5 pt-1 border-t border-slate-200/70">
                                 <div className="flex justify-between">
-                                  <span className="font-sans text-slate-500">Montante ({proj.equivalentPercentage}%):</span>
+                                  <span className="font-sans text-slate-500">Montante ({formatSplitPct(proj.equivalentPercentage)}):</span>
                                   <strong className="text-slate-900">{formatCurrency(proj.requiredLayerAmount)}</strong>
                                 </div>
                                 <div className="flex justify-between">
@@ -2962,18 +2867,18 @@ export function BprCockpitModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCamadaFilter('O')}
+                  onClick={() => setCamadaFilter('O_PJ')}
                   className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                    camadaFilter === 'O' ? 'bg-teal-600 text-white' : 'text-teal-700 hover:text-teal-800'
+                    camadaFilter === 'O_PJ' ? 'bg-teal-600 text-white' : 'text-teal-700 hover:text-teal-800'
                   }`}
                 >
                   Operacional - PJ
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCamadaFilter('OCLT')}
+                  onClick={() => setCamadaFilter('O_CLT')}
                   className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                    camadaFilter === 'OCLT' ? 'bg-emerald-600 text-white' : 'text-emerald-700 hover:text-emerald-800'
+                    camadaFilter === 'O_CLT' ? 'bg-emerald-600 text-white' : 'text-emerald-700 hover:text-emerald-800'
                   }`}
                 >
                   Operacional - CLT
@@ -3235,11 +3140,12 @@ export function BprCockpitModal({
                     const isExcluded = (config.manuallyExcludedEmployeeIds || []).includes(c.employeeId);
                     const isCheckedForGroup = selectedIdsForNewGroup.includes(c.employeeId);
                     const isSelectDisabled = isExcluded || Boolean(c.dedicatedGroupId);
-                    const camadaBadgeColor = c.camada === 'E' 
+                    const visualCamada = BprService.resolveCandidateVisualCamada(c);
+                    const camadaBadgeColor = visualCamada === 'E' 
                       ? 'bg-blue-50 text-blue-700 border-blue-200' 
-                      : c.camada === 'T' 
+                      : visualCamada === 'T' 
                       ? 'bg-indigo-50 text-indigo-700 border-indigo-200' 
-                      : c.camada === 'O'
+                      : visualCamada === 'O_PJ'
                       ? 'bg-teal-50 text-teal-700 border-teal-200'
                       : 'bg-emerald-50 text-emerald-700 border-emerald-200';
 
@@ -3311,7 +3217,7 @@ export function BprCockpitModal({
                             </div>
                           ) : (
                             <span className={`inline-block text-xs font-black px-2.5 py-1 rounded-lg border ${camadaBadgeColor}`}>
-                              {c.camada === 'O' ? 'O-PJ' : c.camada === 'OCLT' ? 'O-CLT' : c.camada} — {c.camadaLabel}
+                              {visualCamada === 'O_PJ' ? 'O-PJ' : visualCamada === 'O_CLT' ? 'O-CLT' : visualCamada} — {c.camadaLabel}
                             </span>
                           )}
                         </td>
@@ -3659,16 +3565,10 @@ export function BprCockpitModal({
                     T: {(summary.layers.T.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.T.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.T.bprMultipleOfMonthlyAvg)})` : '—'}
                   </span>
                   <span
-                    className="px-2 py-0.5 rounded-md bg-teal-50 text-teal-700 border border-teal-200 font-black"
-                    title={`Operacional - PJ (O-PJ): ${summary.layers.O.eligibleWithHistoryCount || 0} de ${summary.layers.O.eligibleCount} elegíveis com histórico`}
-                  >
-                    O-PJ: {(summary.layers.O.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.O.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.O.bprMultipleOfMonthlyAvg)})` : '—'}
-                  </span>
-                  <span
                     className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-black"
-                    title={`Operacional - CLT (O-CLT): ${summary.layers.OCLT?.eligibleWithHistoryCount || 0} de ${summary.layers.OCLT?.eligibleCount ?? 0} elegíveis com histórico`}
+                    title={`Operacional (O): ${summary.layers.O.eligibleWithHistoryCount || 0} de ${summary.layers.O.eligibleCount} elegíveis com histórico`}
                   >
-                    O-CLT: {(summary.layers.OCLT?.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.OCLT?.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.OCLT?.bprMultipleOfMonthlyAvg)})` : '—'}
+                    O: {(summary.layers.O.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.O.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.O.bprMultipleOfMonthlyAvg)})` : '—'}
                   </span>
                   <span
                     className="px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200 font-black"
@@ -3958,10 +3858,10 @@ export function BprCockpitModal({
                   <tr>
                     <td className="py-3 px-4 font-bold text-slate-700">Alíquotas por Camada</td>
                     <td className="py-3 px-4 font-mono text-slate-500">
-                      E: {config.tierSplits.E}% | T: {config.tierSplits.T}% | O-PJ: {config.tierSplits.O}% | O-CLT: {config.tierSplits.OCLT ?? 0}%
+                      E: {formatSplitPct(config.tierSplits.E)} | T: {formatSplitPct(config.tierSplits.T)} | O: {formatSplitPct(config.tierSplits.O)}
                     </td>
                     <td className="py-3 px-4 font-mono font-bold text-amber-700">
-                      {importedPatch.tierSplits ? `E: ${importedPatch.tierSplits.E}% | T: ${importedPatch.tierSplits.T}% | O-PJ: ${importedPatch.tierSplits.O}% | O-CLT: ${importedPatch.tierSplits.OCLT ?? 0}%` : 'Sem alteração'}
+                      {importedPatch.tierSplits ? `E: ${formatSplitPct(importedPatch.tierSplits.E)} | T: ${formatSplitPct(importedPatch.tierSplits.T)} | O: ${formatSplitPct(importedPatch.tierSplits.O)}` : 'Sem alteração'}
                     </td>
                   </tr>
 
@@ -4360,9 +4260,9 @@ export function BprCockpitModal({
                           <strong className="text-sm font-black text-slate-800">{scenario.summary.totalEligible} colaboradores</strong>
                         </div>
                         <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Valor Base E / T / O-PJ / O-CLT</span>
+                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Valor Base E / T / O</span>
                           <span className="text-[11px] font-bold text-slate-700 block truncate">
-                            E: {formatCurrency(scenario.summary.amountPerE || 0)} | T: {formatCurrency(scenario.summary.amountPerT || 0)} | O-PJ: {formatCurrency(scenario.summary.amountPerO || 0)} | O-CLT: {formatCurrency(scenario.summary.amountPerOCLT ?? scenario.summary.layers?.OCLT?.amountPerEligible ?? 0)}
+                            E: {formatCurrency(scenario.summary.amountPerE || 0)} | T: {formatCurrency(scenario.summary.amountPerT || 0)} | O: {formatCurrency(scenario.summary.amountPerO || 0)}
                           </span>
                         </div>
                       </div>
@@ -4491,7 +4391,7 @@ export function BprCockpitModal({
                           <span className="text-[9px] font-black text-sky-700 uppercase block tracking-wider">
                             Peso BPR (% Média Mensal):
                           </span>
-                          <div className="grid grid-cols-5 gap-1 text-[10px] font-mono text-center">
+                          <div className="grid grid-cols-4 gap-1 text-[10px] font-mono text-center">
                             <div className="bg-blue-50 border border-blue-200 rounded px-1 py-0.5 text-blue-800 font-black">
                               <span className="block text-[8px] font-sans text-blue-600">E</span>
                               {scWeights.E.eligibleWithHistoryCount > 0 ? formatMultiplePtBr(scWeights.E.bprMultipleOfMonthlyAvg) : '—'}
@@ -4500,13 +4400,9 @@ export function BprCockpitModal({
                               <span className="block text-[8px] font-sans text-slate-500">T</span>
                               {scWeights.T.eligibleWithHistoryCount > 0 ? formatMultiplePtBr(scWeights.T.bprMultipleOfMonthlyAvg) : '—'}
                             </div>
-                            <div className="bg-teal-50 border border-teal-200 rounded px-1 py-0.5 text-teal-800 font-black">
-                              <span className="block text-[8px] font-sans text-teal-600">O-PJ</span>
-                              {scWeights.O.eligibleWithHistoryCount > 0 ? formatMultiplePtBr(scWeights.O.bprMultipleOfMonthlyAvg) : '—'}
-                            </div>
                             <div className="bg-emerald-50 border border-emerald-200 rounded px-1 py-0.5 text-emerald-800 font-black">
-                              <span className="block text-[8px] font-sans text-emerald-600">O-CLT</span>
-                              {(scWeights.OCLT?.eligibleWithHistoryCount || 0) > 0 ? formatMultiplePtBr(scWeights.OCLT?.bprMultipleOfMonthlyAvg) : '—'}
+                              <span className="block text-[8px] font-sans text-emerald-600">O</span>
+                              {scWeights.O.eligibleWithHistoryCount > 0 ? formatMultiplePtBr(scWeights.O.bprMultipleOfMonthlyAvg) : '—'}
                             </div>
                             <div className="bg-sky-50 border border-sky-200 rounded px-1 py-0.5 text-sky-900 font-black">
                               <span className="block text-[8px] font-sans text-sky-600">Geral</span>
@@ -4550,8 +4446,7 @@ export function BprCockpitModal({
                         {([
                           { key: 'E' as const, label: 'Estratégico (E)' },
                           { key: 'T' as const, label: 'Tático (T)' },
-                          { key: 'O' as const, label: 'Operacional - PJ (O-PJ)' },
-                          { key: 'OCLT' as const, label: 'Operacional - CLT (O-CLT)' },
+                          { key: 'O' as const, label: 'Operacional (O)' },
                           { key: 'overall' as const, label: 'Consolidado Geral' },
                         ]).map(rowDef => {
                           const w0 = scenarioWeightsMap.get(scenariosToCompare[0]?.id)?.[rowDef.key];
@@ -4953,13 +4848,12 @@ export function BprCockpitModal({
                       type="button"
                       onClick={() => {
                         setCloneSplitMode('amount');
-                        if (!cloneTierAmounts.E && !cloneTierAmounts.T && !cloneTierAmounts.O && !cloneTierAmounts.OCLT) {
+                        if (!cloneTierAmounts.E && !cloneTierAmounts.T && !cloneTierAmounts.O) {
                           const pool = cloneTotalPool || 100000;
                           setCloneTierAmounts({
                             E: Number(((pool * cloneTierSplits.E) / 100).toFixed(2)),
                             T: Number(((pool * cloneTierSplits.T) / 100).toFixed(2)),
-                            O: Number(((pool * cloneTierSplits.O) / 100).toFixed(2)),
-                            OCLT: Number(((pool * (cloneTierSplits.OCLT || 0)) / 100).toFixed(2))
+                            O: Number(((pool * cloneTierSplits.O) / 100).toFixed(2))
                           });
                         }
                       }}
@@ -4989,7 +4883,7 @@ export function BprCockpitModal({
                       />
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div>
                         <label className="text-[11px] font-bold text-slate-600 uppercase tracking-wider block mb-1">
                           Estratégico (%)
@@ -4999,8 +4893,9 @@ export function BprCockpitModal({
                             type="number"
                             min="0"
                             max="100"
+                            step="0.1"
                             value={cloneTierSplits.E}
-                            onChange={e => setCloneTierSplits(prev => ({ ...prev, E: parseInt(e.target.value) || 0 }))}
+                            onChange={e => setCloneTierSplits(prev => ({ ...prev, E: parseSplitPercentInput(e.target.value) }))}
                             className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-mono font-bold text-slate-900 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/10 pr-8"
                           />
                           <span className="absolute right-3 top-2.5 text-xs font-bold text-slate-400">%</span>
@@ -5016,25 +4911,9 @@ export function BprCockpitModal({
                             type="number"
                             min="0"
                             max="100"
+                            step="0.1"
                             value={cloneTierSplits.T}
-                            onChange={e => setCloneTierSplits(prev => ({ ...prev, T: parseInt(e.target.value) || 0 }))}
-                            className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-mono font-bold text-slate-900 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/10 pr-8"
-                          />
-                          <span className="absolute right-3 top-2.5 text-xs font-bold text-slate-400">%</span>
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="text-[11px] font-bold text-teal-700 uppercase tracking-wider block mb-1">
-                          Operacional - PJ (%)
-                        </label>
-                        <div className="relative">
-                          <input
-                            type="number"
-                            min="0"
-                            max="100"
-                            value={cloneTierSplits.O}
-                            onChange={e => setCloneTierSplits(prev => ({ ...prev, O: parseInt(e.target.value) || 0 }))}
+                            onChange={e => setCloneTierSplits(prev => ({ ...prev, T: parseSplitPercentInput(e.target.value) }))}
                             className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-mono font-bold text-slate-900 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/10 pr-8"
                           />
                           <span className="absolute right-3 top-2.5 text-xs font-bold text-slate-400">%</span>
@@ -5043,15 +4922,16 @@ export function BprCockpitModal({
 
                       <div>
                         <label className="text-[11px] font-bold text-emerald-700 uppercase tracking-wider block mb-1">
-                          Operacional - CLT (%)
+                          Operacional (%)
                         </label>
                         <div className="relative">
                           <input
                             type="number"
                             min="0"
                             max="100"
-                            value={cloneTierSplits.OCLT ?? 0}
-                            onChange={e => setCloneTierSplits(prev => ({ ...prev, OCLT: parseInt(e.target.value) || 0 }))}
+                            step="0.1"
+                            value={cloneTierSplits.O}
+                            onChange={e => setCloneTierSplits(prev => ({ ...prev, O: parseSplitPercentInput(e.target.value) }))}
                             className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-mono font-bold text-slate-900 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/10 pr-8"
                           />
                           <span className="absolute right-3 top-2.5 text-xs font-bold text-slate-400">%</span>
@@ -5061,20 +4941,22 @@ export function BprCockpitModal({
 
                     {/* Indicador de Soma de 100% */}
                     {(() => {
-                      const sum = (cloneTierSplits.E || 0) + (cloneTierSplits.T || 0) + (cloneTierSplits.O || 0) + (cloneTierSplits.OCLT || 0);
+                      const sum = Number(((cloneTierSplits.E || 0) + (cloneTierSplits.T || 0) + (cloneTierSplits.O || 0)).toFixed(1));
+                      const cloneDiff = Number((100 - sum).toFixed(1));
+                      const balanced = Math.abs(sum - 100) < 0.05;
                       return (
                         <div className={`flex items-center justify-between text-xs px-3 py-1.5 rounded-xl font-bold ${
-                          sum === 100 ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200'
+                          balanced ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200'
                         }`}>
-                          <span>Soma dos percentuais: {sum}%</span>
-                          <span>{sum === 100 ? '✓ Equilibrado em 100%' : `⚠️ Divergência de ${100 - sum}%`}</span>
+                          <span>Soma dos percentuais: {formatSplitPct(sum)}</span>
+                          <span>{balanced ? '✓ Equilibrado em 100%' : `⚠️ Divergência de ${formatSplitPct(cloneDiff)}`}</span>
                         </div>
                       );
                     })()}
                   </div>
                 ) : (
                   <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-2xl p-4">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div>
                         <label className="text-[11px] font-bold text-slate-600 uppercase tracking-wider block mb-1">
                           Estratégico (R$)
@@ -5102,8 +4984,8 @@ export function BprCockpitModal({
                       </div>
 
                       <div>
-                        <label className="text-[11px] font-bold text-teal-700 uppercase tracking-wider block mb-1">
-                          Operacional - PJ (R$)
+                        <label className="text-[11px] font-bold text-emerald-700 uppercase tracking-wider block mb-1">
+                          Operacional (R$)
                         </label>
                         <input
                           type="number"
@@ -5113,25 +4995,12 @@ export function BprCockpitModal({
                           className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-mono font-bold text-slate-900 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/10"
                         />
                       </div>
-
-                      <div>
-                        <label className="text-[11px] font-bold text-emerald-700 uppercase tracking-wider block mb-1">
-                          Operacional - CLT (R$)
-                        </label>
-                        <input
-                          type="number"
-                          step="500"
-                          value={cloneTierAmounts.OCLT ?? 0}
-                          onChange={e => setCloneTierAmounts(prev => ({ ...prev, OCLT: parseFloat(e.target.value) || 0 }))}
-                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-mono font-bold text-slate-900 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/10"
-                        />
-                      </div>
                     </div>
 
                     <div className="bg-white border border-slate-200 rounded-xl p-2.5 flex items-center justify-between text-xs font-mono font-bold">
-                      <span className="text-slate-500 uppercase tracking-wider text-[10px]">Pool Total Resultante (E + T + O-PJ + O-CLT):</span>
+                      <span className="text-slate-500 uppercase tracking-wider text-[10px]">Pool Total Resultante (E + T + O):</span>
                       <span className="text-sm font-black text-emerald-700">
-                        {formatCurrency((cloneTierAmounts.E || 0) + (cloneTierAmounts.T || 0) + (cloneTierAmounts.O || 0) + (cloneTierAmounts.OCLT || 0))}
+                        {formatCurrency((cloneTierAmounts.E || 0) + (cloneTierAmounts.T || 0) + (cloneTierAmounts.O || 0))}
                       </span>
                     </div>
                   </div>
@@ -5152,7 +5021,7 @@ export function BprCockpitModal({
                       <span className="text-amber-400 font-bold">{clonePreviewSummary.totalEligible} elegíveis mantidos</span>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-center sm:text-left">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center sm:text-left">
                       {/* Total Pool */}
                       <div>
                         <span className="text-[10px] text-slate-400 uppercase tracking-wider block font-sans">Pool Total</span>
@@ -5170,7 +5039,7 @@ export function BprCockpitModal({
 
                       {/* Estratégico */}
                       <div>
-                        <span className="text-[10px] text-slate-400 uppercase tracking-wider block font-sans">Estratégico (p/ eleg.)</span>
+                        <span className="text-[10px] text-slate-400 uppercase tracking-wider block font-sans">Estratégico (p/ elegível)</span>
                         <div className="text-sm font-black text-white">{formatCurrency(clonePreviewSummary.layers.E.amountPerEligible)}</div>
                         {(() => {
                           const orig = cloneTargetScenario.summary.amountPerE || cloneTargetScenario.summary.layers?.E?.amountPerEligible || 0;
@@ -5186,7 +5055,7 @@ export function BprCockpitModal({
 
                       {/* Tático */}
                       <div>
-                        <span className="text-[10px] text-slate-400 uppercase tracking-wider block font-sans">Tático (p/ eleg.)</span>
+                        <span className="text-[10px] text-slate-400 uppercase tracking-wider block font-sans">Tático (p/ elegível)</span>
                         <div className="text-sm font-black text-white">{formatCurrency(clonePreviewSummary.layers.T.amountPerEligible)}</div>
                         {(() => {
                           const orig = cloneTargetScenario.summary.amountPerT || cloneTargetScenario.summary.layers?.T?.amountPerEligible || 0;
@@ -5200,29 +5069,13 @@ export function BprCockpitModal({
                         })()}
                       </div>
 
-                      {/* Operacional - PJ */}
+                      {/* Operacional */}
                       <div>
-                        <span className="text-[10px] text-teal-300 uppercase tracking-wider block font-sans">Operac. PJ (p/ eleg.)</span>
+                        <span className="text-[10px] text-emerald-300 uppercase tracking-wider block font-sans">Operacional (p/ elegível)</span>
                         <div className="text-sm font-black text-white">{formatCurrency(clonePreviewSummary.layers.O.amountPerEligible)}</div>
                         {(() => {
                           const orig = cloneTargetScenario.summary.amountPerO || cloneTargetScenario.summary.layers?.O?.amountPerEligible || 0;
                           const diff = clonePreviewSummary.layers.O.amountPerEligible - orig;
-                          if (Math.abs(diff) < 0.01) return <span className="text-[10px] text-slate-400">Sem variação</span>;
-                          return (
-                            <span className={`text-[10px] font-bold ${diff > 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                              {diff > 0 ? `+${formatCurrency(diff)}` : formatCurrency(diff)}
-                            </span>
-                          );
-                        })()}
-                      </div>
-
-                      {/* Operacional - CLT */}
-                      <div>
-                        <span className="text-[10px] text-emerald-300 uppercase tracking-wider block font-sans">Operac. CLT (p/ eleg.)</span>
-                        <div className="text-sm font-black text-white">{formatCurrency(clonePreviewSummary.layers.OCLT?.amountPerEligible ?? 0)}</div>
-                        {(() => {
-                          const orig = cloneTargetScenario.summary.amountPerOCLT ?? cloneTargetScenario.summary.layers?.OCLT?.amountPerEligible ?? 0;
-                          const diff = (clonePreviewSummary.layers.OCLT?.amountPerEligible ?? 0) - orig;
                           if (Math.abs(diff) < 0.01) return <span className="text-[10px] text-slate-400">Sem variação</span>;
                           return (
                             <span className={`text-[10px] font-bold ${diff > 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
@@ -5367,10 +5220,10 @@ export function BprCockpitModal({
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {[
-                    { id: 'E' as BprCamada, label: 'Estratégico (E)' },
-                    { id: 'T' as BprCamada, label: 'Tático (T)' },
-                    { id: 'O' as BprCamada, label: 'Operacional - PJ (O-PJ)' },
-                    { id: 'OCLT' as BprCamada, label: 'Operacional - CLT (O-CLT)' }
+                    { id: 'E' as BprCamadaVisual, label: 'Estratégico (E)' },
+                    { id: 'T' as BprCamadaVisual, label: 'Tático (T)' },
+                    { id: 'O_PJ' as BprCamadaVisual, label: 'Operacional - PJ (O-PJ)' },
+                    { id: 'O_CLT' as BprCamadaVisual, label: 'Operacional - CLT (O-CLT)' }
                   ].map(c => {
                     const isChecked = exportSelectedCamadas.includes(c.id);
                     return (
@@ -5760,7 +5613,7 @@ export function BprCockpitModal({
                   const filteredCandidatesForGroup = summary.candidates
                     .filter(c => {
                       if (roleFilter && c.jobRole !== roleFilter) return false;
-                      if (camadaPickFilter && c.camada !== camadaPickFilter) return false;
+                      if (camadaPickFilter && BprService.resolveCandidateVisualCamada(c) !== camadaPickFilter) return false;
                       if (!normSearch) return true;
                       const hay = normalizeSearchText(
                         `${c.name} ${c.corporateName || ''} ${c.responsibleName || ''} ${c.jobRole || ''} ${c.department || ''} ${c.company || ''}`
@@ -5789,8 +5642,7 @@ export function BprCockpitModal({
                   const previewLayerKey: BprCamada | null =
                     group.fundingSource === 'E' ||
                     group.fundingSource === 'T' ||
-                    group.fundingSource === 'O' ||
-                    group.fundingSource === 'OCLT'
+                    group.fundingSource === 'O'
                       ? group.fundingSource
                       : null;
 
@@ -5925,12 +5777,11 @@ export function BprCockpitModal({
                             }
                             className="w-full min-h-[42px] bg-white border border-slate-300 focus:border-teal-500 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 outline-none"
                           >
-                            <option value="total_pool">Abater do Bolo Geral (Proporcional E/T/O-PJ/O-CLT)</option>
+                            <option value="total_pool">Abater do Bolo Geral (Proporcional E/T/O)</option>
                             <option value="extra_bonus">Acréscimo Extra ao Total (Não Abate)</option>
                             <option value="E">Abater da Camada Estratégico (E)</option>
                             <option value="T">Abater da Camada Tático (T)</option>
-                            <option value="O">Abater da Camada Operacional - PJ (O-PJ)</option>
-                            <option value="OCLT">Abater da Camada Operacional - CLT (O-CLT)</option>
+                            <option value="O">Abater da Camada Operacional (O)</option>
                           </select>
                         </div>
                       </div>
@@ -6040,13 +5891,11 @@ export function BprCockpitModal({
                                         ? 'Estratégico (E)'
                                         : previewLayerKey === 'T'
                                           ? 'Tático (T)'
-                                          : previewLayerKey === 'OCLT'
-                                            ? 'Operacional - CLT (O-CLT)'
-                                            : 'Operacional - PJ (O-PJ)'
+                                          : 'Operacional (O)'
                                     }`
                                   : group.fundingSource === 'extra_bonus'
                                     ? 'Impacto no Montante Total (Acréscimo Extra)'
-                                    : 'Impacto no Bolo Geral (E + T + O-PJ + O-CLT)'}
+                                    : 'Impacto no Bolo Geral (E + T + O)'}
                               </span>
                               {previewLayerKey ? (
                                 <div className="font-mono space-y-0.5">
@@ -6479,8 +6328,8 @@ export function BprCockpitModal({
                               className="w-full min-h-[40px] bg-white border border-slate-200 focus:border-teal-500 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-700 outline-none cursor-pointer"
                             >
                               <option value="">Todas as Camadas</option>
-                              <option value="O">Operacional - PJ (O-PJ)</option>
-                              <option value="OCLT">Operacional - CLT (O-CLT)</option>
+                              <option value="O_PJ">Operacional - PJ (O-PJ)</option>
+                              <option value="O_CLT">Operacional - CLT (O-CLT)</option>
                               <option value="T">Tático (T)</option>
                               <option value="E">Estratégico (E)</option>
                             </select>

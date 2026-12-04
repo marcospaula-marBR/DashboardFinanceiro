@@ -6,6 +6,8 @@ import {
   BprSavedScenario,
   BprCandidateResult,
   BprCamada,
+  BprCamadaVisual,
+  BprCamadaFilterOption,
   BprLayerRelativeWeight,
   BprDedicatedGroupSummary
 } from '@/types/bpr';
@@ -16,25 +18,49 @@ const formatDedicatedGroupFunding = (src: string): string => {
     extra_bonus: 'Acréscimo Extra (Não Abate)',
     E: 'Abate da Camada E',
     T: 'Abate da Camada T',
-    O: 'Abate da Camada Operacional - PJ',
-    OCLT: 'Abate da Camada Operacional - CLT',
+    O: 'Abate da Camada Operacional (O)',
   };
   return map[src] || src;
 };
 
-const formatCamadaFullLabel = (c: BprCamada): string => {
+const resolveCandidateVisualKey = (c: BprCandidateResult): BprCamadaVisual => {
+  const rawCamada = String(c.camada || '').toUpperCase();
+  if (rawCamada === 'E') return 'E';
+  if (rawCamada === 'T') return 'T';
+  if (rawCamada === 'OCLT') return 'O_CLT';
+  if (c.camadaVisualKey === 'O_PJ' || c.camadaVisualKey === 'O_CLT') {
+    return c.camadaVisualKey;
+  }
+  const labelUp = String(c.camadaLabel || '').toUpperCase();
+  if (labelUp.includes('OPERACIONAL - PJ') || labelUp.includes('OPERACIONAL PJ')) return 'O_PJ';
+  if (labelUp.includes('OPERACIONAL - CLT') || labelUp.includes('OPERACIONAL CLT')) return 'O_CLT';
+
+  const linkLow = String(c.linkType || '').trim().toLowerCase();
+  if (linkLow.includes('estag') || linkLow.includes('estág') || linkLow.includes('clt')) {
+    return 'O_CLT';
+  }
+  if (
+    Boolean((c.corporateName || '').trim()) ||
+    ['mei', 'simples', 'pj', 'ltda', 'eireli', 'slu', 'presumido', 'real', 'sociedade', 'prestador', 'terceiriz'].some(tok =>
+      linkLow.includes(tok)
+    )
+  ) {
+    return 'O_PJ';
+  }
+  return 'O_CLT';
+};
+
+const formatCamadaFullLabel = (c: BprCamadaFilterOption): string => {
   if (c === 'E') return 'Estratégico (E)';
   if (c === 'T') return 'Tático (T)';
-  if (c === 'O') return 'Operacional - PJ';
-  if (c === 'OCLT') return 'Operacional - CLT';
+  if (c === 'O_PJ') return 'Operacional - PJ';
+  if (c === 'O_CLT') return 'Operacional - CLT';
+  if (c === 'O') return 'Operacional (O)';
   return c;
 };
 
-const formatCamadaShortCode = (c: BprCamada): string => {
-  if (c === 'O') return 'O-PJ';
-  if (c === 'OCLT') return 'O-CLT';
-  return c;
-};
+const formatSplitPctPtBr = (val?: number): string =>
+  `${(val || 0).toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 1 })}%`;
 
 const formatAdditionalDeductionOriginForPdf = (
   config: BprRuleConfig,
@@ -43,21 +69,21 @@ const formatAdditionalDeductionOriginForPdf = (
   if (explicitLabel && explicitLabel.trim()) {
     return explicitLabel.trim();
   }
-  const src = config.additionalDeductionSource || 'total_pool';
+  const src = (config.additionalDeductionSource || 'total_pool') as string;
   if (src === 'extra_bonus') return 'Acréscimo de Bônus ao Total (Sem Abatimento)';
   if (src === 'own_layer') return 'Abatido da Própria Camada';
   if (src === 'E' || src === 'T' || src === 'O' || src === 'OCLT' || src === 'selected_layers') {
     const raw =
       src === 'selected_layers'
-        ? (Array.isArray(config.additionalDeductionLayers) ? config.additionalDeductionLayers : [])
-        : [src];
-    const unique = (['E', 'T', 'O', 'OCLT'] as BprCamada[]).filter(k => raw.includes(k));
-    if (unique.length === 0 || unique.length === 4) {
-      return 'Abatido do Total Rateado (E + T + O-PJ + O-CLT)';
+        ? (Array.isArray(config.additionalDeductionLayers) ? (config.additionalDeductionLayers as string[]).map(k => (k === 'OCLT' ? 'O' : k)) : [])
+        : [src === 'OCLT' ? 'O' : src];
+    const unique = (['E', 'T', 'O'] as BprCamada[]).filter(k => raw.includes(k));
+    if (unique.length === 0 || unique.length === 3) {
+      return 'Abatido do Total Rateado (E + T + O)';
     }
     return `Abatido de ${unique.map(formatCamadaFullLabel).join(' + ')}`;
   }
-  return 'Abatido do Total Rateado (E + T + O-PJ + O-CLT)';
+  return 'Abatido do Total Rateado (E + T + O)';
 };
 
 const formatDedicatedGroupModeAndRules = (gs: BprDedicatedGroupSummary): string => {
@@ -106,7 +132,6 @@ type ScenarioRelativeWeightsBundle = {
   E: BprLayerRelativeWeight;
   T: BprLayerRelativeWeight;
   O: BprLayerRelativeWeight;
-  OCLT?: BprLayerRelativeWeight;
   overall: BprLayerRelativeWeight;
 };
 
@@ -117,15 +142,9 @@ const formatScenarioWeightLine = (
   const ePct = bundle ? (bundle.E.eligibleWithHistoryCount > 0 ? bundle.E.bprMultipleOfMonthlyAvg : 0) : ((sc.summary.layers?.E?.eligibleWithHistoryCount || 0) > 0 ? (sc.summary.layers?.E?.bprMultipleOfMonthlyAvg || 0) : 0);
   const tPct = bundle ? (bundle.T.eligibleWithHistoryCount > 0 ? bundle.T.bprMultipleOfMonthlyAvg : 0) : ((sc.summary.layers?.T?.eligibleWithHistoryCount || 0) > 0 ? (sc.summary.layers?.T?.bprMultipleOfMonthlyAvg || 0) : 0);
   const oPct = bundle ? (bundle.O.eligibleWithHistoryCount > 0 ? bundle.O.bprMultipleOfMonthlyAvg : 0) : ((sc.summary.layers?.O?.eligibleWithHistoryCount || 0) > 0 ? (sc.summary.layers?.O?.bprMultipleOfMonthlyAvg || 0) : 0);
-  const ocltPct = bundle?.OCLT
-    ? (bundle.OCLT.eligibleWithHistoryCount > 0 ? bundle.OCLT.bprMultipleOfMonthlyAvg : 0)
-    : ((sc.summary.layers?.OCLT?.eligibleWithHistoryCount || 0) > 0 ? (sc.summary.layers?.OCLT?.bprMultipleOfMonthlyAvg || 0) : 0);
   const gPct = bundle ? (bundle.overall.eligibleWithHistoryCount > 0 ? bundle.overall.bprMultipleOfMonthlyAvg : 0) : ((sc.summary.overallRelativeWeight?.eligibleWithHistoryCount || 0) > 0 ? (sc.summary.overallRelativeWeight?.bprMultipleOfMonthlyAvg || 0) : 0);
-  if (ePct === 0 && tPct === 0 && oPct === 0 && ocltPct === 0 && gPct === 0) return '—';
-  const oPart = sc.summary.layers?.OCLT || bundle?.OCLT
-    ? `O-PJ: ${oPct > 0 ? formatMultiplePtBr(oPct) : '—'} | O-CLT: ${ocltPct > 0 ? formatMultiplePtBr(ocltPct) : '—'}`
-    : `O: ${oPct > 0 ? formatMultiplePtBr(oPct) : '—'}`;
-  return `E: ${ePct > 0 ? formatMultiplePtBr(ePct) : '—'} | T: ${tPct > 0 ? formatMultiplePtBr(tPct) : '—'} | ${oPart} | Geral: ${gPct > 0 ? formatMultiplePtBr(gPct) : '—'}`;
+  if (ePct === 0 && tPct === 0 && oPct === 0 && gPct === 0) return '—';
+  return `E: ${ePct > 0 ? formatMultiplePtBr(ePct) : '—'} | T: ${tPct > 0 ? formatMultiplePtBr(tPct) : '—'} | O: ${oPct > 0 ? formatMultiplePtBr(oPct) : '—'} | Geral: ${gPct > 0 ? formatMultiplePtBr(gPct) : '—'}`;
 };
 
 const escapeHtml = (str?: string) =>
@@ -161,7 +180,7 @@ export interface BprPdfMeta {
   additionalDeductionSourceLabel?: string;
   // Filtros de seleção para o relatório
   eligibilityFilter?: 'all' | 'eligible_only' | 'ineligible_only';
-  selectedCamadas?: BprCamada[];
+  selectedCamadas?: BprCamadaFilterOption[];
   selectedCompanies?: string[];
   selectedDedicatedGroupIds?: string[]; // vazio = todos; '__ALL_DEDICATED__' | '__STANDARD_LAYERS__' | IDs de grupos
   selectedDedicatedGroupLabels?: string[];
@@ -205,7 +224,7 @@ export class BprPdfService {
   static filterCandidates(candidates: BprCandidateResult[], meta?: BprPdfMeta): BprCandidateResult[] {
     // PADRÃO EXECUTIVO: Somente Elegíveis
     const eligibilityFilter = meta?.eligibilityFilter || 'eligible_only';
-    const selectedCamadas = meta?.selectedCamadas || ['E', 'T', 'O', 'OCLT'];
+    const selectedCamadas = meta?.selectedCamadas || ['E', 'T', 'O_PJ', 'O_CLT'];
     const selectedCompanies = (meta?.selectedCompanies || []).map(c => c.trim().toLowerCase());
     const selectedDedicatedGroupIds = meta?.selectedDedicatedGroupIds || [];
     const nameTokens = String(meta?.nameQuery || '')
@@ -218,8 +237,14 @@ export class BprPdfService {
       if (eligibilityFilter === 'eligible_only' && !c.isEligible) return false;
       if (eligibilityFilter === 'ineligible_only' && c.isEligible) return false;
 
-      // 2. Filtro de Camadas / Perfis
-      if (selectedCamadas.length > 0 && !selectedCamadas.includes(c.camada)) return false;
+      // 2. Filtro de Camadas / Perfis (inclui separação visual Operacional - PJ vs Operacional - CLT)
+      if (selectedCamadas.length > 0) {
+        const visualKey = resolveCandidateVisualKey(c);
+        const matchesLayer =
+          selectedCamadas.includes(visualKey) ||
+          (selectedCamadas.includes('O') && (visualKey === 'O_PJ' || visualKey === 'O_CLT'));
+        if (!matchesLayer) return false;
+      }
 
       // 3. Filtro de Grupos de Montante Específico (opcional)
       if (selectedDedicatedGroupIds.length > 0) {
@@ -322,7 +347,7 @@ export class BprPdfService {
     doc.setTextColor(71, 85, 105);
     const criteriaText = meta?.criteria 
       ? meta.criteria 
-      : `Modo: ${config.splitMode === 'amount' ? 'Valor Fixo R$' : 'Percentual'} | Splits: E (${config.tierSplits.E}%), T (${config.tierSplits.T}%), O (${config.tierSplits.O}%)`;
+      : `Modo: ${config.splitMode === 'amount' ? 'Valor Fixo R$' : 'Percentual'} | Splits: E (${formatSplitPctPtBr(config.tierSplits.E)}), T (${formatSplitPctPtBr(config.tierSplits.T)}), O (${formatSplitPctPtBr(config.tierSplits.O)})`;
     const truncatedCriteria = criteriaText.length > 130 ? criteriaText.slice(0, 127) + '...' : criteriaText;
     doc.text(truncatedCriteria, 58, 39);
 
@@ -332,7 +357,7 @@ export class BprPdfService {
       : meta?.eligibilityFilter === 'ineligible_only' 
         ? 'Apenas Inelegíveis / Excluídos' 
         : 'Apenas Colaboradores Elegíveis';
-    const camadasLabel = (meta?.selectedCamadas || ['E', 'T', 'O', 'OCLT']).map(formatCamadaFullLabel).join(', ');
+    const camadasLabel = (meta?.selectedCamadas || ['E', 'T', 'O_PJ', 'O_CLT']).map(formatCamadaFullLabel).join(', ');
     const compsLabel = (meta?.selectedCompanies && meta.selectedCompanies.length > 0) ? meta.selectedCompanies.join(', ') : 'Todas';
     const groupsFilterLabel = (meta?.selectedDedicatedGroupLabels && meta.selectedDedicatedGroupLabels.length > 0)
       ? `  •  Grupos: ${meta.selectedDedicatedGroupLabels.join(', ')}`
@@ -435,15 +460,25 @@ export class BprPdfService {
           ? `${formatPctPtBr(layer.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(layer.bprMultipleOfMonthlyAvg)})`
           : '—';
 
+      const opStdEligibles = (summary.candidates || []).filter(
+        c => c.isEligible && !c.dedicatedGroupId && c.camada === 'O'
+      );
+      const opPjEligCount = opStdEligibles.filter(c => resolveCandidateVisualKey(c) === 'O_PJ').length;
+      const opCltEligCount = opStdEligibles.filter(c => resolveCandidateVisualKey(c) === 'O_CLT').length;
+
       const layerRowFor = (key: BprCamada, labelOverride?: string) => {
         const l = summary.layers[key];
+        const eligText =
+          key === 'O' && l.eligibleCount > 0 && opPjEligCount + opCltEligCount > 0
+            ? `${l.eligibleCount} colab. (${opPjEligCount} PJ · ${opCltEligCount} CLT)`
+            : `${l.eligibleCount} colaborador(es)`;
         return [
           labelOverride || formatCamadaFullLabel(key),
-          `${l.allocatedPercentage}%`,
+          formatSplitPctPtBr(l.allocatedPercentage),
           formatCurrency(l.grossLayerAmount ?? l.totalLayerAmount),
           formatCurrency((l.dedicatedGroupsDeductedFromLayer || 0) + (l.additionalDeductedFromLayer || 0)),
           formatCurrency(l.totalLayerAmount),
-          `${l.eligibleCount} colaborador(es)`,
+          eligText,
           formatCurrency(l.amountPerEligible),
           fmtLayerWeight(l)
         ];
@@ -452,8 +487,7 @@ export class BprPdfService {
       const layerRows = [
         layerRowFor('E', 'Estratégico (E)'),
         layerRowFor('T', 'Tático (T)'),
-        layerRowFor('O', summary.layers.OCLT ? 'Operacional - PJ (O-PJ)' : 'Operacional (O)'),
-        ...(summary.layers.OCLT ? [layerRowFor('OCLT', 'Operacional - CLT (O-CLT)')] : []),
+        layerRowFor('O', 'Operacional (O)'),
       ];
 
       autoTable(doc, {
@@ -481,9 +515,9 @@ export class BprPdfService {
       // Origem do Abatimento de Adicionais Individuais (rastreabilidade executiva no PDF)
       if ((summary.totalAdditionalAmount || 0) > 0) {
         const originLabel = formatAdditionalDeductionOriginForPdf(config, meta?.additionalDeductionSourceLabel);
-        const layerDeductParts = (['E', 'T', 'O', 'OCLT'] as BprCamada[])
+        const layerDeductParts = (['E', 'T', 'O'] as BprCamada[])
           .filter(k => Boolean(summary.layers[k]) && (summary.layers[k].additionalDeductedFromLayer || 0) > 0)
-          .map(k => `${formatCamadaShortCode(k)}: -${formatCurrency(summary.layers[k].additionalDeductedFromLayer || 0)}`);
+          .map(k => `${k}: -${formatCurrency(summary.layers[k].additionalDeductedFromLayer || 0)}`);
         const originLine = `Origem dos Adicionais (${formatCurrency(summary.totalAdditionalAmount || 0)}): ${originLabel}${layerDeductParts.length > 0 ? `  |  Abatimentos por nível: ${layerDeductParts.join(' · ')}` : ''}`;
 
         doc.setFillColor(255, 251, 235);
@@ -542,7 +576,7 @@ export class BprPdfService {
         : 'Sem histórico';
       const camadaCell = c.dedicatedGroupId
         ? `Grupo: ${c.dedicatedGroupName} (${c.isEligible ? formatPctPtBr(c.dedicatedGroupSharePct) : 'Ineleg.'})`
-        : formatCamadaFullLabel(c.camada);
+        : formatCamadaFullLabel(resolveCandidateVisualKey(c));
       const fatorCell = formatCandidateFactorCell(c);
 
       return [
@@ -721,7 +755,7 @@ export class BprPdfService {
       : meta?.eligibilityFilter === 'ineligible_only' 
         ? 'Apenas Inelegíveis / Excluídos' 
         : 'Apenas Colaboradores Elegíveis';
-    const camadasLabel = (meta?.selectedCamadas || ['E', 'T', 'O', 'OCLT']).map(formatCamadaFullLabel).join(', ');
+    const camadasLabel = (meta?.selectedCamadas || ['E', 'T', 'O_PJ', 'O_CLT']).map(formatCamadaFullLabel).join(', ');
     const compsLabel = (meta?.selectedCompanies && meta.selectedCompanies.length > 0) ? meta.selectedCompanies.join(', ') : 'Todas as Empresas';
     const groupsFilterHtml = (meta?.selectedDedicatedGroupLabels && meta.selectedDedicatedGroupLabels.length > 0)
       ? ` • Grupos: ${escapeHtml(meta.selectedDedicatedGroupLabels.join(', '))}`
@@ -735,9 +769,14 @@ export class BprPdfService {
     });
     const htmlChangeNotesClean = String(meta?.changeNotes || '').trim();
     const htmlAdditionalOriginLabel = formatAdditionalDeductionOriginForPdf(config, meta?.additionalDeductionSourceLabel);
-    const htmlAdditionalDeductParts = (['E', 'T', 'O', 'OCLT'] as BprCamada[])
+    const htmlAdditionalDeductParts = (['E', 'T', 'O'] as BprCamada[])
       .filter(k => Boolean(summary.layers[k]) && (summary.layers[k].additionalDeductedFromLayer || 0) > 0)
-      .map(k => `${formatCamadaShortCode(k)}: -${formatCurrency(summary.layers[k].additionalDeductedFromLayer || 0)}`);
+      .map(k => `${k}: -${formatCurrency(summary.layers[k].additionalDeductedFromLayer || 0)}`);
+    const opStdHtmlEligibles = (summary.candidates || []).filter(
+      c => c.isEligible && !c.dedicatedGroupId && c.camada === 'O'
+    );
+    const opPjHtmlCount = opStdHtmlEligibles.filter(c => resolveCandidateVisualKey(c) === 'O_PJ').length;
+    const opCltHtmlCount = opStdHtmlEligibles.filter(c => resolveCandidateVisualKey(c) === 'O_CLT').length;
 
     const html = `
       <!DOCTYPE html>
@@ -942,7 +981,7 @@ export class BprPdfService {
           <div>
             <div class="meta-item"><strong>Premissas &amp; Critérios:</strong></div>
             <div style="font-size: 10px; color: #475569; margin-top: 2px;">
-              ${meta?.criteria || `Modo: ${config.splitMode === 'amount' ? 'Valor R$ Fixo' : 'Percentual'} | Splits: E (${config.tierSplits.E}%), T (${config.tierSplits.T}%), O (${config.tierSplits.O}%) | Glosas: ${config.allowGlosados ? 'Permitidas' : 'Excluídas'} | Inativos: ${config.allowInativos ? 'Permitidos' : 'Excluídos'}`}
+              ${meta?.criteria || `Modo: ${config.splitMode === 'amount' ? 'Valor R$ Fixo' : 'Percentual'} | Splits: E (${formatSplitPctPtBr(config.tierSplits.E)}), T (${formatSplitPctPtBr(config.tierSplits.T)}), O (${formatSplitPctPtBr(config.tierSplits.O)}) | Glosas: ${config.allowGlosados ? 'Permitidas' : 'Excluídas'} | Inativos: ${config.allowInativos ? 'Permitidos' : 'Excluídos'}`}
             </div>
           </div>
           <div>
@@ -1012,7 +1051,7 @@ export class BprPdfService {
             <tbody>
               <tr>
                 <td><strong>Estratégico (E)</strong></td>
-                <td style="text-align: center;">${summary.layers.E.allocatedPercentage}%</td>
+                <td style="text-align: center;">${formatSplitPctPtBr(summary.layers.E.allocatedPercentage)}</td>
                 <td class="amount-cell">${formatCurrency(summary.layers.E.grossLayerAmount ?? summary.layers.E.totalLayerAmount)}</td>
                 <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.E.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.E.additionalDeductedFromLayer || 0))}</td>
                 <td class="amount-cell">${formatCurrency(summary.layers.E.totalLayerAmount)}</td>
@@ -1022,7 +1061,7 @@ export class BprPdfService {
               </tr>
               <tr>
                 <td><strong>Tático (T)</strong></td>
-                <td style="text-align: center;">${summary.layers.T.allocatedPercentage}%</td>
+                <td style="text-align: center;">${formatSplitPctPtBr(summary.layers.T.allocatedPercentage)}</td>
                 <td class="amount-cell">${formatCurrency(summary.layers.T.grossLayerAmount ?? summary.layers.T.totalLayerAmount)}</td>
                 <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.T.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.T.additionalDeductedFromLayer || 0))}</td>
                 <td class="amount-cell">${formatCurrency(summary.layers.T.totalLayerAmount)}</td>
@@ -1031,27 +1070,15 @@ export class BprPdfService {
                 <td class="amount-cell" style="color: #0369a1;">${(summary.layers.T.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.T.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.T.bprMultipleOfMonthlyAvg)})` : '—'}</td>
               </tr>
               <tr>
-                <td><strong>${summary.layers.OCLT ? 'Operacional - PJ (O-PJ)' : 'Operacional (O)'}</strong></td>
-                <td style="text-align: center;">${summary.layers.O.allocatedPercentage}%</td>
+                <td><strong>Operacional (O)</strong></td>
+                <td style="text-align: center;">${formatSplitPctPtBr(summary.layers.O.allocatedPercentage)}</td>
                 <td class="amount-cell">${formatCurrency(summary.layers.O.grossLayerAmount ?? summary.layers.O.totalLayerAmount)}</td>
                 <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.O.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.O.additionalDeductedFromLayer || 0))}</td>
                 <td class="amount-cell">${formatCurrency(summary.layers.O.totalLayerAmount)}</td>
-                <td style="text-align: center;">${summary.layers.O.eligibleCount} colaborador(es)</td>
-                <td class="amount-cell" style="color: #0f766e;">${formatCurrency(summary.layers.O.amountPerEligible)}</td>
+                <td style="text-align: center;">${summary.layers.O.eligibleCount > 0 && opPjHtmlCount + opCltHtmlCount > 0 ? `${summary.layers.O.eligibleCount} colab. (${opPjHtmlCount} PJ · ${opCltHtmlCount} CLT)` : `${summary.layers.O.eligibleCount} colaborador(es)`}</td>
+                <td class="amount-cell" style="color: #047857;">${formatCurrency(summary.layers.O.amountPerEligible)}</td>
                 <td class="amount-cell" style="color: #0369a1;">${(summary.layers.O.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.O.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.O.bprMultipleOfMonthlyAvg)})` : '—'}</td>
               </tr>
-              ${summary.layers.OCLT ? `
-              <tr>
-                <td><strong>Operacional - CLT (O-CLT)</strong></td>
-                <td style="text-align: center;">${summary.layers.OCLT.allocatedPercentage}%</td>
-                <td class="amount-cell">${formatCurrency(summary.layers.OCLT.grossLayerAmount ?? summary.layers.OCLT.totalLayerAmount)}</td>
-                <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.OCLT.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.OCLT.additionalDeductedFromLayer || 0))}</td>
-                <td class="amount-cell">${formatCurrency(summary.layers.OCLT.totalLayerAmount)}</td>
-                <td style="text-align: center;">${summary.layers.OCLT.eligibleCount} colaborador(es)</td>
-                <td class="amount-cell" style="color: #047857;">${formatCurrency(summary.layers.OCLT.amountPerEligible)}</td>
-                <td class="amount-cell" style="color: #0369a1;">${(summary.layers.OCLT.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.OCLT.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.OCLT.bprMultipleOfMonthlyAvg)})` : '—'}</td>
-              </tr>
-              ` : ''}
             </tbody>
           </table>
           ${(summary.totalAdditionalAmount || 0) > 0 ? `
@@ -1120,13 +1147,14 @@ export class BprPdfService {
               </tr>
             ` : filteredCandidates.map(c => {
               const hasHist = (c.periodMonthsCount || 0) > 0 && (c.periodReceivedTotal || 0) > 0;
+              const visualKey = resolveCandidateVisualKey(c);
               return `
               <tr>
                 <td><strong>${escapeHtml(c.corporateName || c.name)}</strong></td>
                 <td>${escapeHtml(c.company)}</td>
                 <td>${escapeHtml(c.department)}</td>
                 <td>${escapeHtml(c.jobRole)}</td>
-                <td>${c.dedicatedGroupId ? `<strong style="color: #0f766e;">Grupo: ${escapeHtml(c.dedicatedGroupName || '')}</strong><div style="font-size: 8px; color: #64748b;">${c.isEligible ? formatPctPtBr(c.dedicatedGroupSharePct) : 'Inelegível'} · Origem ${escapeHtml(formatCamadaShortCode(c.camada))}</div>` : `<span style="font-weight: 700; color: ${c.camada === 'E' ? '#1d4ed8' : c.camada === 'T' ? '#334155' : c.camada === 'O' ? '#0f766e' : '#047857'};">${escapeHtml(formatCamadaFullLabel(c.camada))}</span>`}</td>
+                <td>${c.dedicatedGroupId ? `<strong style="color: #0f766e;">Grupo: ${escapeHtml(c.dedicatedGroupName || '')}</strong><div style="font-size: 8px; color: #64748b;">${c.isEligible ? formatPctPtBr(c.dedicatedGroupSharePct) : 'Inelegível'} · Origem ${escapeHtml(formatCamadaFullLabel(visualKey))}</div>` : `<span style="font-weight: 700; color: ${visualKey === 'E' ? '#1d4ed8' : visualKey === 'T' ? '#334155' : visualKey === 'O_PJ' ? '#0f766e' : '#047857'};">${escapeHtml(formatCamadaFullLabel(visualKey))}</span>`}</td>
                 <td>${escapeHtml(c.linkType)}</td>
                 <td style="text-align: center;">${c.monthlyAverageScore !== undefined ? `${c.monthlyAverageScore}%` : '100%'}</td>
                 <td style="text-align: center;">${escapeHtml(formatCandidateFactorCell(c))}</td>
@@ -1392,7 +1420,7 @@ export class BprPdfService {
       formatCurrency(s.summary.totalPoolAmount),
       formatCurrency(s.summary.totalDistributedAmount),
       `${s.summary.totalEligible} pessoas`,
-      `E: ${formatCurrency(s.summary.amountPerE)} | T: ${formatCurrency(s.summary.amountPerT)} | ${s.summary.layers?.OCLT ? `O-PJ: ${formatCurrency(s.summary.amountPerO)} | O-CLT: ${formatCurrency(s.summary.amountPerOCLT || s.summary.layers.OCLT.amountPerEligible)}` : `O: ${formatCurrency(s.summary.amountPerO)}`}`,
+      `E: ${formatCurrency(s.summary.amountPerE)} | T: ${formatCurrency(s.summary.amountPerT)} | O: ${formatCurrency(s.summary.amountPerO)}`,
       formatScenarioWeightLine(s, weightsByScenarioId?.[s.id])
     ]);
 

@@ -973,7 +973,7 @@ const cfgHist = {
   paymentDate: '2026-09-30',
   totalPoolAmount: 50000,
   splitMode: 'percentage',
-  tierSplits: { E: 40, T: 40, O: 0, OCLT: 20 }, // E=20k, T=20k, O-CLT=10k (antes de adicionais)
+  tierSplits: { E: 40, T: 40, O: 20 }, // E=20k, T=20k, O=10k (antes de adicionais)
   additionalDeductionSource: 'E',
   additionalAmounts: { 'emp-clt': 2500, 'emp-ineleg': 1000 },
   additionalReasons: { 'emp-clt': 'Entrega Extra Projeto X', 'emp-ineleg': 'Não deve aparecer' },
@@ -1077,10 +1077,10 @@ assert.strictEqual(emptyWeights.overall.bprMultipleOfMonthlyAvg, 0);
 assert.strictEqual(emptyWeights.overall.eligibleWithHistoryCount, 0);
 
 // Validação integrada em calculateBpr (resHist do Bloco 18):
-// Ana CLT (O-CLT): BPR 12.500 / Média 5.000 = 250.0% (2.50x); Carlos PJ (T): BPR 20.000 / Média 10.000 = 200.0% (2.00x); Bruno (E): sem histórico -> 0
+// Ana CLT (O): BPR 12.500 / Média 5.000 = 250.0% (2.50x); Carlos PJ (T): BPR 20.000 / Média 10.000 = 200.0% (2.00x); Bruno (E): sem histórico -> 0
 // Geral: (12.500 + 20.000) / (5.000 + 10.000) = 32.500 / 15.000 = 216.7% (2.17x)
-assert.strictEqual(resHist.layers.OCLT.bprVsMonthlyAvgPct, 250);
-assert.strictEqual(resHist.layers.OCLT.bprMultipleOfMonthlyAvg, 2.5);
+assert.strictEqual(resHist.layers.O.bprVsMonthlyAvgPct, 250);
+assert.strictEqual(resHist.layers.O.bprMultipleOfMonthlyAvg, 2.5);
 assert.strictEqual(resHist.layers.T.bprVsMonthlyAvgPct, 200);
 assert.strictEqual(resHist.layers.T.bprMultipleOfMonthlyAvg, 2);
 assert.strictEqual(resHist.layers.E.eligibleWithHistoryCount, 0);
@@ -1140,7 +1140,7 @@ assert.strictEqual(simProj.layers.O.requiredAmountPerEligible, 4000);
 assert.strictEqual(simProj.layers.O.requiredLayerAmount, 8000);
 assert.strictEqual(simProj.totalRequiredPool, 82285.72);
 assert.strictEqual(
-  simProj.layers.E.equivalentPercentage + simProj.layers.T.equivalentPercentage + simProj.layers.O.equivalentPercentage,
+  Number((simProj.layers.E.equivalentPercentage + simProj.layers.T.equivalentPercentage + simProj.layers.O.equivalentPercentage).toFixed(1)),
   100
 );
 
@@ -1990,15 +1990,17 @@ const monthlyCosts24 = [
 const cfg24All = {
   ...RealBprService.getDefaultConfig('ciclo_1', 2026),
   totalPoolAmount: 100000,
-  tierSplits: { E: 20, T: 30, O: 25, OCLT: 25 },
+  tierSplits: { E: 20, T: 30, O: 50 },
   linkTypesFilter: [],
 };
 
 const res24All = RealBprService.calculateBpr(mixedEmployees24, monthlyCosts24, cfg24All);
 assert.strictEqual(res24All.totalCandidates, 7, 'Todos os 7 vínculos (CLT, Estágio e PJ) devem compor a relação');
 assert.strictEqual(res24All.totalEligible, 7, 'CLTs com ISO/BR, Férias+status_end_date e PJs ativos devem ser elegíveis');
-assert.strictEqual(res24All.layers.O.eligibleCount, 1, 'Operacional - PJ deve conter apenas o analista PJ');
-assert.strictEqual(res24All.layers.OCLT.eligibleCount, 4, 'Operacional - CLT deve conter 3 CLTs + 1 Estagiário');
+assert.strictEqual(res24All.layers.O.eligibleCount, 5, 'Montante único Operacional deve reunir 3 CLTs + 1 Estagiário + 1 Analista PJ (5 elegíveis)');
+assert.strictEqual(res24All.candidates.find(c => c.employeeId === 'pj-op-24').camadaVisualKey, 'O_PJ');
+assert.strictEqual(res24All.candidates.find(c => c.employeeId === 'clt-iso').camadaVisualKey, 'O_CLT');
+assert.strictEqual(res24All.candidates.find(c => c.employeeId === 'estag-24').camadaVisualKey, 'O_CLT');
 
 const mariaCand = res24All.candidates.find(c => c.employeeId === 'clt-iso');
 assert.strictEqual(mariaCand.isEligible, true);
@@ -2040,16 +2042,13 @@ assert.deepStrictEqual(
   'Filtro PJ deve incluir MEI e Simples Nacional e excluir CLT/Estágio'
 );
 
-// Simulador de Meta por Múltiplo Salarial (x) separa Operacional - PJ (O) e Operacional - CLT (OCLT)
-const simMult24 = RealBprService.simulatePoolFromTargetMultiples(res24All.candidates, { E: 2.0, T: 1.5, O: 1.0, OCLT: 1.0 });
+// Simulador de Meta por Múltiplo Salarial (x) consolida Operacional no pool O preservando histórico de CLTs e PJ operacional
+const simMult24 = RealBprService.simulatePoolFromTargetMultiples(res24All.candidates, { E: 2.0, T: 1.5, O: 1.0 });
 assert.strictEqual(simMult24.hasAnyHistory, true);
-assert.strictEqual(simMult24.layers.O.eligibleCount, 1);
-assert.strictEqual(simMult24.layers.O.eligibleWithHistoryCount, 1);
-assert.strictEqual(simMult24.layers.OCLT.eligibleCount, 4);
-assert.strictEqual(simMult24.layers.OCLT.eligibleWithHistoryCount, 2, 'Os 2 CLTs com histórico na camada O-CLT devem alimentar o simulador de múltiplos');
+assert.strictEqual(simMult24.layers.O.eligibleCount, 5);
+assert.strictEqual(simMult24.layers.O.eligibleWithHistoryCount, 3, '2 CLTs + 1 PJ operacional com histórico na camada O devem alimentar o simulador');
 assert.ok(simMult24.layers.O.requiredLayerAmount > 0);
-assert.ok(simMult24.layers.OCLT.requiredLayerAmount > 0);
-console.log('   ✅ CLTs, Estagiários e Operacional PJ separados com 100% de precisão na relação BPR e simuladores!');
+console.log('   ✅ CLTs, Estagiários e Operacional PJ unificados no pool Operacional com separação visual preservada!');
 
 // 25. Persistência e sincronização de preferências do BPR por perfil no Supabase (com fallback local)
 console.log('\n25. Testando persistência e sincronização de preferências BPR por perfil no Supabase...');
@@ -2382,14 +2381,14 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
       additionalDeductionSource: 'selected_layers',
       additionalDeductionLayers: ['E', 'T', 'O'],
     }),
-    'Abatido de Estratégico (E) + Tático (T) + Operacional - PJ (O-PJ)'
+    'Abatido do Total Rateado (E + T + O)'
   );
   assert.strictEqual(
     RealBprService.formatAdditionalDeductionSourceLabel({
       additionalDeductionSource: 'selected_layers',
-      additionalDeductionLayers: ['E', 'T', 'O', 'OCLT'],
+      additionalDeductionLayers: ['E', 'O'],
     }),
-    'Abatido do Total Rateado (E + T + O-PJ + O-CLT)'
+    'Abatido de Estratégico (E) + Operacional (O)'
   );
   const sanitized26 = RealBprService.sanitizeConfigForScope({
     ...baseCfg26,
@@ -2405,58 +2404,83 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
 
   console.log('   ✅ Múltiplos níveis de origem no abatimento + Piso Mínimo por Nível validados com 100% de exatidão!');
 
-  // 27. Separação Operacional - PJ (O) vs Operacional - CLT (OCLT) + Origem do Abatimento + Notas Explicativas no PDF
-  console.log('\n27. Testando separação Operacional - PJ vs Operacional - CLT, filtros de camadas e notas explicativas no PDF...');
+  // 27. Rateio com 1 casa decimal + Montante único Operacional com separação visual PJ/CLT + Origem do Abatimento + Notas PDF
+  console.log('\n27. Testando 1 casa decimal no rateio, montante único Operacional (visão PJ vs CLT) e notas no PDF...');
 
-  // 27A. getEmployeeCamada separa PJ -> O e CLT/Estágio -> OCLT sem afetar E e T
+  // 27A. getEmployeeCamada e resolveCandidateVisualCamada mantêm pool único 'O' e separam visualKey O_PJ vs O_CLT
   assert.deepStrictEqual(
     JSON.parse(JSON.stringify(RealBprService.getEmployeeCamada({ linkType: 'PJ', camada: 'O' }))),
-    { camada: 'O', label: 'Operacional - PJ' }
+    { camada: 'O', label: 'Operacional - PJ', visualKey: 'O_PJ' }
   );
   assert.deepStrictEqual(
     JSON.parse(JSON.stringify(RealBprService.getEmployeeCamada({ linkType: 'CLT', camada: 'O' }))),
-    { camada: 'OCLT', label: 'Operacional - CLT' }
+    { camada: 'O', label: 'Operacional - CLT', visualKey: 'O_CLT' }
   );
   assert.deepStrictEqual(
     JSON.parse(JSON.stringify(RealBprService.getEmployeeCamada({ linkType: 'Estagiário', camada: 'O' }))),
-    { camada: 'OCLT', label: 'Operacional - CLT' }
+    { camada: 'O', label: 'Operacional - CLT', visualKey: 'O_CLT' }
   );
   assert.deepStrictEqual(
     JSON.parse(JSON.stringify(RealBprService.getEmployeeCamada({ linkType: 'CLT', camada: 'T' }))),
-    { camada: 'T', label: 'Tático' }
+    { camada: 'T', label: 'Tático', visualKey: 'T' }
+  );
+  assert.strictEqual(
+    RealBprService.resolveCandidateVisualCamada({ camada: 'OCLT', camadaLabel: 'Operacional - CLT', linkType: 'CLT' }),
+    'O_CLT'
+  );
+  assert.strictEqual(
+    RealBprService.resolveCandidateVisualCamada({ camada: 'O', camadaLabel: 'Operacional/CLTs', linkType: 'MEI', corporateName: 'ABC MEI' }),
+    'O_PJ'
   );
 
-  // 27B. Migração automática de config legado 3 camadas -> 4 camadas em sanitizeConfigForScope
-  const legacyCfg27 = {
+  // 27B. Rateio com 1 casa decimal (33.5 / 33.5 / 33.0 e 33.3 / 33.3 / 33.4) + consolidação de config OCLT legado em O
+  const decCfg27 = {
     ...RealBprService.getDefaultConfig('ciclo_1', 2026),
     totalPoolAmount: 100000,
-    tierSplits: { E: 30, T: 40, O: 30 },
-    tierAmounts: { E: 30000, T: 40000, O: 30000 },
+    tierSplits: { E: 33.5, T: 33.5, O: 33.0 },
   };
-  const migrated27 = RealBprService.sanitizeConfigForScope(legacyCfg27);
+  const sanitizedDec27 = RealBprService.sanitizeConfigForScope(decCfg27);
   assert.deepStrictEqual(
-    JSON.parse(JSON.stringify(migrated27.tierSplits)),
-    { E: 30, T: 40, O: 15, OCLT: 15 }
-  );
-  assert.deepStrictEqual(
-    JSON.parse(JSON.stringify(migrated27.tierAmounts)),
-    { E: 30000, T: 40000, O: 15000, OCLT: 15000 }
+    JSON.parse(JSON.stringify(sanitizedDec27.tierSplits)),
+    { E: 33.5, T: 33.5, O: 33 }
   );
 
-  // Config explícito de 4 camadas não é sobrescrito
-  const explicit4Cfg27 = {
-    ...RealBprService.getDefaultConfig('ciclo_1', 2026),
-    totalPoolAmount: 100000,
-    tierSplits: { E: 35, T: 30, O: 10, OCLT: 25 },
-  };
-  const kept4Cfg27 = RealBprService.sanitizeConfigForScope(explicit4Cfg27);
+  // Eventual config v.02.64.15 salva com O + OCLT é consolidada de volta no montante único de O preservando 1 casa decimal
+  const legacy4To3 = RealBprService.sanitizeConfigForScope({
+    ...decCfg27,
+    tierSplits: { E: 33.3, T: 33.3, O: 16.4, OCLT: 17.0 },
+    tierAmounts: { E: 30000, T: 30000, O: 20000, OCLT: 20000 },
+    additionalDeductionSource: 'OCLT',
+    additionalDeductionLayers: ['E', 'OCLT'],
+  });
   assert.deepStrictEqual(
-    JSON.parse(JSON.stringify(kept4Cfg27.tierSplits)),
-    { E: 35, T: 30, O: 10, OCLT: 25 }
+    JSON.parse(JSON.stringify(legacy4To3.tierSplits)),
+    { E: 33.3, T: 33.3, O: 33.4 }
+  );
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(legacy4To3.tierAmounts)),
+    { E: 30000, T: 30000, O: 40000 }
+  );
+  assert.strictEqual(legacy4To3.additionalDeductionSource, 'O');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(legacy4To3.additionalDeductionLayers)), ['E', 'O']);
+
+  // Simulador de múltiplos calcula equivalentPercentage com 1 casa decimal somando 100.0
+  const multDecCands = [
+    { employeeId: 'm-e', name: 'Dir', camada: 'E', isEligible: true, periodReceivedAverage: 10000, performanceFactor: 1 },
+    { employeeId: 'm-t', name: 'Ger', camada: 'T', isEligible: true, periodReceivedAverage: 10000, performanceFactor: 1 },
+    { employeeId: 'm-o', name: 'Op', camada: 'O', isEligible: true, periodReceivedAverage: 10000, performanceFactor: 1 },
+  ];
+  const simDecRes = RealBprService.simulatePoolFromTargetMultiples(multDecCands, { E: 1.0, T: 1.0, O: 1.0 });
+  assert.strictEqual(simDecRes.layers.E.equivalentPercentage, 33.4);
+  assert.strictEqual(simDecRes.layers.T.equivalentPercentage, 33.3);
+  assert.strictEqual(simDecRes.layers.O.equivalentPercentage, 33.3);
+  assert.strictEqual(
+    Number((simDecRes.layers.E.equivalentPercentage + simDecRes.layers.T.equivalentPercentage + simDecRes.layers.O.equivalentPercentage).toFixed(1)),
+    100
   );
 
-  // 27C. Piso mínimo em OCLT (Operacional - CLT) sugere E + T e preserva Operacional - PJ (O) intacto
-  const cand4Layers27 = [
+  // 27C. Montante único Operacional ('O') dividido igualmente entre O_PJ e O_CLT + piso mínimo em 'O' abatido de E + T
+  const candUnifiedOp27 = [
     {
       employeeId: 'e-1',
       name: 'Diretor 27',
@@ -2466,6 +2490,7 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
       linkType: 'PJ',
       camada: 'E',
       camadaLabel: 'Estratégico',
+      camadaVisualKey: 'E',
       status: 'Ativo',
       performanceFactor: 1.0,
       admittedBeforeOrAtCycleStart: true,
@@ -2489,6 +2514,7 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
       linkType: 'PJ',
       camada: 'T',
       camadaLabel: 'Tático',
+      camadaVisualKey: 'T',
       status: 'Ativo',
       performanceFactor: 1.0,
       admittedBeforeOrAtCycleStart: true,
@@ -2512,6 +2538,7 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
       linkType: 'PJ',
       camada: 'O',
       camadaLabel: 'Operacional - PJ',
+      camadaVisualKey: 'O_PJ',
       status: 'Ativo',
       performanceFactor: 1.0,
       admittedBeforeOrAtCycleStart: true,
@@ -2526,15 +2553,16 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
       baseAmount: 0,
       allocatedAmount: 0,
     },
-    ...Array.from({ length: 10 }, (_, idx) => ({
+    ...Array.from({ length: 9 }, (_, idx) => ({
       employeeId: `oclt-${idx + 1}`,
       name: `Operacional CLT ${idx + 1}`,
       company: 'MarBR',
       department: 'Operações',
       jobRole: 'Assistente',
       linkType: 'CLT',
-      camada: 'OCLT',
+      camada: 'O',
       camadaLabel: 'Operacional - CLT',
+      camadaVisualKey: 'O_CLT',
       status: 'Ativo',
       performanceFactor: 1.0,
       admittedBeforeOrAtCycleStart: true,
@@ -2551,54 +2579,69 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
     })),
   ];
 
-  const cfgFloorOclt = {
-    ...explicit4Cfg27,
+  // Pool 50.000 com 1 casa decimal: E=33.5% (16.750), T=51.5% (25.750), O=15.0% (7.500 / 10 operacionais = 750 cada, PJ e CLT iguais!)
+  const cfgDecSplitOp = {
+    ...decCfg27,
     totalPoolAmount: 50000,
-    tierSplits: { E: 40, T: 30, O: 15, OCLT: 15 }, // OCLT = 7.500 -> 750/pessoa; O-PJ = 7.500
+    tierSplits: { E: 33.5, T: 51.5, O: 15.0 },
   };
-  const summBase27 = RealBprService.recalculateSnapshotWithNewConfig(cand4Layers27, cfgFloorOclt);
-  assert.strictEqual(summBase27.layers.O.amountPerEligible, 7500);
-  assert.strictEqual(summBase27.layers.OCLT.amountPerEligible, 750);
+  const summBase27 = RealBprService.recalculateSnapshotWithNewConfig(candUnifiedOp27, cfgDecSplitOp);
+  assert.strictEqual(summBase27.layers.E.grossLayerAmount, 16750);
+  assert.strictEqual(summBase27.layers.E.allocatedPercentage, 33.5);
+  assert.strictEqual(summBase27.layers.T.grossLayerAmount, 25750);
+  assert.strictEqual(summBase27.layers.O.totalLayerAmount, 7500);
+  assert.strictEqual(summBase27.layers.O.eligibleCount, 10);
+  assert.strictEqual(summBase27.layers.O.amountPerEligible, 750);
+  assert.strictEqual(summBase27.candidates.find(c => c.employeeId === 'opj-1').allocatedAmount, 750);
+  assert.strictEqual(summBase27.candidates.find(c => c.employeeId === 'oclt-1').allocatedAmount, 750);
 
-  const floorOcltPrev = RealBprService.computeLayerFloorComplement(summBase27, 'OCLT', 1000);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(floorOcltPrev.sourceLayers)), ['E', 'T']);
-  assert.strictEqual(floorOcltPrev.complementPerEligible, 250);
-  assert.strictEqual(floorOcltPrev.totalComplement, 2500);
+  // Piso R$ 1.000 no Operacional ('O') complementa todos os 10 operacionais (1 PJ + 9 CLT) abatendo de E + T
+  const floorOpPrev = RealBprService.computeLayerFloorComplement(summBase27, 'O', 1000);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(floorOpPrev.sourceLayers)), ['E', 'T']);
+  assert.strictEqual(floorOpPrev.eligibleIds.length, 10);
+  assert.strictEqual(floorOpPrev.complementPerEligible, 250);
+  assert.strictEqual(floorOpPrev.totalComplement, 2500);
 
-  const addFloorOclt = {};
-  floorOcltPrev.eligibleIds.forEach(id => { addFloorOclt[id] = floorOcltPrev.complementPerEligible; });
-  const cfgFloorOcltApplied = {
-    ...cfgFloorOclt,
-    additionalAmounts: addFloorOclt,
+  const addFloorOp = {};
+  floorOpPrev.eligibleIds.forEach(id => { addFloorOp[id] = floorOpPrev.complementPerEligible; });
+  const cfgFloorOpApplied = {
+    ...cfgDecSplitOp,
+    additionalAmounts: addFloorOp,
     additionalDeductionSource: 'selected_layers',
     additionalDeductionLayers: ['E', 'T'],
   };
-  const summAfterFloor27 = RealBprService.recalculateSnapshotWithNewConfig(cand4Layers27, cfgFloorOcltApplied);
-  assert.strictEqual(summAfterFloor27.layers.O.additionalDeductedFromLayer, 0, 'Operacional - PJ não deve ser abatido');
+  const summAfterFloor27 = RealBprService.recalculateSnapshotWithNewConfig(candUnifiedOp27, cfgFloorOpApplied);
+  assert.strictEqual(summAfterFloor27.layers.O.additionalDeductedFromLayer, 0);
   assert.strictEqual(summAfterFloor27.layers.O.totalLayerAmount, 7500);
-  assert.strictEqual(summAfterFloor27.layers.OCLT.totalLayerAmount, 7500);
+  assert.strictEqual(summAfterFloor27.candidates.find(c => c.employeeId === 'opj-1').allocatedAmount, 1000);
   assert.strictEqual(summAfterFloor27.candidates.find(c => c.employeeId === 'oclt-1').allocatedAmount, 1000);
   assert.strictEqual(
     Number((summAfterFloor27.layers.E.additionalDeductedFromLayer + summAfterFloor27.layers.T.additionalDeductedFromLayer).toFixed(2)),
     2500
   );
 
-  // 27D. Filtro de PDF diferencia Operacional - PJ ('O') vs Operacional - CLT ('OCLT')
+  // 27D. Filtro de PDF diferencia 'O_PJ', 'O_CLT' e mantém retrocompat com 'O' (ambos)
   const onlyPjPdf = RealBprPdfService.filterCandidates(summAfterFloor27.candidates, {
     eligibilityFilter: 'eligible_only',
-    selectedCamadas: ['O'],
+    selectedCamadas: ['O_PJ'],
   });
   assert.strictEqual(onlyPjPdf.length, 1);
   assert.strictEqual(onlyPjPdf[0].employeeId, 'opj-1');
 
   const onlyCltPdf = RealBprPdfService.filterCandidates(summAfterFloor27.candidates, {
     eligibilityFilter: 'eligible_only',
-    selectedCamadas: ['OCLT'],
+    selectedCamadas: ['O_CLT'],
   });
-  assert.strictEqual(onlyCltPdf.length, 10);
-  assert.ok(onlyCltPdf.every(c => c.camada === 'OCLT'));
+  assert.strictEqual(onlyCltPdf.length, 9);
+  assert.ok(onlyCltPdf.every(c => c.camadaVisualKey === 'O_CLT'));
 
-  // 27E. openPrintableReport renderiza origem do abatimento, camadas PJ/CLT separadas e Notas Explicativas (com escape XSS)
+  const bothOpPdf = RealBprPdfService.filterCandidates(summAfterFloor27.candidates, {
+    eligibilityFilter: 'eligible_only',
+    selectedCamadas: ['O'],
+  });
+  assert.strictEqual(bothOpPdf.length, 10);
+
+  // 27E. openPrintableReport exibe 3 montantes (incluindo decimal 33,5% e composição 1 PJ · 9 CLT), visão analítica PJ/CLT, origem e Notas XSS-safe
   let capturedPrintHtml = '';
   const PrintPdfService = loadRealBprPdfService({
     window: {
@@ -2612,23 +2655,26 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
       }),
     },
   });
-  PrintPdfService.openPrintableReport(summAfterFloor27, cfgFloorOcltApplied, {
-    scenarioName: 'Estudo Diretoria O-CLT',
+  PrintPdfService.openPrintableReport(summAfterFloor27, cfgFloorOpApplied, {
+    scenarioName: 'Estudo Diretoria Pool Único Operacional',
     studyDate: '2026-12-04',
-    changeNotes: 'Piso de R$ 1.000 no CLT abatido de E + T <script>alert(1)</script>',
-    additionalDeductionSourceLabel: RealBprService.formatAdditionalDeductionSourceLabel(cfgFloorOcltApplied),
-    selectedCamadas: ['E', 'T', 'O', 'OCLT'],
+    changeNotes: 'Rateio 33,5% / 51,5% / 15%; Piso R$ 1.000 no Operacional abatido de E + T <script>alert(1)</script>',
+    additionalDeductionSourceLabel: RealBprService.formatAdditionalDeductionSourceLabel(cfgFloorOpApplied),
+    selectedCamadas: ['E', 'T', 'O_PJ', 'O_CLT'],
   });
-  assert.ok(capturedPrintHtml.includes('Operacional - PJ'), 'Relatório deve exibir camada Operacional - PJ');
-  assert.ok(capturedPrintHtml.includes('Operacional - CLT'), 'Relatório deve exibir camada Operacional - CLT');
+  assert.ok(capturedPrintHtml.includes('33,5%'), 'Tabela resumo deve exibir percentual com 1 casa decimal (33,5%)');
+  assert.ok(capturedPrintHtml.includes('Operacional (O)'), 'Tabela resumo deve exibir montante único Operacional (O)');
+  assert.ok(capturedPrintHtml.includes('1 PJ · 9 CLT'), 'Resumo da camada Operacional deve detalhar composição PJ e CLT');
+  assert.ok(capturedPrintHtml.includes('Operacional - PJ'), 'Relação analítica deve exibir badge Operacional - PJ');
+  assert.ok(capturedPrintHtml.includes('Operacional - CLT'), 'Relação analítica deve exibir badge Operacional - CLT');
   assert.ok(capturedPrintHtml.includes('Origem do Abatimento de Adicionais'), 'Relatório deve exibir barra de origem dos adicionais');
   assert.ok(capturedPrintHtml.includes('Abatido de Estratégico (E) + Tático (T)'), 'Relatório deve exibir E + T como origem do abatimento');
   assert.ok(capturedPrintHtml.includes('Notas / Explicação das Alterações'), 'Relatório deve exibir bloco de notas explicativas');
-  assert.ok(capturedPrintHtml.includes('Piso de R$ 1.000 no CLT abatido de E + T'), 'Notas do usuário devem aparecer no relatório');
+  assert.ok(capturedPrintHtml.includes('Rateio 33,5% / 51,5% / 15%'), 'Notas do usuário devem aparecer no relatório');
   assert.ok(!capturedPrintHtml.includes('<script>alert(1)</script>'), 'Notas no relatório devem escapar tags HTML perigosas');
   assert.ok(capturedPrintHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), 'Tag HTML deve estar escapada com entidades HTML');
 
-  console.log('   ✅ Separação Operacional - PJ / CLT, filtros de exportação, origem dos adicionais e notas no PDF validados!');
+  console.log('   ✅ 1 casa decimal, montante único Operacional, filtros visuais PJ/CLT, origem dos adicionais e notas no PDF validados!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);

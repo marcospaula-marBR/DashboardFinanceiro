@@ -1,6 +1,10 @@
 export type BprCycle = 'ciclo_1' | 'ciclo_2' | 'custom';
 
-export type BprCamada = 'E' | 'T' | 'O' | 'OCLT'; // Estratégico, Tático, Operacional - PJ, Operacional - CLT
+export type BprCamada = 'E' | 'T' | 'O'; // Camadas financeiras de rateio: Estratégico, Tático e Operacional (montante único)
+
+export type BprCamadaVisual = 'E' | 'T' | 'O_PJ' | 'O_CLT'; // Separação visual/filtro entre Operacional - PJ e Operacional - CLT
+
+export type BprCamadaFilterOption = BprCamadaVisual | BprCamada;
 
 export type BprSplitMode = 'percentage' | 'amount'; // Rateio por % ou por Valor R$ Fixo
 
@@ -71,17 +75,15 @@ export interface BprDedicatedGroupImpactPreview {
 }
 
 export interface BprTierSplit {
-  E: number;     // % Estratégico (ex: 30)
-  T: number;     // % Tático (ex: 30)
-  O: number;     // % Operacional - PJ (ex: 20)
-  OCLT?: number; // % Operacional - CLT (ex: 20)
+  E: number; // % Estratégico (aceita até 1 casa decimal, ex: 33.5)
+  T: number; // % Tático (aceita até 1 casa decimal, ex: 33.5)
+  O: number; // % Operacional (montante único para PJ e CLT; aceita até 1 casa decimal, ex: 33.0)
 }
 
 export interface BprTierAmounts {
-  E: number;     // R$ Estratégico (ex: 30000)
-  T: number;     // R$ Tático (ex: 30000)
-  O: number;     // R$ Operacional - PJ (ex: 20000)
-  OCLT?: number; // R$ Operacional - CLT (ex: 20000)
+  E: number; // R$ Estratégico (ex: 30000)
+  T: number; // R$ Tático (ex: 40000)
+  O: number; // R$ Operacional (montante único para PJ e CLT; ex: 30000)
 }
 
 export interface BprRuleConfig {
@@ -137,7 +139,8 @@ export interface BprCandidateResult {
   linkType: string;
   isOutsourced: boolean;
   camada: BprCamada;
-  camadaLabel: string; // 'Estratégico' | 'Tático' | 'Operacional/CLTs'
+  camadaLabel: string; // 'Estratégico' | 'Tático' | 'Operacional - PJ' | 'Operacional - CLT'
+  camadaVisualKey?: BprCamadaVisual; // Chave visual para separação/filtros PJ x CLT sem dividir o montante de O
   nivel?: string;
   grau?: string;
   status: string; // 'Ativo' | 'Férias' | 'Inativo' | ...
@@ -290,7 +293,6 @@ export interface BprSavedScenario {
     amountPerE: number;
     amountPerT: number;
     amountPerO: number;
-    amountPerOCLT?: number;
     layers: Record<BprCamada, BprLayerSummary>;
   };
   candidatesSnapshot: BprCandidateResult[]; // Snapshot dos candidatos para impressão fiel histórica

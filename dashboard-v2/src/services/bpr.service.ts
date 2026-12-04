@@ -5,6 +5,10 @@ import {
   BprCandidateResult,
   BprCalculationSummary,
   BprCamada,
+  BprCamadaVisual,
+  BprTierSplit,
+  BprTierAmounts,
+  BprAdditionalDeductionSource,
   BprLayerSummary,
   BprLayerRelativeWeight,
   BprTargetMultipleLayerProjection,
@@ -29,13 +33,12 @@ const BPR_SCENARIOS_STORAGE_KEY = 'marbrasil_bpr_scenarios_v2';
 const GLOBAL_CONFIG_NAME = '__SYSTEM_GLOBAL_CONFIG__';
 const BPR_CLOUD_TIMEOUT_MS = 6000;
 
-const ALL_CAMADAS: BprCamada[] = ['E', 'T', 'O', 'OCLT'];
+const ALL_CAMADAS: BprCamada[] = ['E', 'T', 'O'];
 
 const CAMADA_LABELS: Record<BprCamada, string> = {
   E: 'Estratégico',
   T: 'Tático',
-  O: 'Operacional - PJ',
-  OCLT: 'Operacional - CLT',
+  O: 'Operacional',
 };
 
 export class BprService {
@@ -95,12 +98,15 @@ export class BprService {
     config?: Pick<BprRuleConfig, 'additionalDeductionSource' | 'additionalDeductionLayers'> | null
   ): BprCamada[] {
     if (!config) return [];
-    const src = config.additionalDeductionSource;
-    if (src === 'E' || src === 'T' || src === 'O' || src === 'OCLT') {
+    const src = config.additionalDeductionSource as string | undefined;
+    if (src === 'OCLT') return ['O'];
+    if (src === 'E' || src === 'T' || src === 'O') {
       return [src];
     }
     if (src === 'selected_layers') {
-      const raw = Array.isArray(config.additionalDeductionLayers) ? config.additionalDeductionLayers : [];
+      const raw = Array.isArray(config.additionalDeductionLayers)
+        ? (config.additionalDeductionLayers as string[]).map(k => (k === 'OCLT' ? 'O' : k))
+        : [];
       return ALL_CAMADAS.filter(k => raw.includes(k));
     }
     return [];
@@ -112,7 +118,7 @@ export class BprService {
   static formatAdditionalDeductionSourceLabel(
     config?: Pick<BprRuleConfig, 'additionalDeductionSource' | 'additionalDeductionLayers'> | null
   ): string {
-    const src = config?.additionalDeductionSource || 'total_pool';
+    const src = (config?.additionalDeductionSource || 'total_pool') as string;
     if (src === 'extra_bonus') {
       return 'Acréscimo de Bônus ao Total (Sem Abatimento)';
     }
@@ -122,22 +128,21 @@ export class BprService {
     if (src === 'selected_layers' || src === 'E' || src === 'T' || src === 'O' || src === 'OCLT') {
       const layers = this.resolveAdditionalDeductionLayers(config);
       if (layers.length === 0 || layers.length === ALL_CAMADAS.length) {
-        return 'Abatido do Total Rateado (E + T + O-PJ + O-CLT)';
+        return 'Abatido do Total Rateado (E + T + O)';
       }
       const names: Record<BprCamada, string> = {
         E: 'Estratégico (E)',
         T: 'Tático (T)',
-        O: 'Operacional - PJ (O-PJ)',
-        OCLT: 'Operacional - CLT (O-CLT)',
+        O: 'Operacional (O)',
       };
       return `Abatido de ${layers.map(k => names[k]).join(' + ')}`;
     }
-    return 'Abatido do Total Rateado (E + T + O-PJ + O-CLT)';
+    return 'Abatido do Total Rateado (E + T + O)';
   }
 
   /**
    * Calcula de forma pura e idempotente o complemento por elegível para garantir piso mínimo em uma camada,
-   * sugerindo como origem de abatimento as demais camadas (ou E + T ao complementar Operacional).
+   * sugerindo como origem de abatimento as demais camadas (ex: E + T ao complementar Operacional).
    */
   static computeLayerFloorComplement(
     summary: BprCalculationSummary,
@@ -151,10 +156,7 @@ export class BprService {
     sourceLayers: BprCamada[];
   } {
     const round2 = (v: number) => Number(v.toFixed(2));
-    const sourceLayers: BprCamada[] =
-      targetLayer === 'O' || targetLayer === 'OCLT'
-        ? ['E', 'T']
-        : ALL_CAMADAS.filter(k => k !== targetLayer);
+    const sourceLayers: BprCamada[] = ALL_CAMADAS.filter(k => k !== targetLayer);
     const minVal = Math.max(0, round2(Number(minAmountPerEligible) || 0));
     const eligibleIds = (summary.candidates || [])
       .filter(c => c.isEligible && !c.dedicatedGroupId && c.camada === targetLayer)
@@ -205,8 +207,8 @@ export class BprService {
         paymentDate: `${year}-09-30`,
         totalPoolAmount: 100000,
         splitMode: 'percentage',
-        tierSplits: { E: 30, T: 30, O: 20, OCLT: 20 },
-        tierAmounts: { E: 30000, T: 30000, O: 20000, OCLT: 20000 },
+        tierSplits: { E: 30, T: 40, O: 30 },
+        tierAmounts: { E: 30000, T: 40000, O: 30000 },
         additionalAmounts: {},
         additionalReasons: {},
         additionalDeductionSource: 'total_pool',
@@ -230,8 +232,8 @@ export class BprService {
         paymentDate: `${year + 1}-03-31`,
         totalPoolAmount: 100000,
         splitMode: 'percentage',
-        tierSplits: { E: 30, T: 30, O: 20, OCLT: 20 },
-        tierAmounts: { E: 30000, T: 30000, O: 20000, OCLT: 20000 },
+        tierSplits: { E: 30, T: 40, O: 30 },
+        tierAmounts: { E: 30000, T: 40000, O: 30000 },
         additionalAmounts: {},
         additionalReasons: {},
         additionalDeductionSource: 'total_pool',
@@ -254,8 +256,8 @@ export class BprService {
         paymentDate: `${year}-12-31`,
         totalPoolAmount: 100000,
         splitMode: 'percentage',
-        tierSplits: { E: 30, T: 30, O: 20, OCLT: 20 },
-        tierAmounts: { E: 30000, T: 30000, O: 20000, OCLT: 20000 },
+        tierSplits: { E: 30, T: 40, O: 30 },
+        tierAmounts: { E: 30000, T: 40000, O: 30000 },
         additionalAmounts: {},
         additionalReasons: {},
         additionalDeductionSource: 'total_pool',
@@ -273,9 +275,10 @@ export class BprService {
   }
 
   /**
-   * Determina a camada do colaborador (E, T, O [Operacional - PJ] ou OCLT [Operacional - CLT])
+   * Determina a camada financeira (E, T ou O — montante único no Operacional)
+   * e a chave visual/filtro (O_PJ vs O_CLT) do colaborador.
    */
-  static getEmployeeCamada(e: Employee): { camada: BprCamada; label: string } {
+  static getEmployeeCamada(e: Employee): { camada: BprCamada; label: string; visualKey: BprCamadaVisual } {
     let camadaStr = (e.camada || '').trim().toUpperCase();
 
     if (!camadaStr) {
@@ -286,16 +289,16 @@ export class BprService {
     }
 
     if (camadaStr.startsWith('E') || camadaStr === 'ESTRATÉGICO' || camadaStr === 'ESTRATEGICO') {
-      return { camada: 'E', label: CAMADA_LABELS.E };
+      return { camada: 'E', label: CAMADA_LABELS.E, visualKey: 'E' };
     }
     if (camadaStr.startsWith('T') || camadaStr === 'TÁTICO' || camadaStr === 'TATICO') {
-      return { camada: 'T', label: CAMADA_LABELS.T };
+      return { camada: 'T', label: CAMADA_LABELS.T, visualKey: 'T' };
     }
     if (camadaStr === 'OCLT' || camadaStr === 'O-CLT' || camadaStr.includes('OPERACIONAL - CLT') || camadaStr.includes('OPERACIONAL CLT')) {
-      return { camada: 'OCLT', label: CAMADA_LABELS.OCLT };
+      return { camada: 'O', label: 'Operacional - CLT', visualKey: 'O_CLT' };
     }
     if (camadaStr === 'O-PJ' || camadaStr.includes('OPERACIONAL - PJ') || camadaStr.includes('OPERACIONAL PJ')) {
-      return { camada: 'O', label: CAMADA_LABELS.O };
+      return { camada: 'O', label: 'Operacional - PJ', visualKey: 'O_PJ' };
     }
 
     const rawLink = String(e.linkType || (e as Employee & { employment_type?: string }).employment_type || '').trim().toLowerCase();
@@ -306,12 +309,40 @@ export class BprService {
       (e.job_role || '').toLowerCase().includes('estág');
 
     if (isEstagio) {
-      return { camada: 'OCLT', label: CAMADA_LABELS.OCLT };
+      return { camada: 'O', label: 'Operacional - CLT', visualKey: 'O_CLT' };
     }
     if (isPjContractProfile(e)) {
-      return { camada: 'O', label: CAMADA_LABELS.O };
+      return { camada: 'O', label: 'Operacional - PJ', visualKey: 'O_PJ' };
     }
-    return { camada: 'OCLT', label: CAMADA_LABELS.OCLT };
+    return { camada: 'O', label: 'Operacional - CLT', visualKey: 'O_CLT' };
+  }
+
+  /**
+   * Resolve de forma pura a chave visual do candidato (E | T | O_PJ | O_CLT) para filtros e badges,
+   * mantendo retrocompatibilidade com snapshots congelados anteriores.
+   */
+  static resolveCandidateVisualCamada(
+    c: Pick<BprCandidateResult, 'camada' | 'camadaLabel' | 'camadaVisualKey' | 'linkType' | 'corporateName'>
+  ): BprCamadaVisual {
+    const rawCamada = String(c.camada || '').toUpperCase();
+    if (rawCamada === 'E') return 'E';
+    if (rawCamada === 'T') return 'T';
+    if (rawCamada === 'OCLT') return 'O_CLT';
+    if (c.camadaVisualKey === 'O_PJ' || c.camadaVisualKey === 'O_CLT') {
+      return c.camadaVisualKey;
+    }
+    const labelUp = String(c.camadaLabel || '').toUpperCase();
+    if (labelUp.includes('OPERACIONAL - PJ') || labelUp.includes('OPERACIONAL PJ')) return 'O_PJ';
+    if (labelUp.includes('OPERACIONAL - CLT') || labelUp.includes('OPERACIONAL CLT')) return 'O_CLT';
+
+    const linkLow = String(c.linkType || '').trim().toLowerCase();
+    if (linkLow.includes('estag') || linkLow.includes('estág') || linkLow.includes('clt')) {
+      return 'O_CLT';
+    }
+    if (isPjContractProfile({ linkType: c.linkType, corporate_name: c.corporateName } as Employee)) {
+      return 'O_PJ';
+    }
+    return 'O_CLT';
   }
 
   /**
@@ -614,7 +645,7 @@ export class BprService {
         ineligibilityReasons.push('Excluído manualmente do rateio');
       }
 
-      const { camada, label: camadaLabel } = this.getEmployeeCamada(emp);
+      const { camada, label: camadaLabel, visualKey: camadaVisualKey } = this.getEmployeeCamada(emp);
 
       // Histórico financeiro recebido no período de apuração do BPR (Custo Histórico People)
       const empPeriodCosts = periodCostsByEmployeeId.get(emp.id) || [];
@@ -652,6 +683,7 @@ export class BprService {
         isOutsourced: Boolean(emp.is_outsourced),
         camada,
         camadaLabel,
+        camadaVisualKey,
         nivel: emp.nivel_enquadramento || emp.nivel,
         grau: emp.grau,
         status: emp.status || 'Ativo',
@@ -705,8 +737,23 @@ export class BprService {
     inativosCandidatesArg?: BprCandidateResult[]
   ): BprCalculationSummary {
     const round2 = (v: number) => Number(v.toFixed(2));
+    const round1 = (v: number) => Number((Number(v) || 0).toFixed(1));
+    // Normaliza eventuais snapshots salvos com camada 'OCLT' de volta para o pool único 'O', preservando distinção visual
+    const normalizedCandidates: BprCandidateResult[] = (candidates || []).map(c => {
+      const visualKey = this.resolveCandidateVisualCamada(c);
+      if ((c.camada as string) === 'OCLT') {
+        return {
+          ...c,
+          camada: 'O',
+          camadaLabel: c.camadaLabel || 'Operacional - CLT',
+          camadaVisualKey: visualKey,
+        };
+      }
+      return c.camadaVisualKey ? c : { ...c, camadaVisualKey: visualKey };
+    });
+
     const candidateById = new Map<string, BprCandidateResult>();
-    candidates.forEach(c => candidateById.set(c.employeeId, c));
+    normalizedCandidates.forEach(c => candidateById.set(c.employeeId, c));
     const manuallyExcludedSet = new Set(config.manuallyExcludedEmployeeIds || []);
 
     // 1. Resolução dos Grupos Dedicados de Montante Específico (Exclusivos — fora do rateio E/T/O)
@@ -962,17 +1009,17 @@ export class BprService {
     }
 
     // 2. Contagem de Elegíveis das Camadas Padrão (excluindo membros de Grupos Dedicados — Regra Exclusiva)
-    const layerEligibleCounts: Record<BprCamada, number> = { E: 0, T: 0, O: 0, OCLT: 0 };
-    const layerIneligibleCounts: Record<BprCamada, number> = { E: 0, T: 0, O: 0, OCLT: 0 };
-    const additionalByOwnLayer: Record<BprCamada, number> = { E: 0, T: 0, O: 0, OCLT: 0 };
+    const layerEligibleCounts: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
+    const layerIneligibleCounts: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
+    const additionalByOwnLayer: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
     const additionalMap = config.additionalAmounts || {};
     let totalAdditionalAmount = 0;
 
-    candidates.forEach(c => {
+    normalizedCandidates.forEach(c => {
       const dedicated = memberAssignment.get(c.employeeId);
       if (dedicated) {
         if (dedicated.isEligibleInGroup) {
-          // Membro elegível em grupo dedicado recebe exclusivamente pelo grupo (não entra no divisor E/T/O/OCLT)
+          // Membro elegível em grupo dedicado recebe exclusivamente pelo grupo (não entra no divisor E/T/O)
           const addVal = Math.max(0, round2(Number(additionalMap[c.employeeId] || 0)));
           additionalByOwnLayer[c.camada] = round2(additionalByOwnLayer[c.camada] + addVal);
           totalAdditionalAmount = round2(totalAdditionalAmount + addVal);
@@ -990,28 +1037,32 @@ export class BprService {
       }
     });
 
-    // 3. Rateio Bruto por Camada (Porcentagem ou Valor Fixo R$)
+    // 3. Rateio Bruto por Camada (Porcentagem com até 1 casa decimal ou Valor Fixo R$)
     const isAmountMode = config.splitMode === 'amount' && !!config.tierAmounts;
+    const rawTierAmounts = (config.tierAmounts || {}) as BprTierAmounts & { OCLT?: number };
+    const rawTierSplits = (config.tierSplits || { E: 0, T: 0, O: 0 }) as BprTierSplit & { OCLT?: number };
+    const splitE = Math.max(0, round1(rawTierSplits.E || 0));
+    const splitT = Math.max(0, round1(rawTierSplits.T || 0));
+    const splitO = Math.max(0, round1((rawTierSplits.O || 0) + (rawTierSplits.OCLT || 0)));
+
     const gross: Record<BprCamada, number> = isAmountMode
       ? {
-        E: Math.max(0, Number(config.tierAmounts?.E || 0)),
-        T: Math.max(0, Number(config.tierAmounts?.T || 0)),
-        O: Math.max(0, Number(config.tierAmounts?.O || 0)),
-        OCLT: Math.max(0, Number(config.tierAmounts?.OCLT || 0)),
+        E: Math.max(0, Number(rawTierAmounts.E || 0)),
+        T: Math.max(0, Number(rawTierAmounts.T || 0)),
+        O: Math.max(0, Number((rawTierAmounts.O || 0) + (rawTierAmounts.OCLT || 0))),
       }
       : {
-        E: Math.max(0, (Math.max(0, Number(config.totalPoolAmount || 0)) * (config.tierSplits.E || 0)) / 100),
-        T: Math.max(0, (Math.max(0, Number(config.totalPoolAmount || 0)) * (config.tierSplits.T || 0)) / 100),
-        O: Math.max(0, (Math.max(0, Number(config.totalPoolAmount || 0)) * (config.tierSplits.O || 0)) / 100),
-        OCLT: Math.max(0, (Math.max(0, Number(config.totalPoolAmount || 0)) * (config.tierSplits.OCLT || 0)) / 100),
+        E: Math.max(0, round2((Math.max(0, Number(config.totalPoolAmount || 0)) * splitE) / 100)),
+        T: Math.max(0, round2((Math.max(0, Number(config.totalPoolAmount || 0)) * splitT) / 100)),
+        O: Math.max(0, round2((Math.max(0, Number(config.totalPoolAmount || 0)) * splitO) / 100)),
       };
 
-    const grossLayersSum = round2(gross.E + gross.T + gross.O + gross.OCLT);
+    const grossLayersSum = round2(gross.E + gross.T + gross.O);
     const basePoolAmount = isAmountMode
       ? Math.max(grossLayersSum, round2(config.totalPoolAmount || 0))
       : Math.max(0, round2(config.totalPoolAmount || 0));
 
-    // 4. Abatimento de Grupos Dedicados e Valores Adicionais sobre as Camadas (E, T, O, OCLT)
+    // 4. Abatimento de Grupos Dedicados e Valores Adicionais sobre as Camadas (E, T, O)
     const source = config.additionalDeductionSource || 'total_pool';
     const isExtraBonusMode = source === 'extra_bonus';
     const extraBonusAmount = isExtraBonusMode ? totalAdditionalAmount : 0;
@@ -1019,9 +1070,9 @@ export class BprService {
 
     // Quanto o usuário já reduziu manualmente nos níveis abaixo do montante base
     let remainingManualReduction = Math.max(0, round2(basePoolAmount - grossLayersSum));
-    const cap: Record<BprCamada, number> = { E: gross.E, T: gross.T, O: gross.O, OCLT: gross.OCLT };
-    const deductDedicated: Record<BprCamada, number> = { E: 0, T: 0, O: 0, OCLT: 0 };
-    const deductAdditional: Record<BprCamada, number> = { E: 0, T: 0, O: 0, OCLT: 0 };
+    const cap: Record<BprCamada, number> = { E: gross.E, T: gross.T, O: gross.O };
+    const deductDedicated: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
+    const deductAdditional: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
 
     const deductFromTargetLayersWithOverflow = (
       targets: BprCamada[],
@@ -1072,7 +1123,7 @@ export class BprService {
         rem = Math.max(0, rem - consumed);
       }
       if (rem <= 0.005) return;
-      const totalCap = cap.E + cap.T + cap.O + cap.OCLT;
+      const totalCap = cap.E + cap.T + cap.O;
       if (totalCap > 0) {
         ALL_CAMADAS.forEach(k => {
           const share = Math.min(cap[k], rem * (cap[k] / totalCap));
@@ -1082,10 +1133,11 @@ export class BprService {
       }
     };
 
-    // 4a. Abatimento dos Grupos Dedicados (primeiro os vinculados a camada específica E/T/O/OCLT, depois total_pool)
+    // 4a. Abatimento dos Grupos Dedicados (primeiro os vinculados a camada específica E/T/O, depois total_pool)
     dedicatedGroupSummaries.forEach(gs => {
-      if (gs.fundingSource === 'E' || gs.fundingSource === 'T' || gs.fundingSource === 'O' || gs.fundingSource === 'OCLT') {
-        deductFromTargetLayersWithOverflow([gs.fundingSource], gs.poolAmount, deductDedicated);
+      const gsSource = (gs.fundingSource as string) === 'OCLT' ? 'O' : gs.fundingSource;
+      if (gsSource === 'E' || gsSource === 'T' || gsSource === 'O') {
+        deductFromTargetLayersWithOverflow([gsSource], gs.poolAmount, deductDedicated);
       }
     });
     dedicatedGroupSummaries.forEach(gs => {
@@ -1094,8 +1146,8 @@ export class BprService {
       }
     });
 
-    // 4b. Abatimento dos Valores Adicionais Individuais (total_pool | own_layer | selected_layers | E | T | O | OCLT | extra_bonus)
-    if (!isExtraBonusMode && totalAdditionalAmount > 0 && (cap.E + cap.T + cap.O + cap.OCLT) > 0) {
+    // 4b. Abatimento dos Valores Adicionais Individuais (total_pool | own_layer | selected_layers | E | T | O | extra_bonus)
+    if (!isExtraBonusMode && totalAdditionalAmount > 0 && (cap.E + cap.T + cap.O) > 0) {
       const consumedManual = Math.min(remainingManualReduction, totalAdditionalAmount);
       remainingManualReduction = Math.max(0, round2(remainingManualReduction - consumedManual));
       const remainingToDeduct = Math.max(0, round2(totalAdditionalAmount - consumedManual));
@@ -1115,7 +1167,7 @@ export class BprService {
             overflow += wanted - clamped;
           });
           if (overflow > 0.005) {
-            const remainingCap = cap.E + cap.T + cap.O + cap.OCLT;
+            const remainingCap = cap.E + cap.T + cap.O;
             if (remainingCap > 0) {
               ALL_CAMADAS.forEach(k => {
                 const share = Math.min(cap[k], overflow * (cap[k] / remainingCap));
@@ -1135,27 +1187,23 @@ export class BprService {
       E: round2(deductDedicated.E),
       T: round2(deductDedicated.T),
       O: round2(deductDedicated.O),
-      OCLT: round2(deductDedicated.OCLT),
     };
 
     const net: Record<BprCamada, number> = {
       E: Math.max(0, round2(gross.E - deductDedicated.E - deductAdditional.E)),
       T: Math.max(0, round2(gross.T - deductDedicated.T - deductAdditional.T)),
       O: Math.max(0, round2(gross.O - deductDedicated.O - deductAdditional.O)),
-      OCLT: Math.max(0, round2(gross.OCLT - deductDedicated.OCLT - deductAdditional.OCLT)),
     };
 
     const deductAdditionalRounded: Record<BprCamada, number> = {
       E: Math.max(0, round2(gross.E - deductDedicatedRounded.E - net.E)),
       T: Math.max(0, round2(gross.T - deductDedicatedRounded.T - net.T)),
       O: Math.max(0, round2(gross.O - deductDedicatedRounded.O - net.O)),
-      OCLT: Math.max(0, round2(gross.OCLT - deductDedicatedRounded.OCLT - net.OCLT)),
     };
 
-    const layerPctE = isAmountMode ? (basePoolAmount > 0 ? Number(((gross.E / basePoolAmount) * 100).toFixed(1)) : 0) : (config.tierSplits.E || 0);
-    const layerPctT = isAmountMode ? (basePoolAmount > 0 ? Number(((gross.T / basePoolAmount) * 100).toFixed(1)) : 0) : (config.tierSplits.T || 0);
-    const layerPctO = isAmountMode ? (basePoolAmount > 0 ? Number(((gross.O / basePoolAmount) * 100).toFixed(1)) : 0) : (config.tierSplits.O || 0);
-    const layerPctOCLT = isAmountMode ? (basePoolAmount > 0 ? Number(((gross.OCLT / basePoolAmount) * 100).toFixed(1)) : 0) : (config.tierSplits.OCLT || 0);
+    const layerPctE = isAmountMode ? (basePoolAmount > 0 ? Number(((gross.E / basePoolAmount) * 100).toFixed(1)) : 0) : splitE;
+    const layerPctT = isAmountMode ? (basePoolAmount > 0 ? Number(((gross.T / basePoolAmount) * 100).toFixed(1)) : 0) : splitT;
+    const layerPctO = isAmountMode ? (basePoolAmount > 0 ? Number(((gross.O / basePoolAmount) * 100).toFixed(1)) : 0) : splitO;
 
     const buildLayerSummary = (camadaKey: BprCamada, pct: number): BprLayerSummary => ({
       camada: camadaKey,
@@ -1176,14 +1224,13 @@ export class BprService {
       E: buildLayerSummary('E', layerPctE),
       T: buildLayerSummary('T', layerPctT),
       O: buildLayerSummary('O', layerPctO),
-      OCLT: buildLayerSummary('OCLT', layerPctOCLT),
     };
 
     // 5. Atribuição Individual (grupo dedicado exclusivo OU rateio da camada * desempenho + valor adicional) e comparativo histórico
     let totalDistributed = 0;
     let totalPeriodReceivedAmount = 0;
     const reasonsMap = config.additionalReasons || {};
-    const updatedCandidates: BprCandidateResult[] = candidates.map(c => {
+    const updatedCandidates: BprCandidateResult[] = normalizedCandidates.map(c => {
       const periodTotal = round2(c.periodReceivedTotal || 0);
       const periodAvg = round2(c.periodReceivedAverage || 0);
       const periodMonths = c.periodMonthsCount || 0;
@@ -1300,7 +1347,7 @@ export class BprService {
       };
     });
 
-    // Peso Relativo do BPR sobre a Folha/Recebimentos Médios de cada Camada (E, T, O, OCLT e Geral)
+    // Peso Relativo do BPR sobre a Folha/Recebimentos Médios de cada Camada (E, T, O e Geral)
     const relativeWeights = this.computeLayerRelativeWeights(updatedCandidates);
     ALL_CAMADAS.forEach(k => {
       layers[k].eligibleWithHistoryCount = relativeWeights[k].eligibleWithHistoryCount;
@@ -1310,7 +1357,7 @@ export class BprService {
       layers[k].bprVsPeriodTotalPct = relativeWeights[k].bprVsPeriodTotalPct;
     });
 
-    const netPoolForLayers = round2(net.E + net.T + net.O + net.OCLT);
+    const netPoolForLayers = round2(net.E + net.T + net.O);
     const totalDistributedRounded = round2(totalDistributed);
     const totalPeriodReceivedRounded = round2(totalPeriodReceivedAmount);
     const residualAmount = Math.max(0, round2(effectiveTotalPool - totalDistributedRounded));
@@ -1332,8 +1379,8 @@ export class BprService {
       totalDistributedAmount: totalDistributedRounded,
       residualAmount,
       totalCandidates: updatedCandidates.length,
-      totalEligible: layerEligibleCounts.E + layerEligibleCounts.T + layerEligibleCounts.O + layerEligibleCounts.OCLT + dedicatedMembersCount,
-      totalIneligible: layerIneligibleCounts.E + layerIneligibleCounts.T + layerIneligibleCounts.O + layerIneligibleCounts.OCLT,
+      totalEligible: layerEligibleCounts.E + layerEligibleCounts.T + layerEligibleCounts.O + dedicatedMembersCount,
+      totalIneligible: layerIneligibleCounts.E + layerIneligibleCounts.T + layerIneligibleCounts.O,
       layers,
       candidates: updatedCandidates,
       glosadosCandidates: glosadosCandidatesArg || updatedCandidates.filter(c => c.hasGlosaInPeriod),
@@ -1342,12 +1389,12 @@ export class BprService {
   }
 
   /**
-   * Simulador de Meta por Múltiplo Salarial / Honorários Mensais por Camada (ex: E=2.0x, T=1.5x, O=1.0x, OCLT=1.0x).
-   * Calcula o montante exato por camada e o montante total necessário para atingir os múltiplos alvo.
+   * Simulador de Meta por Múltiplo Salarial / Honorários Mensais por Camada (ex: E=2.0x, T=1.5x, O=1.0x).
+   * Calcula o montante exato por camada e o montante total necessário para atingir os múltiplos alvo (percentual com 1 casa decimal).
    */
   static simulatePoolFromTargetMultiples(
     candidates: BprCandidateResult[],
-    targetMultiples: Partial<Record<BprCamada, number>> & { E: number; T: number; O: number }
+    targetMultiples: Record<BprCamada, number>
   ): BprTargetMultipleSimulation {
     const emptyProj = (k: BprCamada): Omit<BprTargetMultipleLayerProjection, 'equivalentPercentage'> => ({
       camada: k,
@@ -1364,19 +1411,18 @@ export class BprService {
       E: emptyProj('E'),
       T: emptyProj('T'),
       O: emptyProj('O'),
-      OCLT: emptyProj('OCLT'),
     };
 
     ALL_CAMADAS.forEach(k => {
-      const rawTarget = k === 'OCLT' ? (targetMultiples.OCLT ?? targetMultiples.O ?? 0) : (targetMultiples[k] || 0);
-      const targetMult = Math.max(0, Number(rawTarget));
+      const targetMult = Math.max(0, Number(targetMultiples[k] || 0));
       let eligibleCount = 0;
       let eligibleWithHistoryCount = 0;
       let monthlyAverageBase = 0;
       let effWeightSum = 0;
 
       candidates.forEach(c => {
-        if (!c.isEligible || c.camada !== k || c.dedicatedGroupId) return;
+        const effCamada = (c.camada as string) === 'OCLT' ? 'O' : c.camada;
+        if (!c.isEligible || effCamada !== k || c.dedicatedGroupId) return;
         eligibleCount += 1;
         const avg = Number(c.periodReceivedAverage || 0);
         if (avg > 0) {
@@ -1408,23 +1454,21 @@ export class BprService {
       (
         rawLayers.E.requiredLayerAmount +
         rawLayers.T.requiredLayerAmount +
-        rawLayers.O.requiredLayerAmount +
-        rawLayers.OCLT.requiredLayerAmount
+        rawLayers.O.requiredLayerAmount
       ).toFixed(2)
     );
 
-    const pcts: Record<BprCamada, number> = { E: 0, T: 0, O: 0, OCLT: 0 };
+    const pcts: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
     if (totalRequiredPool > 0) {
-      pcts.E = Math.round((rawLayers.E.requiredLayerAmount / totalRequiredPool) * 100);
-      pcts.T = Math.round((rawLayers.T.requiredLayerAmount / totalRequiredPool) * 100);
-      pcts.O = Math.round((rawLayers.O.requiredLayerAmount / totalRequiredPool) * 100);
-      pcts.OCLT = Math.round((rawLayers.OCLT.requiredLayerAmount / totalRequiredPool) * 100);
-      const sumPct = pcts.E + pcts.T + pcts.O + pcts.OCLT;
-      if (sumPct !== 100) {
+      pcts.E = Number(((rawLayers.E.requiredLayerAmount / totalRequiredPool) * 100).toFixed(1));
+      pcts.T = Number(((rawLayers.T.requiredLayerAmount / totalRequiredPool) * 100).toFixed(1));
+      pcts.O = Number(((rawLayers.O.requiredLayerAmount / totalRequiredPool) * 100).toFixed(1));
+      const sumPct = Number((pcts.E + pcts.T + pcts.O).toFixed(1));
+      if (Math.abs(sumPct - 100) >= 0.05) {
         const sortedKeys = [...ALL_CAMADAS].sort(
           (a, b) => rawLayers[b].requiredLayerAmount - rawLayers[a].requiredLayerAmount
         );
-        pcts[sortedKeys[0]] += (100 - sumPct);
+        pcts[sortedKeys[0]] = Number((pcts[sortedKeys[0]] + (100 - sumPct)).toFixed(1));
       }
     }
 
@@ -1432,7 +1476,6 @@ export class BprService {
       E: { ...rawLayers.E, equivalentPercentage: pcts.E },
       T: { ...rawLayers.T, equivalentPercentage: pcts.T },
       O: { ...rawLayers.O, equivalentPercentage: pcts.O },
-      OCLT: { ...rawLayers.OCLT, equivalentPercentage: pcts.OCLT },
     };
 
     const hasAnyHistory = ALL_CAMADAS.some(k => rawLayers[k].eligibleWithHistoryCount > 0);
@@ -1446,7 +1489,7 @@ export class BprService {
 
   /**
    * Calcula de forma pura e auditável o peso relativo do BPR sobre os recebimentos médios mensais
-   * e montante do período para cada camada (E, T, O, OCLT) e no consolidado geral.
+   * e montante do período para cada camada (E, T, O) e no consolidado geral.
    * Considera no numerador e denominador estritamente os elegíveis com histórico > 0 (evita distorção de múltiplos).
    */
   static computeLayerRelativeWeights(
@@ -1455,7 +1498,6 @@ export class BprService {
     E: BprLayerRelativeWeight;
     T: BprLayerRelativeWeight;
     O: BprLayerRelativeWeight;
-    OCLT: BprLayerRelativeWeight;
     overall: BprLayerRelativeWeight;
   } {
     const buildWeight = (list: BprCandidateResult[]): BprLayerRelativeWeight => {
@@ -1507,8 +1549,7 @@ export class BprService {
     return {
       E: buildWeight(candidates.filter(c => c.camada === 'E' && !c.dedicatedGroupId)),
       T: buildWeight(candidates.filter(c => c.camada === 'T' && !c.dedicatedGroupId)),
-      O: buildWeight(candidates.filter(c => c.camada === 'O' && !c.dedicatedGroupId)),
-      OCLT: buildWeight(candidates.filter(c => c.camada === 'OCLT' && !c.dedicatedGroupId)),
+      O: buildWeight(candidates.filter(c => (c.camada === 'O' || (c.camada as string) === 'OCLT') && !c.dedicatedGroupId)),
       overall: buildWeight(candidates)
     };
   }
@@ -1551,16 +1592,12 @@ export class BprService {
         eligibleCount: summ.layers.O.eligibleCount,
         amountPerEligible: summ.layers.O.amountPerEligible,
       },
-      OCLT: {
-        totalLayerAmount: summ.layers.OCLT?.totalLayerAmount || 0,
-        eligibleCount: summ.layers.OCLT?.eligibleCount || 0,
-        amountPerEligible: summ.layers.OCLT?.amountPerEligible || 0,
-      },
     });
 
-    const isSpecificLayer = fundingSource === 'E' || fundingSource === 'T' || fundingSource === 'O' || fundingSource === 'OCLT';
+    const normalizedFunding = (fundingSource as string) === 'OCLT' ? 'O' : fundingSource;
+    const isSpecificLayer = normalizedFunding === 'E' || normalizedFunding === 'T' || normalizedFunding === 'O';
     const layerBeforeAmount = isSpecificLayer
-      ? (beforeSummary.layers[fundingSource]?.totalLayerAmount || 0)
+      ? beforeSummary.layers[normalizedFunding].totalLayerAmount
       : beforeSummary.totalPoolAmount;
     const hasFundingOverflow = isSpecificLayer && targetPoolNeeded > layerBeforeAmount + 0.005;
     const overflowAmount = hasFundingOverflow ? round2(targetPoolNeeded - layerBeforeAmount) : 0;
@@ -1686,7 +1723,6 @@ export class BprService {
         amountPerE: recalculated.layers.E.amountPerEligible,
         amountPerT: recalculated.layers.T.amountPerEligible,
         amountPerO: recalculated.layers.O.amountPerEligible,
-        amountPerOCLT: recalculated.layers.OCLT?.amountPerEligible || 0,
         layers: recalculated.layers
       },
       candidatesSnapshot: recalculated.candidates
@@ -1782,29 +1818,45 @@ export class BprService {
         })
       : [...rawLinks];
 
-    const rawDeductionLayers = Array.isArray(config.additionalDeductionLayers)
-      ? ALL_CAMADAS.filter(k => config.additionalDeductionLayers!.includes(k))
+    const round1 = (v: number) => Math.max(0, Math.min(100, Number((Number(v) || 0).toFixed(1))));
+    const rawMappedLayers = Array.isArray(config.additionalDeductionLayers)
+      ? (config.additionalDeductionLayers as string[]).map(k => (k === 'OCLT' ? 'O' : k))
+      : undefined;
+    const rawDeductionLayers = rawMappedLayers
+      ? ALL_CAMADAS.filter(k => rawMappedLayers.includes(k))
       : undefined;
 
-    // Migração suave de preferências antigas de 3 camadas (E/T/O) para 4 camadas (E/T/O/OCLT)
+    const normalizedDeductionSource: BprAdditionalDeductionSource | undefined =
+      (config.additionalDeductionSource as string) === 'OCLT'
+        ? 'O'
+        : config.additionalDeductionSource;
+
+    // Consolida eventual preferência v.02.64.15 (com OCLT separado) no montante único de O, preservando 1 casa decimal
     let migratedSplits = config.tierSplits;
-    if (config.tierSplits && config.tierSplits.OCLT === undefined) {
-      const legacyO = Math.max(0, Number(config.tierSplits.O || 0));
-      const oPj = Math.floor(legacyO / 2);
-      const oClt = legacyO - oPj;
-      migratedSplits = { ...config.tierSplits, O: oPj, OCLT: oClt };
+    if (config.tierSplits) {
+      const legacySplits = config.tierSplits as BprTierSplit & { OCLT?: number };
+      const combinedO = (legacySplits.O || 0) + (legacySplits.OCLT || 0);
+      migratedSplits = {
+        E: round1(legacySplits.E || 0),
+        T: round1(legacySplits.T || 0),
+        O: round1(combinedO),
+      };
     }
 
     let migratedAmounts = config.tierAmounts;
-    if (config.tierAmounts && config.tierAmounts.OCLT === undefined) {
-      const legacyAmtO = Math.max(0, Number(config.tierAmounts.O || 0));
-      const amtPj = Number((legacyAmtO / 2).toFixed(2));
-      const amtClt = Number((legacyAmtO - amtPj).toFixed(2));
-      migratedAmounts = { ...config.tierAmounts, O: amtPj, OCLT: amtClt };
+    if (config.tierAmounts) {
+      const legacyAmt = config.tierAmounts as BprTierAmounts & { OCLT?: number };
+      const combinedAmtO = Number(((legacyAmt.O || 0) + (legacyAmt.OCLT || 0)).toFixed(2));
+      migratedAmounts = {
+        E: Number((legacyAmt.E || 0).toFixed(2)),
+        T: Number((legacyAmt.T || 0).toFixed(2)),
+        O: combinedAmtO,
+      };
     }
 
     return {
       ...config,
+      ...(normalizedDeductionSource !== undefined ? { additionalDeductionSource: normalizedDeductionSource } : {}),
       tierSplits: migratedSplits,
       ...(migratedAmounts !== undefined ? { tierAmounts: migratedAmounts } : {}),
       ...(rawDeductionLayers !== undefined ? { additionalDeductionLayers: rawDeductionLayers } : {}),
