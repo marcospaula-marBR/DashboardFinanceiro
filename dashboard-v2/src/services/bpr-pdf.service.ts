@@ -59,6 +59,23 @@ const formatCamadaFullLabel = (c: BprCamadaFilterOption): string => {
   return c;
 };
 
+const CAMADA_VISUAL_SORT_ORDER: Record<BprCamadaVisual, number> = {
+  E: 0,
+  T: 1,
+  O_PJ: 2,
+  O_CLT: 3,
+};
+
+const compareCandidatesForReport = (a: BprCandidateResult, b: BprCandidateResult): number => {
+  const orderDiff =
+    CAMADA_VISUAL_SORT_ORDER[resolveCandidateVisualKey(a)] -
+    CAMADA_VISUAL_SORT_ORDER[resolveCandidateVisualKey(b)];
+  if (orderDiff !== 0) return orderDiff;
+  const nameA = (a.corporateName || a.name || '').trim();
+  const nameB = (b.corporateName || b.name || '').trim();
+  return nameA.localeCompare(nameB, 'pt-BR', { sensitivity: 'base' });
+};
+
 const formatSplitPctPtBr = (val?: number): string =>
   `${(val || 0).toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 1 })}%`;
 
@@ -198,6 +215,7 @@ export interface ScenarioComparisonItem {
   department: string;
   jobRole: string;
   camadaLabel: string;
+  camadaVisualKey?: BprCamadaVisual;
   scenarioValues: Record<string, { amount: number; isEligible: boolean; dedicatedGroupName?: string }>;
   delta?: number;
 }
@@ -274,7 +292,7 @@ export class BprPdfService {
       }
 
       return true;
-    });
+    }).sort(compareCandidatesForReport);
   }
 
   /**
@@ -1280,6 +1298,7 @@ export class BprPdfService {
             department: c.department,
             jobRole: c.jobRole,
             camadaLabel: c.camadaLabel,
+            camadaVisualKey: resolveCandidateVisualKey(c),
             scenarioValues: {}
           });
         }
@@ -1313,7 +1332,15 @@ export class BprPdfService {
       });
     }
 
-    return rows.sort((a, b) => a.name.localeCompare(b.name));
+    return rows.sort((a, b) => {
+      const orderDiff =
+        CAMADA_VISUAL_SORT_ORDER[a.camadaVisualKey ?? 'O_CLT'] -
+        CAMADA_VISUAL_SORT_ORDER[b.camadaVisualKey ?? 'O_CLT'];
+      if (orderDiff !== 0) return orderDiff;
+      return (a.corporateName || a.name || '').localeCompare(b.corporateName || b.name || '', 'pt-BR', {
+        sensitivity: 'base',
+      });
+    });
   }
 
   /**

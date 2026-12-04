@@ -2675,6 +2675,187 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.ok(capturedPrintHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), 'Tag HTML deve estar escapada com entidades HTML');
 
   console.log('   ✅ 1 casa decimal, montante único Operacional, filtros visuais PJ/CLT, origem dos adicionais e notas no PDF validados!');
+
+  // 28. Ordenação obrigatória de relatórios e grade por Camada (Estratégico -> Tático -> Operacional - PJ -> Operacional - CLT) + Multi-seleção
+  console.log('\n28. Testando ordenação canônica por Camada (E -> T -> O-PJ -> O-CLT) e seleção múltipla...');
+
+  const shuffledCandidates28 = [
+    {
+      employeeId: 'clt-z',
+      name: 'Zuleika CLT',
+      company: 'MarBR',
+      department: 'Operações',
+      jobRole: 'Assistente',
+      linkType: 'CLT',
+      camada: 'O',
+      camadaLabel: 'Operacional - CLT',
+      camadaVisualKey: 'O_CLT',
+      isEligible: true,
+      allocatedAmount: 1000,
+      baseAmount: 1000,
+    },
+    {
+      employeeId: 'pj-b',
+      name: 'Beto PJ',
+      corporateName: 'BETO TECH MEI',
+      company: 'DZM',
+      department: 'TI',
+      jobRole: 'Analista PJ',
+      linkType: 'MEI',
+      camada: 'O',
+      camadaLabel: 'Operacional - PJ',
+      camadaVisualKey: 'O_PJ',
+      isEligible: true,
+      allocatedAmount: 1000,
+      baseAmount: 1000,
+    },
+    {
+      employeeId: 't-bruno',
+      name: 'Bruno Tático',
+      company: 'MarBR',
+      department: 'Gestão',
+      jobRole: 'Gerente',
+      linkType: 'CLT',
+      camada: 'T',
+      camadaLabel: 'Tático',
+      camadaVisualKey: 'T',
+      isEligible: true,
+      allocatedAmount: 3000,
+      baseAmount: 3000,
+    },
+    {
+      employeeId: 'e-alice',
+      name: 'Alice Estratégico',
+      corporateName: 'ALICE DIRETORIA LTDA',
+      company: 'MarBR',
+      department: 'Diretoria',
+      jobRole: 'Diretora',
+      linkType: 'PJ',
+      camada: 'E',
+      camadaLabel: 'Estratégico',
+      camadaVisualKey: 'E',
+      isEligible: true,
+      allocatedAmount: 5000,
+      baseAmount: 5000,
+    },
+    {
+      employeeId: 'clt-d',
+      name: 'Daniela CLT',
+      company: 'MarBR',
+      department: 'Operações',
+      jobRole: 'Assistente',
+      linkType: 'CLT',
+      camada: 'O',
+      camadaLabel: 'Operacional - CLT',
+      camadaVisualKey: 'O_CLT',
+      isEligible: true,
+      allocatedAmount: 1000,
+      baseAmount: 1000,
+    },
+    {
+      employeeId: 'pj-a',
+      name: 'Amanda PJ',
+      corporateName: 'AMANDA CONSULTORIA MEI',
+      company: 'G2',
+      department: 'TI',
+      jobRole: 'Analista PJ',
+      linkType: 'MEI',
+      camada: 'O',
+      camadaLabel: 'Operacional - PJ',
+      camadaVisualKey: 'O_PJ',
+      isEligible: true,
+      allocatedAmount: 1000,
+      baseAmount: 1000,
+    },
+  ];
+
+  // 28A. BprService.compareCandidatesByVisualCamada (usado na grade) ordena E -> T -> O_PJ -> O_CLT com desempate pt-BR
+  const sortedService28 = [...shuffledCandidates28].sort((a, b) =>
+    RealBprService.compareCandidatesByVisualCamada(a, b)
+  );
+  assert.deepStrictEqual(
+    sortedService28.map(c => c.employeeId),
+    ['e-alice', 't-bruno', 'pj-a', 'pj-b', 'clt-d', 'clt-z'],
+    'Grade deve ordenar estritamente: Estratégico -> Tático -> Operacional - PJ (alfab.) -> Operacional - CLT (alfab.)'
+  );
+
+  // 28B. BprPdfService.filterCandidates retorna sempre ordenado por E -> T -> O_PJ -> O_CLT inclusive em seleções múltiplas
+  const allOrderedPdf28 = RealBprPdfService.filterCandidates(shuffledCandidates28, {
+    eligibilityFilter: 'eligible_only',
+    selectedCamadas: ['E', 'T', 'O_PJ', 'O_CLT'],
+  });
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(allOrderedPdf28.map(c => c.employeeId))),
+    ['e-alice', 't-bruno', 'pj-a', 'pj-b', 'clt-d', 'clt-z']
+  );
+
+  const multiSelectPdf28 = RealBprPdfService.filterCandidates(shuffledCandidates28, {
+    eligibilityFilter: 'eligible_only',
+    selectedCamadas: ['O_CLT', 'T'],
+  });
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(multiSelectPdf28.map(c => c.employeeId))),
+    ['t-bruno', 'clt-d', 'clt-z'],
+    'Seleção múltipla Tático + Operacional CLT deve vir ordenada Tático antes de Operacional CLT'
+  );
+
+  const multiSelectOp28 = RealBprPdfService.filterCandidates(shuffledCandidates28, {
+    eligibilityFilter: 'eligible_only',
+    selectedCamadas: ['O_PJ', 'O_CLT'],
+  });
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(multiSelectOp28.map(c => c.employeeId))),
+    ['pj-a', 'pj-b', 'clt-d', 'clt-z'],
+    'Seleção múltipla Operacional PJ + CLT deve exibir Operacional PJ antes de Operacional CLT'
+  );
+
+  // 28C. openPrintableReport renderiza tabela analítica na ordem E -> T -> O_PJ -> O_CLT
+  let orderedPrintHtml = '';
+  const OrderedPrintService = loadRealBprPdfService({
+    window: {
+      open: () => ({
+        document: {
+          open: () => {},
+          write: (html) => { orderedPrintHtml = html; },
+          close: () => {},
+        },
+        focus: () => {},
+      }),
+    },
+  });
+  const summ28 = RealBprService.computeLayersAndAdditionalDistribution(shuffledCandidates28, decCfg27);
+  OrderedPrintService.openPrintableReport(summ28, decCfg27, {
+    scenarioName: 'Relatório Ordenado por Camada',
+    studyDate: '2026-12-04',
+  });
+  const analiticoPart = orderedPrintHtml.slice(orderedPrintHtml.indexOf('Relação Analítica de Colaboradores'));
+  const idxE = analiticoPart.indexOf('ALICE DIRETORIA LTDA');
+  const idxT = analiticoPart.indexOf('Bruno Tático');
+  const idxOpjA = analiticoPart.indexOf('AMANDA CONSULTORIA MEI');
+  const idxOpjB = analiticoPart.indexOf('BETO TECH MEI');
+  const idxOcltD = analiticoPart.indexOf('Daniela CLT');
+  const idxOcltZ = analiticoPart.indexOf('Zuleika CLT');
+  assert.ok(idxE > 0 && idxE < idxT && idxT < idxOpjA && idxOpjA < idxOpjB && idxOpjB < idxOcltD && idxOcltD < idxOcltZ);
+
+  // 28D. BprPdfService.buildComparisonRows ordena comparativo de cenários por E -> T -> O_PJ -> O_CLT
+  const scOrderedA = {
+    id: 'ord-a',
+    name: 'Cenário A',
+    studyDate: '2026-12-04',
+    criteriaDescription: '',
+    createdAt: '2026-12-04T00:00:00Z',
+    config: decCfg27,
+    summary: { ...summ28, amountPerE: 5000, amountPerT: 3000, amountPerO: 1000 },
+    candidatesSnapshot: shuffledCandidates28,
+  };
+  const compRows28 = RealBprPdfService.buildComparisonRows([scOrderedA]);
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(compRows28.map(r => r.employeeId))),
+    ['e-alice', 't-bruno', 'pj-a', 'pj-b', 'clt-d', 'clt-z'],
+    'Comparativo de cenários também deve ordenar por E -> T -> O_PJ -> O_CLT'
+  );
+
+  console.log('   ✅ Ordenação canônica por Camada (E -> T -> O-PJ -> O-CLT) e seleção múltipla validadas!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);

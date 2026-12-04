@@ -345,6 +345,30 @@ export class BprService {
     return 'O_CLT';
   }
 
+  static readonly CAMADA_VISUAL_ORDER: Record<BprCamadaVisual, number> = {
+    E: 0,
+    T: 1,
+    O_PJ: 2,
+    O_CLT: 3,
+  };
+
+  /**
+   * Ordenação canônica por Camada: Estratégico (E) -> Tático (T) -> Operacional - PJ -> Operacional - CLT,
+   * com desempate alfabético por Razão Social / Nome.
+   */
+  static compareCandidatesByVisualCamada(
+    a: Pick<BprCandidateResult, 'camada' | 'camadaLabel' | 'camadaVisualKey' | 'linkType' | 'corporateName' | 'name'>,
+    b: Pick<BprCandidateResult, 'camada' | 'camadaLabel' | 'camadaVisualKey' | 'linkType' | 'corporateName' | 'name'>
+  ): number {
+    const orderDiff =
+      this.CAMADA_VISUAL_ORDER[this.resolveCandidateVisualCamada(a)] -
+      this.CAMADA_VISUAL_ORDER[this.resolveCandidateVisualCamada(b)];
+    if (orderDiff !== 0) return orderDiff;
+    const nameA = (a.corporateName || a.name || '').trim();
+    const nameB = (b.corporateName || b.name || '').trim();
+    return nameA.localeCompare(nameB, 'pt-BR', { sensitivity: 'base' });
+  }
+
   /**
    * Calcula a média de atingimento de metas e o fator de elegibilidade do ciclo
    * 100% -> 1.0 (100% do bônus)

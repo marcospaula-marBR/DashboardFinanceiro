@@ -84,7 +84,12 @@ export function BprCockpitModal({
 
   // Modos de Visualização e Filtros da Tabela - SEMPRE FOCAR EM ELEGÍVEIS LOGO AO ABRIR
   const [statusFilter, setStatusFilter] = useState<'all' | 'eligible' | 'ineligible'>('eligible');
-  const [camadaFilter, setCamadaFilter] = useState<'all' | BprCamadaVisual | 'dedicated'>('all');
+  const [selectedCamadaFilters, setSelectedCamadaFilters] = useState<Array<BprCamadaVisual | 'dedicated'>>([]);
+  const handleToggleCamadaFilter = (key: BprCamadaVisual | 'dedicated') => {
+    setSelectedCamadaFilters(prev =>
+      prev.includes(key) ? prev.filter(item => item !== key) : [...prev, key]
+    );
+  };
   const [jobRoleFilter, setJobRoleFilter] = useState<string>('');
   const [departmentFilter, setDepartmentFilter] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -780,8 +785,13 @@ export function BprCockpitModal({
       .filter(c => {
         if (statusFilter === 'eligible' && !c.isEligible) return false;
         if (statusFilter === 'ineligible' && c.isEligible) return false;
-        if (camadaFilter === 'dedicated' && !c.dedicatedGroupId) return false;
-        if (camadaFilter !== 'all' && camadaFilter !== 'dedicated' && BprService.resolveCandidateVisualCamada(c) !== camadaFilter) return false;
+        if (selectedCamadaFilters.length > 0) {
+          const visual = BprService.resolveCandidateVisualCamada(c);
+          const matchesLayer =
+            selectedCamadaFilters.includes(visual) ||
+            (selectedCamadaFilters.includes('dedicated') && Boolean(c.dedicatedGroupId));
+          if (!matchesLayer) return false;
+        }
         if (jobRoleFilter && c.jobRole !== jobRoleFilter) return false;
         if (departmentFilter && c.department !== departmentFilter) return false;
         return true;
@@ -793,30 +803,37 @@ export function BprCockpitModal({
         return { id: c.employeeId, label: `${primary}${resp}` };
       })
       .sort((a, b) => a.label.localeCompare(b.label, 'pt-BR'));
-  }, [summary.candidates, statusFilter, camadaFilter, jobRoleFilter, departmentFilter]);
+  }, [summary.candidates, statusFilter, selectedCamadaFilters, jobRoleFilter, departmentFilter]);
 
-  // Filtragem da Lista para Exibição
+  // Filtragem da Lista para Exibição (sempre ordenada por Camada: E -> T -> O-PJ -> O-CLT)
   const displayedCandidates = useMemo(() => {
     const q = normalizeSearchText(searchQuery);
-    return summary.candidates.filter(c => {
-      if (statusFilter === 'eligible' && !c.isEligible) return false;
-      if (statusFilter === 'ineligible' && c.isEligible) return false;
-      if (camadaFilter === 'dedicated' && !c.dedicatedGroupId) return false;
-      if (camadaFilter !== 'all' && camadaFilter !== 'dedicated' && BprService.resolveCandidateVisualCamada(c) !== camadaFilter) return false;
-      if (jobRoleFilter && c.jobRole !== jobRoleFilter) return false;
-      if (departmentFilter && c.department !== departmentFilter) return false;
-      if (selectedEmployeeIdFilter && c.employeeId !== selectedEmployeeIdFilter) return false;
+    return summary.candidates
+      .filter(c => {
+        if (statusFilter === 'eligible' && !c.isEligible) return false;
+        if (statusFilter === 'ineligible' && c.isEligible) return false;
+        if (selectedCamadaFilters.length > 0) {
+          const visual = BprService.resolveCandidateVisualCamada(c);
+          const matchesLayer =
+            selectedCamadaFilters.includes(visual) ||
+            (selectedCamadaFilters.includes('dedicated') && Boolean(c.dedicatedGroupId));
+          if (!matchesLayer) return false;
+        }
+        if (jobRoleFilter && c.jobRole !== jobRoleFilter) return false;
+        if (departmentFilter && c.department !== departmentFilter) return false;
+        if (selectedEmployeeIdFilter && c.employeeId !== selectedEmployeeIdFilter) return false;
 
-      if (q) {
-        const haystack = normalizeSearchText(
-          `${c.name} ${c.corporateName || ''} ${c.responsibleName || ''} ${c.jobRole || ''} ${c.department || ''} ${c.dedicatedGroupName || ''}`
-        );
-        if (!haystack.includes(q)) return false;
-      }
+        if (q) {
+          const haystack = normalizeSearchText(
+            `${c.name} ${c.corporateName || ''} ${c.responsibleName || ''} ${c.jobRole || ''} ${c.department || ''} ${c.dedicatedGroupName || ''}`
+          );
+          if (!haystack.includes(q)) return false;
+        }
 
-      return true;
-    });
-  }, [summary.candidates, statusFilter, camadaFilter, jobRoleFilter, departmentFilter, selectedEmployeeIdFilter, searchQuery]);
+        return true;
+      })
+      .sort((a, b) => BprService.compareCandidatesByVisualCamada(a, b));
+  }, [summary.candidates, statusFilter, selectedCamadaFilters, jobRoleFilter, departmentFilter, selectedEmployeeIdFilter, searchQuery]);
 
   // Seleção direta na Grade Principal para criar Grupo / Cenário de Montante Específico
   const selectableDisplayedIds = useMemo(() => {
@@ -2835,63 +2852,76 @@ export function BprCockpitModal({
                 </button>
               </div>
 
-              {/* Filtro por Camada */}
+              {/* Filtro Multi-Seleção por Camada */}
               <div className="flex flex-wrap items-center gap-1 bg-white p-1 rounded-xl border border-slate-200 shadow-sm">
-                <span className="text-xs font-bold text-slate-400 uppercase px-2">Camada:</span>
+                <span className="text-xs font-bold text-slate-400 uppercase px-2" title="Clique em 1 ou mais camadas para combinar filtros">
+                  Camadas{selectedCamadaFilters.length > 0 ? ` (${selectedCamadaFilters.length})` : ''}:
+                </span>
                 <button
                   type="button"
-                  onClick={() => setCamadaFilter('all')}
-                  className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                    camadaFilter === 'all' ? 'bg-slate-800 text-white' : 'text-slate-500 hover:text-slate-800'
+                  onClick={() => setSelectedCamadaFilters([])}
+                  aria-pressed={selectedCamadaFilters.length === 0}
+                  className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                    selectedCamadaFilters.length === 0 ? 'bg-slate-800 text-white' : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
                   Todas
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCamadaFilter('E')}
-                  className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                    camadaFilter === 'E' ? 'bg-blue-600 text-white' : 'text-blue-600 hover:text-blue-700'
+                  onClick={() => handleToggleCamadaFilter('E')}
+                  aria-pressed={selectedCamadaFilters.includes('E')}
+                  className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer inline-flex items-center gap-1 ${
+                    selectedCamadaFilters.includes('E') ? 'bg-blue-600 text-white shadow-xs' : 'text-blue-600 hover:bg-blue-50'
                   }`}
                 >
-                  Estratégico
+                  {selectedCamadaFilters.includes('E') && <Check size={12} className="shrink-0" />}
+                  <span>Estratégico</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCamadaFilter('T')}
-                  className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                    camadaFilter === 'T' ? 'bg-indigo-600 text-white' : 'text-indigo-600 hover:text-indigo-700'
+                  onClick={() => handleToggleCamadaFilter('T')}
+                  aria-pressed={selectedCamadaFilters.includes('T')}
+                  className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer inline-flex items-center gap-1 ${
+                    selectedCamadaFilters.includes('T') ? 'bg-indigo-600 text-white shadow-xs' : 'text-indigo-600 hover:bg-indigo-50'
                   }`}
                 >
-                  Tático
+                  {selectedCamadaFilters.includes('T') && <Check size={12} className="shrink-0" />}
+                  <span>Tático</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCamadaFilter('O_PJ')}
-                  className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                    camadaFilter === 'O_PJ' ? 'bg-teal-600 text-white' : 'text-teal-700 hover:text-teal-800'
+                  onClick={() => handleToggleCamadaFilter('O_PJ')}
+                  aria-pressed={selectedCamadaFilters.includes('O_PJ')}
+                  className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer inline-flex items-center gap-1 ${
+                    selectedCamadaFilters.includes('O_PJ') ? 'bg-teal-600 text-white shadow-xs' : 'text-teal-700 hover:bg-teal-50'
                   }`}
                 >
-                  Operacional - PJ
+                  {selectedCamadaFilters.includes('O_PJ') && <Check size={12} className="shrink-0" />}
+                  <span>Operacional - PJ</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCamadaFilter('O_CLT')}
-                  className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                    camadaFilter === 'O_CLT' ? 'bg-emerald-600 text-white' : 'text-emerald-700 hover:text-emerald-800'
+                  onClick={() => handleToggleCamadaFilter('O_CLT')}
+                  aria-pressed={selectedCamadaFilters.includes('O_CLT')}
+                  className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer inline-flex items-center gap-1 ${
+                    selectedCamadaFilters.includes('O_CLT') ? 'bg-emerald-600 text-white shadow-xs' : 'text-emerald-700 hover:bg-emerald-50'
                   }`}
                 >
-                  Operacional - CLT
+                  {selectedCamadaFilters.includes('O_CLT') && <Check size={12} className="shrink-0" />}
+                  <span>Operacional - CLT</span>
                 </button>
                 {(summary.dedicatedMembersCount || 0) > 0 && (
                   <button
                     type="button"
-                    onClick={() => setCamadaFilter('dedicated')}
-                    className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                      camadaFilter === 'dedicated' ? 'bg-amber-600 text-white' : 'text-amber-700 hover:text-amber-800'
+                    onClick={() => handleToggleCamadaFilter('dedicated')}
+                    aria-pressed={selectedCamadaFilters.includes('dedicated')}
+                    className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer inline-flex items-center gap-1 ${
+                      selectedCamadaFilters.includes('dedicated') ? 'bg-amber-600 text-white shadow-xs' : 'text-amber-700 hover:bg-amber-50'
                     }`}
                   >
-                    Grupos ({summary.dedicatedMembersCount})
+                    {selectedCamadaFilters.includes('dedicated') && <Check size={12} className="shrink-0" />}
+                    <span>Grupos ({summary.dedicatedMembersCount})</span>
                   </button>
                 )}
               </div>
@@ -5215,9 +5245,20 @@ export function BprCockpitModal({
 
               {/* 2. SELEÇÃO DE CAMADAS / NÍVEIS */}
               <div className="space-y-2">
-                <label className="text-xs font-black text-slate-800 uppercase tracking-wider block">
-                  2. Níveis / Camadas de Rateio:
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-black text-slate-800 uppercase tracking-wider block">
+                    2. Níveis / Camadas de Rateio (selecione 1 ou mais):
+                  </label>
+                  {exportSelectedCamadas.length < 4 && (
+                    <button
+                      type="button"
+                      onClick={() => setExportSelectedCamadas(['E', 'T', 'O_PJ', 'O_CLT'])}
+                      className="text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                    >
+                      Marcar todas
+                    </button>
+                  )}
+                </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {[
                     { id: 'E' as BprCamadaVisual, label: 'Estratégico (E)' },
