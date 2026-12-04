@@ -2187,6 +2187,196 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.strictEqual(offlineLoad.preferences.config.totalPoolAmount, 215000);
 
   console.log('   ✅ Sincronização multi-dispositivo Supabase + isolamento por perfil + fallback local validados com sucesso!');
+
+  // 26. Múltiplos níveis de origem no abatimento de adicionais + Piso Mínimo por Nível
+  console.log('\n26. Testando múltiplos níveis de origem no abatimento de adicionais (ex: E + T para complementar O) e Piso Mínimo...');
+  const ops15 = Array.from({ length: 15 }, (_, idx) => ({
+    employeeId: `op-${idx + 1}`,
+    name: `Operacional ${idx + 1}`,
+    company: 'MarBR',
+    department: 'Operações',
+    jobRole: 'Técnico',
+    linkType: 'CLT',
+    isOutsourced: false,
+    camada: 'O',
+    camadaLabel: 'Operacional/CLTs',
+    status: 'Ativo',
+    performanceFactor: 1.0,
+    admittedBeforeOrAtCycleStart: true,
+    activeThroughoutCycle: true,
+    activeAtPaymentDate: true,
+    hasGlosaInPeriod: false,
+    isInactiveAtPaymentDate: false,
+    isManuallyExcluded: false,
+    isEligible: true,
+    isExceptionApplied: false,
+    ineligibilityReasons: [],
+    baseAmount: 0,
+    allocatedAmount: 0,
+  }));
+  const candidates26 = [
+    {
+      employeeId: 'dir-e1',
+      name: 'Diretor E1',
+      company: 'MarBR',
+      department: 'Dir',
+      jobRole: 'Diretor',
+      linkType: 'PJ',
+      isOutsourced: false,
+      camada: 'E',
+      camadaLabel: 'Estratégico',
+      status: 'Ativo',
+      performanceFactor: 1.0,
+      admittedBeforeOrAtCycleStart: true,
+      activeThroughoutCycle: true,
+      activeAtPaymentDate: true,
+      hasGlosaInPeriod: false,
+      isInactiveAtPaymentDate: false,
+      isManuallyExcluded: false,
+      isEligible: true,
+      isExceptionApplied: false,
+      ineligibilityReasons: [],
+      baseAmount: 0,
+      allocatedAmount: 0,
+    },
+    {
+      employeeId: 'ger-t1',
+      name: 'Gerente T1',
+      company: 'MarBR',
+      department: 'Gestão',
+      jobRole: 'Gerente',
+      linkType: 'PJ',
+      isOutsourced: false,
+      camada: 'T',
+      camadaLabel: 'Tático',
+      status: 'Ativo',
+      performanceFactor: 1.0,
+      admittedBeforeOrAtCycleStart: true,
+      activeThroughoutCycle: true,
+      activeAtPaymentDate: true,
+      hasGlosaInPeriod: false,
+      isInactiveAtPaymentDate: false,
+      isManuallyExcluded: false,
+      isEligible: true,
+      isExceptionApplied: false,
+      ineligibilityReasons: [],
+      baseAmount: 0,
+      allocatedAmount: 0,
+    },
+    ...ops15,
+  ];
+
+  // 26A. Pool 47.000 (E=40% 18.800, T=35% 16.450, O=25% 11.750); 15 operacionais com 783,33/pessoa
+  const baseCfg26 = {
+    ...RealBprService.getDefaultConfig('ciclo_1', 2026),
+    totalPoolAmount: 47000,
+    tierSplits: { E: 40, T: 35, O: 25 },
+  };
+  const baseRes26 = RealBprService.recalculateSnapshotWithNewConfig(candidates26, baseCfg26);
+  assert.strictEqual(baseRes26.layers.O.amountPerEligible, 783.33);
+
+  // computeLayerFloorComplement calcula complemento exato p/ piso R$ 1.000 e sugere E + T
+  const floorPrev26 = RealBprService.computeLayerFloorComplement(baseRes26, 'O', 1000);
+  assert.strictEqual(floorPrev26.eligibleIds.length, 15);
+  assert.strictEqual(floorPrev26.currentBasePerEligible, 783.33);
+  assert.strictEqual(floorPrev26.complementPerEligible, 216.67);
+  assert.strictEqual(floorPrev26.totalComplement, 3250.05);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(floorPrev26.sourceLayers)), ['E', 'T']);
+
+  const addAmountsFloor26 = {};
+  floorPrev26.eligibleIds.forEach(id => {
+    addAmountsFloor26[id] = floorPrev26.complementPerEligible;
+  });
+  const cfgFloorApplied = {
+    ...baseCfg26,
+    additionalAmounts: addAmountsFloor26,
+    additionalDeductionSource: 'selected_layers',
+    additionalDeductionLayers: ['E', 'T'],
+  };
+  const resFloor26 = RealBprService.recalculateSnapshotWithNewConfig(candidates26, cfgFloorApplied);
+  assert.strictEqual(resFloor26.layers.O.additionalDeductedFromLayer, 0, 'Camada Operacional não pode sofrer abatimento quando origem é E + T');
+  assert.strictEqual(resFloor26.layers.O.totalLayerAmount, 11750);
+  // Cada operacional recebe base 783,33 + adicional 216,67 = 1.000,00
+  assert.strictEqual(resFloor26.candidates.find(c => c.employeeId === 'op-1').allocatedAmount, 1000);
+  // Saldo restante de E + T (35.250 - 3.250,05 = 31.999,95) rateado proporcionalmente (40:35)
+  assert.strictEqual(resFloor26.layers.E.additionalDeductedFromLayer, 1733.36);
+  assert.strictEqual(resFloor26.layers.T.additionalDeductedFromLayer, 1516.69);
+  assert.strictEqual(resFloor26.layers.E.totalLayerAmount, 17066.64);
+  assert.strictEqual(resFloor26.layers.T.totalLayerAmount, 14933.31);
+  assert.strictEqual(resFloor26.totalPoolAmount, 47000);
+
+  // Idempotência do computeLayerFloorComplement após já estar aplicado o piso
+  const floorIdempotent = RealBprService.computeLayerFloorComplement(resFloor26, 'O', 1000);
+  assert.strictEqual(floorIdempotent.complementPerEligible, 216.67);
+  assert.strictEqual(floorIdempotent.totalComplement, 3250.05);
+
+  // 26B. Prova fechada com adicional redondo de R$ 3.250,00 abatido de E + T (saldo E+T = 32.000 -> E=17.066,67 e T=14.933,33)
+  const resExact3250 = RealBprService.recalculateSnapshotWithNewConfig(candidates26, {
+    ...baseCfg26,
+    additionalAmounts: { 'op-1': 3250 },
+    additionalDeductionSource: 'selected_layers',
+    additionalDeductionLayers: ['E', 'T'],
+  });
+  assert.strictEqual(resExact3250.layers.E.totalLayerAmount, 17066.67);
+  assert.strictEqual(resExact3250.layers.T.totalLayerAmount, 14933.33);
+  assert.strictEqual(resExact3250.layers.O.totalLayerAmount, 11750);
+  assert.strictEqual(
+    Number((resExact3250.layers.E.totalLayerAmount + resExact3250.layers.T.totalLayerAmount + resExact3250.layers.O.totalLayerAmount + 3250).toFixed(2)),
+    47000
+  );
+  // 11.750 / 15 = 783,33 * 15 = 11.749,95 -> resíduo de centavo por divisão per capita = 0,05
+  assert.strictEqual(resExact3250.totalDistributedAmount, 46999.95);
+  assert.strictEqual(resExact3250.residualAmount, 0.05);
+
+  // 26C. Combinações ['E', 'O'], retrocompat ['E'], [] (fallback 3 camadas) e overflow p/ O sem NaN/negativo
+  const resEO = RealBprService.recalculateSnapshotWithNewConfig(candidates26, {
+    ...baseCfg26,
+    additionalAmounts: { 'ger-t1': 1000 },
+    additionalDeductionSource: 'selected_layers',
+    additionalDeductionLayers: ['E', 'O'],
+  });
+  assert.strictEqual(resEO.layers.T.additionalDeductedFromLayer, 0);
+  assert.strictEqual(Number((resEO.layers.E.additionalDeductedFromLayer + resEO.layers.O.additionalDeductedFromLayer).toFixed(2)), 1000);
+
+  const resOverflowET = RealBprService.recalculateSnapshotWithNewConfig(candidates26, {
+    ...baseCfg26,
+    additionalAmounts: { 'op-1': 40000 },
+    additionalDeductionSource: 'selected_layers',
+    additionalDeductionLayers: ['E', 'T'],
+  });
+  assert.strictEqual(resOverflowET.layers.E.totalLayerAmount, 0);
+  assert.strictEqual(resOverflowET.layers.T.totalLayerAmount, 0);
+  assert.strictEqual(resOverflowET.layers.O.additionalDeductedFromLayer, 4750);
+  assert.strictEqual(resOverflowET.layers.O.totalLayerAmount, 7000);
+
+  // 26D. Helpers de formatação e sanitização de additionalDeductionLayers
+  assert.strictEqual(
+    RealBprService.formatAdditionalDeductionSourceLabel({
+      additionalDeductionSource: 'selected_layers',
+      additionalDeductionLayers: ['T', 'E'],
+    }),
+    'Abatido de Estratégico (E) + Tático (T)'
+  );
+  assert.strictEqual(
+    RealBprService.formatAdditionalDeductionSourceLabel({
+      additionalDeductionSource: 'selected_layers',
+      additionalDeductionLayers: ['E', 'T', 'O'],
+    }),
+    'Abatido do Total Rateado (E + T + O)'
+  );
+  const sanitized26 = RealBprService.sanitizeConfigForScope({
+    ...baseCfg26,
+    additionalDeductionSource: 'selected_layers',
+    additionalDeductionLayers: ['O', 'INVALID', 'E'],
+  });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(sanitized26.additionalDeductionLayers)), ['E', 'O']);
+
+  // Piso já superado retorna complemento 0
+  const floorAbove = RealBprService.computeLayerFloorComplement(baseRes26, 'O', 500);
+  assert.strictEqual(floorAbove.complementPerEligible, 0);
+  assert.strictEqual(floorAbove.totalComplement, 0);
+
+  console.log('   ✅ Múltiplos níveis de origem no abatimento + Piso Mínimo por Nível validados com 100% de exatidão!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);

@@ -80,6 +80,105 @@ export class BprService {
   }
 
   /**
+   * Resolve as camadas selecionadas como origem do abatimento de adicionais individuais.
+   */
+  static resolveAdditionalDeductionLayers(
+    config?: Pick<BprRuleConfig, 'additionalDeductionSource' | 'additionalDeductionLayers'> | null
+  ): BprCamada[] {
+    if (!config) return [];
+    const src = config.additionalDeductionSource;
+    if (src === 'E' || src === 'T' || src === 'O') {
+      return [src];
+    }
+    if (src === 'selected_layers') {
+      const raw = Array.isArray(config.additionalDeductionLayers) ? config.additionalDeductionLayers : [];
+      return (['E', 'T', 'O'] as BprCamada[]).filter(k => raw.includes(k));
+    }
+    return [];
+  }
+
+  /**
+   * Formata rótulo executivo da origem configurada para abatimento dos valores adicionais.
+   */
+  static formatAdditionalDeductionSourceLabel(
+    config?: Pick<BprRuleConfig, 'additionalDeductionSource' | 'additionalDeductionLayers'> | null
+  ): string {
+    const src = config?.additionalDeductionSource || 'total_pool';
+    if (src === 'extra_bonus') {
+      return 'Acréscimo de Bônus ao Total (Sem Abatimento)';
+    }
+    if (src === 'own_layer') {
+      return 'Abatido da Própria Camada';
+    }
+    if (src === 'selected_layers' || src === 'E' || src === 'T' || src === 'O') {
+      const layers = this.resolveAdditionalDeductionLayers(config);
+      if (layers.length === 0 || layers.length === 3) {
+        return 'Abatido do Total Rateado (E + T + O)';
+      }
+      const names: Record<BprCamada, string> = {
+        E: 'Estratégico (E)',
+        T: 'Tático (T)',
+        O: 'Operacional/CLTs (O)',
+      };
+      return `Abatido de ${layers.map(k => names[k]).join(' + ')}`;
+    }
+    return 'Abatido do Total Rateado (E + T + O)';
+  }
+
+  /**
+   * Calcula de forma pura e idempotente o complemento por elegível para garantir piso mínimo em uma camada,
+   * sugerindo como origem de abatimento as demais camadas.
+   */
+  static computeLayerFloorComplement(
+    summary: BprCalculationSummary,
+    targetLayer: BprCamada,
+    minAmountPerEligible: number
+  ): {
+    eligibleIds: string[];
+    currentBasePerEligible: number;
+    complementPerEligible: number;
+    totalComplement: number;
+    sourceLayers: BprCamada[];
+  } {
+    const round2 = (v: number) => Number(v.toFixed(2));
+    const sourceLayers = (['E', 'T', 'O'] as BprCamada[]).filter(k => k !== targetLayer);
+    const minVal = Math.max(0, round2(Number(minAmountPerEligible) || 0));
+    const eligibleIds = (summary.candidates || [])
+      .filter(c => c.isEligible && !c.dedicatedGroupId && c.camada === targetLayer)
+      .map(c => c.employeeId);
+
+    if (eligibleIds.length === 0 || minVal <= 0) {
+      return {
+        eligibleIds: [],
+        currentBasePerEligible: 0,
+        complementPerEligible: 0,
+        totalComplement: 0,
+        sourceLayers,
+      };
+    }
+
+    const layer = summary.layers?.[targetLayer];
+    const grossMinusDedicated = Math.max(
+      0,
+      round2(
+        Number(layer?.grossLayerAmount ?? layer?.totalLayerAmount ?? 0) -
+          Number(layer?.dedicatedGroupsDeductedFromLayer || 0)
+      )
+    );
+    const currentBasePerEligible = round2(grossMinusDedicated / eligibleIds.length);
+    const complementPerEligible = Math.max(0, round2(minVal - currentBasePerEligible));
+    const totalComplement = round2(complementPerEligible * eligibleIds.length);
+
+    return {
+      eligibleIds,
+      currentBasePerEligible,
+      complementPerEligible,
+      totalComplement,
+      sourceLayers,
+    };
+  }
+
+  /**
    * Retorna a configuração padrão para um determinado ciclo e ano de referência
    */
   static getDefaultConfig(cycle: BprCycle = 'ciclo_1', year: number = new Date().getFullYear()): BprRuleConfig {
@@ -889,22 +988,35 @@ export class BprService {
     const deductDedicated: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
     const deductAdditional: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
 
-    const deductFromTargetLayerWithOverflow = (
-      target: BprCamada,
+    const deductFromTargetLayersWithOverflow = (
+      targets: BprCamada[],
       amount: number,
       ledger: Record<BprCamada, number>
     ) => {
-      if (amount <= 0) return;
-      const direct = Math.min(cap[target], amount);
-      cap[target] = Math.max(0, cap[target] - direct);
-      ledger[target] += direct;
-      const overflow = amount - direct;
+      const uniqueTargets = (['E', 'T', 'O'] as BprCamada[]).filter(k => targets.includes(k));
+      if (uniqueTargets.length === 0 || amount <= 0) return;
+
+      let actuallyDeducted = 0;
+      const capBefore: Record<BprCamada, number> = { ...cap };
+      const targetSum = uniqueTargets.reduce((acc, k) => acc + capBefore[k], 0);
+      if (targetSum > 0) {
+        const directTotal = Math.min(targetSum, amount);
+        uniqueTargets.forEach(k => {
+          const share = Math.min(capBefore[k], directTotal * (capBefore[k] / targetSum));
+          cap[k] = Math.max(0, cap[k] - share);
+          ledger[k] += share;
+          actuallyDeducted += share;
+        });
+      }
+
+      const overflow = amount - actuallyDeducted;
       if (overflow > 0.005) {
-        const otherKeys: BprCamada[] = (['E', 'T', 'O'] as BprCamada[]).filter(k => k !== target);
-        const otherSum = otherKeys.reduce((acc, k) => acc + cap[k], 0);
+        const otherKeys: BprCamada[] = (['E', 'T', 'O'] as BprCamada[]).filter(k => !uniqueTargets.includes(k));
+        const otherCapBefore: Record<BprCamada, number> = { ...cap };
+        const otherSum = otherKeys.reduce((acc, k) => acc + otherCapBefore[k], 0);
         if (otherSum > 0) {
           otherKeys.forEach(k => {
-            const share = Math.min(cap[k], overflow * (cap[k] / otherSum));
+            const share = Math.min(otherCapBefore[k], overflow * (otherCapBefore[k] / otherSum));
             cap[k] = Math.max(0, cap[k] - share);
             ledger[k] += share;
           });
@@ -938,7 +1050,7 @@ export class BprService {
     // 4a. Abatimento dos Grupos Dedicados (primeiro os vinculados a camada específica E/T/O, depois total_pool)
     dedicatedGroupSummaries.forEach(gs => {
       if (gs.fundingSource === 'E' || gs.fundingSource === 'T' || gs.fundingSource === 'O') {
-        deductFromTargetLayerWithOverflow(gs.fundingSource, gs.poolAmount, deductDedicated);
+        deductFromTargetLayersWithOverflow([gs.fundingSource], gs.poolAmount, deductDedicated);
       }
     });
     dedicatedGroupSummaries.forEach(gs => {
@@ -947,15 +1059,16 @@ export class BprService {
       }
     });
 
-    // 4b. Abatimento dos Valores Adicionais Individuais (total_pool | own_layer | E | T | O | extra_bonus)
+    // 4b. Abatimento dos Valores Adicionais Individuais (total_pool | own_layer | selected_layers | E | T | O | extra_bonus)
     if (!isExtraBonusMode && totalAdditionalAmount > 0 && (cap.E + cap.T + cap.O) > 0) {
       const consumedManual = Math.min(remainingManualReduction, totalAdditionalAmount);
       remainingManualReduction = Math.max(0, round2(remainingManualReduction - consumedManual));
       const remainingToDeduct = Math.max(0, round2(totalAdditionalAmount - consumedManual));
 
       if (remainingToDeduct > 0) {
-        if (source === 'E' || source === 'T' || source === 'O') {
-          deductFromTargetLayerWithOverflow(source, remainingToDeduct, deductAdditional);
+        const targetLayers = this.resolveAdditionalDeductionLayers(config);
+        if (targetLayers.length > 0) {
+          deductFromTargetLayersWithOverflow(targetLayers, remainingToDeduct, deductAdditional);
         } else if (source === 'own_layer') {
           const scale = totalAdditionalAmount > 0 ? remainingToDeduct / totalAdditionalAmount : 0;
           let overflow = 0;
@@ -1634,8 +1747,13 @@ export class BprService {
         })
       : [...rawLinks];
 
+    const rawDeductionLayers = Array.isArray(config.additionalDeductionLayers)
+      ? (['E', 'T', 'O'] as BprCamada[]).filter(k => config.additionalDeductionLayers!.includes(k))
+      : undefined;
+
     return {
       ...config,
+      ...(rawDeductionLayers !== undefined ? { additionalDeductionLayers: rawDeductionLayers } : {}),
       additionalAmounts: config.additionalAmounts && typeof config.additionalAmounts === 'object' ? { ...config.additionalAmounts } : {},
       additionalReasons: config.additionalReasons && typeof config.additionalReasons === 'object' ? { ...config.additionalReasons } : {},
       dedicatedGroups: Array.isArray(config.dedicatedGroups) ? config.dedicatedGroups : [],

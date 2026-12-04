@@ -4,7 +4,7 @@ export type BprCamada = 'E' | 'T' | 'O'; // Estratégico, Tático, Operacional
 
 export type BprSplitMode = 'percentage' | 'amount'; // Rateio por % ou por Valor R$ Fixo
 
-export type BprAdditionalDeductionSource = 'total_pool' | 'own_layer' | BprCamada | 'extra_bonus';
+export type BprAdditionalDeductionSource = 'total_pool' | 'own_layer' | 'selected_layers' | BprCamada | 'extra_bonus';
 
 export type BprDedicatedGroupDistributionMode = 'equal' | 'percentage' | 'amount';
 
@@ -94,7 +94,8 @@ export interface BprRuleConfig {
   tierAmounts?: BprTierAmounts; // Valores fixos em R$ por camada
   additionalAmounts?: Record<string, number>; // Mapa employeeId -> valor adicional em R$
   additionalReasons?: Record<string, string>; // Mapa employeeId -> motivo / observação curta do adicional
-  additionalDeductionSource?: BprAdditionalDeductionSource; // 'total_pool' (padrão) | 'own_layer' | 'E' | 'T' | 'O' | 'extra_bonus'
+  additionalDeductionSource?: BprAdditionalDeductionSource; // 'total_pool' (padrão) | 'own_layer' | 'selected_layers' | 'E' | 'T' | 'O' | 'extra_bonus'
+  additionalDeductionLayers?: BprCamada[]; // Camadas selecionadas como origem quando additionalDeductionSource === 'selected_layers' (ex: ['E', 'T'])
   allowDedicatedGroups?: boolean; // Permissão/chave para habilitar grupos de montante específico exclusivo
   dedicatedGroups?: BprDedicatedGroup[]; // Grupos dedicados de montante específico
   allowGlosados: boolean;

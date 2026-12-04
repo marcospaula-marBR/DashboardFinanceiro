@@ -88,6 +88,11 @@ export function BprCockpitModal({
     return localPref?.targetMultiples || { E: 2.0, T: 1.5, O: 1.0 };
   });
 
+  // Atalho opcional de Piso Mínimo por Nível no Abatimento de Adicionais
+  const [isFloorHelperOpen, setIsFloorHelperOpen] = useState(false);
+  const [floorTargetLayer, setFloorTargetLayer] = useState<BprCamada>('O');
+  const [floorMinAmountInput, setFloorMinAmountInput] = useState<string>('1000');
+
   // Rastreabilidade de sincronização das preferências na nuvem (Supabase)
   const [prefSyncStatus, setPrefSyncStatus] = useState<BprPreferencesSyncStatus>('idle');
   const [prefLastSyncedAt, setPrefLastSyncedAt] = useState<string | null>(null);
@@ -385,6 +390,84 @@ export function BprCockpitModal({
       additionalAmounts: {},
       additionalReasons: {}
     }));
+  };
+
+  const activeAdditionalDeductionLayers = useMemo(
+    () => BprService.resolveAdditionalDeductionLayers(config),
+    [config]
+  );
+
+  const isMultiLayerAdditionalMode =
+    config.additionalDeductionSource === 'selected_layers' ||
+    config.additionalDeductionSource === 'E' ||
+    config.additionalDeductionSource === 'T' ||
+    config.additionalDeductionSource === 'O';
+
+  const handleToggleAdditionalDeductionLayer = (layer: BprCamada) => {
+    setConfig(prev => {
+      const current = BprService.resolveAdditionalDeductionLayers(prev);
+      const exists = current.includes(layer);
+      if (exists && current.length <= 1) {
+        return prev; // Garante ao menos 1 camada marcada
+      }
+      const nextRaw = exists ? current.filter(k => k !== layer) : [...current, layer];
+      const nextLayers = (['E', 'T', 'O'] as BprCamada[]).filter(k => nextRaw.includes(k));
+      return {
+        ...prev,
+        additionalDeductionSource: 'selected_layers',
+        additionalDeductionLayers: nextLayers,
+      };
+    });
+  };
+
+  const floorComplementPreview = useMemo(() => {
+    const parsedMin = parseFloat(floorMinAmountInput.replace(',', '.')) || 0;
+    return BprService.computeLayerFloorComplement(summary, floorTargetLayer, parsedMin);
+  }, [summary, floorTargetLayer, floorMinAmountInput]);
+
+  const handleApplyFloorMinimum = () => {
+    const parsedMin = Math.max(0, Number((parseFloat(floorMinAmountInput.replace(',', '.')) || 0).toFixed(2)));
+    const { eligibleIds, complementPerEligible, sourceLayers } = floorComplementPreview;
+    if (eligibleIds.length === 0 || parsedMin <= 0) return;
+
+    const layerNames: Record<BprCamada, string> = {
+      E: 'Estratégico (E)',
+      T: 'Tático (T)',
+      O: 'Operacional/CLTs (O)',
+    };
+
+    setConfig(prev => {
+      const nextAmounts = { ...(prev.additionalAmounts || {}) };
+      const nextReasons = { ...(prev.additionalReasons || {}) };
+      const reasonTag = `Piso mínimo ${formatCurrency(parsedMin)} (${floorTargetLayer})`;
+
+      eligibleIds.forEach(id => {
+        if (complementPerEligible > 0) {
+          nextAmounts[id] = complementPerEligible;
+          nextReasons[id] = reasonTag;
+        } else {
+          delete nextAmounts[id];
+          if (String(nextReasons[id] || '').startsWith('Piso mínimo')) {
+            delete nextReasons[id];
+          }
+        }
+      });
+
+      return {
+        ...prev,
+        additionalAmounts: nextAmounts,
+        additionalReasons: nextReasons,
+        additionalDeductionSource: 'selected_layers',
+        additionalDeductionLayers: sourceLayers,
+      };
+    });
+
+    setSaveSuccessToast(
+      complementPerEligible > 0
+        ? `Piso mínimo aplicado em ${layerNames[floorTargetLayer]} (${eligibleIds.length} elegíveis) com abatimento de ${sourceLayers.join(' + ')}!`
+        : `${layerNames[floorTargetLayer]} já atinge ou supera o piso de ${formatCurrency(parsedMin)}.`
+    );
+    setTimeout(() => setSaveSuccessToast(null), 3500);
   };
 
   // CRUD de Grupos de Montante Específico (Rateio Exclusivo)
@@ -828,16 +911,9 @@ export function BprCockpitModal({
       : 'Inativos desclassificados';
     const empresasDesc = config.companiesFilter.length > 0 ? `Empresas: ${config.companiesFilter.join(', ')}` : 'Todas as empresas';
     const vinculosDesc = config.linkTypesFilter.length > 0 ? `Vínculos: ${config.linkTypesFilter.join(', ')}` : 'Todos os regimes (CLT, PJ, etc.)';
-    const sourceLabelMap: Record<string, string> = {
-      total_pool: 'Abatido do Total Rateado',
-      own_layer: 'Abatido da Própria Camada',
-      E: 'Abatido da Camada Estratégico (E)',
-      T: 'Abatido da Camada Tático (T)',
-      O: 'Abatido da Camada Operacional (O)',
-      extra_bonus: 'Acréscimo de Bônus ao Total (Sem Abatimento)',
-    };
+    const addSourceDesc = BprService.formatAdditionalDeductionSourceLabel(config);
     const addDesc = (summary.totalAdditionalAmount || 0) > 0
-      ? ` | Adicionais Individuais: R$ ${(summary.totalAdditionalAmount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })} (${sourceLabelMap[config.additionalDeductionSource || 'total_pool']})`
+      ? ` | Adicionais Individuais: R$ ${(summary.totalAdditionalAmount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })} (${addSourceDesc})`
       : '';
     const dedicatedDesc = (summary.dedicatedGroupsCount || 0) > 0
       ? ` | Grupos de Montante Específico: ${summary.dedicatedGroupsCount} grupo(s) · ${summary.dedicatedMembersCount || 0} pessoa(s) · R$ ${(summary.dedicatedGroupsAllocatedTotal || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
@@ -1970,23 +2046,175 @@ export function BprCockpitModal({
 
                 <div>
                   <label className="text-[11px] font-bold text-slate-600 block mb-1">
-                    Tratamento / Abatimento dos Adicionais:
+                    Tratamento / Origem do Abatimento dos Adicionais:
                   </label>
                   <select
-                    value={config.additionalDeductionSource || 'total_pool'}
-                    onChange={e => setConfig(prev => ({
-                      ...prev,
-                      additionalDeductionSource: e.target.value as BprAdditionalDeductionSource
-                    }))}
+                    aria-label="Tratamento e origem do abatimento dos adicionais"
+                    value={isMultiLayerAdditionalMode ? 'selected_layers' : (config.additionalDeductionSource || 'total_pool')}
+                    onChange={e => {
+                      const nextMode = e.target.value as BprAdditionalDeductionSource;
+                      setConfig(prev => {
+                        if (nextMode === 'selected_layers') {
+                          const existing = BprService.resolveAdditionalDeductionLayers(prev);
+                          return {
+                            ...prev,
+                            additionalDeductionSource: 'selected_layers',
+                            additionalDeductionLayers: existing.length > 0 ? existing : ['E', 'T'],
+                          };
+                        }
+                        return {
+                          ...prev,
+                          additionalDeductionSource: nextMode,
+                        };
+                      });
+                    }}
                     className="w-full min-h-[40px] bg-white border border-amber-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800 outline-none focus:border-amber-500"
                   >
-                    <option value="total_pool">Total Rateado (Padrão — Desconta do Bolo Geral)</option>
-                    <option value="extra_bonus">Não descontar — Acréscimo de Bônus ao Total</option>
+                    <option value="total_pool">Total Rateado (Padrão — Desconta dos 3 Níveis)</option>
+                    <option value="selected_layers">Níveis Específicos (Selecionar 1 ou mais camadas)</option>
                     <option value="own_layer">Própria Camada do Colaborador</option>
-                    <option value="E">Nível Estratégico (E)</option>
-                    <option value="T">Nível Tático (T)</option>
-                    <option value="O">Nível Operacional / CLTs (O)</option>
+                    <option value="extra_bonus">Não descontar — Acréscimo de Bônus ao Total</option>
                   </select>
+                </div>
+
+                {isMultiLayerAdditionalMode && (
+                  <div className="bg-white border border-amber-200 rounded-xl p-2.5 space-y-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
+                      Marque os níveis que irão custear os adicionais (1 ou mais):
+                    </span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {([
+                        {
+                          key: 'E' as BprCamada,
+                          short: 'Estratégico (E)',
+                          activeCls: 'bg-blue-600 text-white border-blue-700 shadow-xs',
+                          idleCls: 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-blue-50 hover:text-blue-700',
+                        },
+                        {
+                          key: 'T' as BprCamada,
+                          short: 'Tático (T)',
+                          activeCls: 'bg-slate-800 text-white border-slate-900 shadow-xs',
+                          idleCls: 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900',
+                        },
+                        {
+                          key: 'O' as BprCamada,
+                          short: 'Operac. (O)',
+                          activeCls: 'bg-emerald-600 text-white border-emerald-700 shadow-xs',
+                          idleCls: 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-emerald-50 hover:text-emerald-700',
+                        },
+                      ]).map(chip => {
+                        const checked = activeAdditionalDeductionLayers.includes(chip.key);
+                        const isOnlyOne = checked && activeAdditionalDeductionLayers.length === 1;
+                        return (
+                          <button
+                            key={chip.key}
+                            type="button"
+                            onClick={() => handleToggleAdditionalDeductionLayer(chip.key)}
+                            aria-pressed={checked}
+                            title={
+                              isOnlyOne
+                                ? 'Mantenha ao menos 1 nível selecionado'
+                                : checked
+                                  ? `Remover ${chip.short} da origem do abatimento`
+                                  : `Incluir ${chip.short} na origem do abatimento`
+                            }
+                            className={`min-h-[44px] sm:min-h-[36px] px-2 py-1.5 rounded-lg border text-[11px] font-black transition-all flex items-center justify-center gap-1 cursor-pointer ${
+                              checked ? chip.activeCls : chip.idleCls
+                            }`}
+                          >
+                            {checked && <Check size={12} className="shrink-0" />}
+                            <span className="truncate">{chip.short}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-snug">
+                      <strong>Origem ativa:</strong> {BprService.formatAdditionalDeductionSourceLabel(config)} (rateado proporcionalmente ao saldo dos níveis marcados).
+                    </p>
+                  </div>
+                )}
+
+                {/* Atalho Recolhível: Piso Mínimo por Nível */}
+                <div className="bg-white/80 border border-amber-200/80 rounded-xl overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setIsFloorHelperOpen(prev => !prev)}
+                    className="w-full min-h-[44px] sm:min-h-[36px] px-3 py-1.5 flex items-center justify-between text-left text-[11px] font-black text-amber-900 hover:bg-amber-100/60 transition-colors cursor-pointer"
+                  >
+                    <span>Atalho: Garantir Piso Mínimo em um Nível</span>
+                    <span className="text-amber-700">{isFloorHelperOpen ? 'Ocultar ▲' : 'Configurar ▼'}</span>
+                  </button>
+
+                  {isFloorHelperOpen && (
+                    <div className="p-3 border-t border-amber-200/70 space-y-2.5 bg-white">
+                      <p className="text-[11px] text-slate-600 leading-snug">
+                        Calcula automaticamente a diferença para que cada elegível do nível receba pelo menos o piso, abatendo a diferença proporcionalmente dos demais níveis.
+                      </p>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                            Nível Alvo do Piso
+                          </label>
+                          <select
+                            aria-label="Nível alvo do piso mínimo"
+                            value={floorTargetLayer}
+                            onChange={e => setFloorTargetLayer(e.target.value as BprCamada)}
+                            className="w-full min-h-[40px] bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 outline-none focus:border-amber-500"
+                          >
+                            <option value="O">Operacional / CLTs (O)</option>
+                            <option value="T">Tático (T)</option>
+                            <option value="E">Estratégico (E)</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                            Piso Mínimo por Pessoa (R$)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="50"
+                            aria-label="Valor mínimo por pessoa em reais"
+                            value={floorMinAmountInput}
+                            onChange={e => setFloorMinAmountInput(e.target.value)}
+                            className="w-full min-h-[40px] bg-white border border-slate-300 rounded-lg px-2.5 py-1 text-right font-mono font-black text-xs text-slate-900 outline-none focus:border-amber-500"
+                          />
+                        </div>
+                      </div>
+
+                      {floorComplementPreview.eligibleIds.length > 0 ? (
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-[11px] space-y-1">
+                          <div className="flex justify-between">
+                            <span className="text-slate-600">Cota base atual ({floorComplementPreview.eligibleIds.length} elegíveis):</span>
+                            <strong className="font-mono text-slate-900">{formatCurrency(floorComplementPreview.currentBasePerEligible)}</strong>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-600">Complemento p/ pessoa:</span>
+                            <strong className="font-mono text-amber-700">+ {formatCurrency(floorComplementPreview.complementPerEligible)}</strong>
+                          </div>
+                          <div className="flex justify-between pt-1 border-t border-slate-200 font-black">
+                            <span className="text-slate-700">Total abatido de {floorComplementPreview.sourceLayers.join(' + ')}:</span>
+                            <span className="font-mono text-slate-900">{formatCurrency(floorComplementPreview.totalComplement)}</span>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-amber-700 font-medium">
+                          Nenhum elegível na camada selecionada para aplicar piso.
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={floorComplementPreview.eligibleIds.length === 0 || (parseFloat(floorMinAmountInput) || 0) <= 0}
+                        onClick={handleApplyFloorMinimum}
+                        className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-slate-950 text-xs font-black uppercase tracking-wider shadow-xs transition-all cursor-pointer active:scale-95"
+                      >
+                        Aplicar Piso e Abater de {floorComplementPreview.sourceLayers.join(' + ')}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {totalAdditionalAmount > 0 ? (
@@ -2015,6 +2243,17 @@ export function BprCockpitModal({
                         <span className="font-sans font-semibold">(-) Adicionais Individuais:</span>
                         <span className="font-bold">- {formatCurrency(totalAdditionalAmount)}</span>
                       </div>
+                      {(['E', 'T', 'O'] as BprCamada[]).some(k => (summary.layers[k].additionalDeductedFromLayer || 0) > 0) && (
+                        <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-amber-800/90 font-sans pt-0.5">
+                          {(['E', 'T', 'O'] as BprCamada[])
+                            .filter(k => (summary.layers[k].additionalDeductedFromLayer || 0) > 0)
+                            .map(k => (
+                              <span key={k} className="font-mono font-bold">
+                                {k}: -{formatCurrency(summary.layers[k].additionalDeductedFromLayer || 0)}
+                              </span>
+                            ))}
+                        </div>
+                      )}
                       <div className="flex justify-between text-emerald-700 pt-1 border-t border-slate-100 font-black">
                         <span className="font-sans">(=) Líquido Rateado nos Níveis:</span>
                         <span>{formatCurrency(summary.netPoolForLayers ?? summary.totalPoolAmount)}</span>
