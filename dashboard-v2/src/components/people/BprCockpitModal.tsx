@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { Employee, MonthlyCost, normalizeCompanyName } from "@/types/loans";
 import { 
   BprRuleConfig, 
@@ -15,7 +15,8 @@ import {
   BprDedicatedGroupImpactPreview,
   BprCalculationSummary,
   BprSavedScenario,
-  BprSavedRun 
+  BprSavedRun,
+  BprPreferencesSyncStatus
 } from "@/types/bpr";
 import { BprService } from "@/services/bpr.service";
 import { BprPdfService, ScenarioComparisonItem, BprPdfMeta } from "@/services/bpr-pdf.service";
@@ -26,7 +27,8 @@ import {
   Award, X, CheckCircle2, AlertTriangle,
   DollarSign, FileText, Printer, Download, Save, FileUp, Sparkles, 
   Search, Calendar, ArrowLeft, FolderArchive, Scale, Trash2, 
-  RotateCcw, Check, Eye, HelpCircle, Copy, Users, Plus
+  RotateCcw, Check, Eye, HelpCircle, Copy, Users, Plus,
+  Cloud, CloudOff, RefreshCw
 } from "lucide-react";
 
 interface BprCockpitModalProps {
@@ -52,10 +54,16 @@ export function BprCockpitModal({
   monthlyCosts = [],
   scopePolicy
 }: BprCockpitModalProps) {
+  const profileKey = useMemo(
+    () => BprService.resolvePreferencesProfileKey({ role: scopePolicy?.role }),
+    [scopePolicy?.role]
+  );
+
   // Configuração Base do BPR
   const [config, setConfig] = useState<BprRuleConfig>(() => {
-    const saved = BprService.loadSavedConfig();
-    return saved || BprService.getDefaultConfig('ciclo_1', new Date().getFullYear());
+    const localPref = BprService.loadLocalPreferences(profileKey);
+    const baseCfg = localPref?.config || BprService.getDefaultConfig('ciclo_1', new Date().getFullYear());
+    return BprService.sanitizeConfigForScope(baseCfg, scopePolicy);
   });
 
   // Modos de Visualização e Filtros da Tabela - SEMPRE FOCAR EM ELEGÍVEIS LOGO AO ABRIR
@@ -69,7 +77,16 @@ export function BprCockpitModal({
 
   // Simulador de Meta por Múltiplo Salarial por Camada (x)
   const [isTargetMultiplePanelOpen, setIsTargetMultiplePanelOpen] = useState(false);
-  const [targetMultiples, setTargetMultiples] = useState<Record<BprCamada, number>>({ E: 2.0, T: 1.5, O: 1.0 });
+  const [targetMultiples, setTargetMultiples] = useState<Record<BprCamada, number>>(() => {
+    const localPref = BprService.loadLocalPreferences(profileKey);
+    return localPref?.targetMultiples || { E: 2.0, T: 1.5, O: 1.0 };
+  });
+
+  // Rastreabilidade de sincronização das preferências na nuvem (Supabase)
+  const [prefSyncStatus, setPrefSyncStatus] = useState<BprPreferencesSyncStatus>('idle');
+  const [prefLastSyncedAt, setPrefLastSyncedAt] = useState<string | null>(null);
+  const hasHydratedRemotePrefsRef = useRef(false);
+  const lastSyncedSignatureRef = useRef<string>('');
   
   // Modais de Exceções Nominais & Grupos de Montante Específico
   const [isGlosadosModalOpen, setIsGlosadosModalOpen] = useState(false);
@@ -129,30 +146,121 @@ export function BprCockpitModal({
   const [cloneTierSplits, setCloneTierSplits] = useState<{ E: number; T: number; O: number }>({ E: 30, T: 40, O: 30 });
   const [cloneTierAmounts, setCloneTierAmounts] = useState<{ E: number; T: number; O: number }>({ E: 0, T: 0, O: 0 });
 
-  // Carrega cenários salvos ao abrir o modal e sanitiza filtros incompatíveis com o escopo RBAC
+  // Carrega preferências e cenários do Supabase ao abrir o modal, mantendo cache local como fallback
   useEffect(() => {
-    if (isOpen) {
-      setSavedScenarios(BprService.loadSavedScenarios());
-      setStatusFilter('eligible'); // Garante foco em elegíveis ao abrir
-      if (scopePolicy) {
-        setConfig(prev => {
-          const current = prev.linkTypesFilter || [];
-          if (current.length === 0) return prev;
-          const sanitized = current.filter(lk => {
-            const up = lk.toUpperCase();
-            if ((up === 'CLT' || up.includes('ESTAG') || up.includes('ESTÁG')) && !scopePolicy.canViewCltEstagio) {
-              return false;
-            }
-            if ((up === 'PJ' || up === 'MEI' || up.includes('TERCEIR')) && !scopePolicy.canViewPj) {
-              return false;
-            }
-            return true;
-          });
-          return sanitized.length === current.length ? prev : { ...prev, linkTypesFilter: sanitized };
+    if (!isOpen) {
+      hasHydratedRemotePrefsRef.current = false;
+      return;
+    }
+
+    let cancelled = false;
+    hasHydratedRemotePrefsRef.current = false;
+    setStatusFilter('eligible'); // Garante foco em elegíveis ao abrir
+    setSavedScenarios(BprService.loadSavedScenarios());
+    setPrefSyncStatus('loading');
+
+    (async () => {
+      const [prefRes, scenRes] = await Promise.all([
+        BprService.loadPreferencesAsync({ role: scopePolicy?.role, scopePolicy }),
+        BprService.loadSavedScenariosAsync(),
+      ]);
+      if (cancelled) return;
+
+      setSavedScenarios(scenRes.scenarios);
+
+      let nextConfig = BprService.sanitizeConfigForScope(config, scopePolicy);
+      let nextMultiples = targetMultiples;
+
+      if (prefRes.preferences?.config) {
+        nextConfig = BprService.sanitizeConfigForScope(prefRes.preferences.config, scopePolicy);
+        setConfig(nextConfig);
+        if (prefRes.preferences.targetMultiples) {
+          nextMultiples = prefRes.preferences.targetMultiples;
+          setTargetMultiples(nextMultiples);
+        }
+        if (prefRes.preferences.updatedAt) {
+          setPrefLastSyncedAt(prefRes.preferences.updatedAt);
+        }
+      } else {
+        setConfig(nextConfig);
+      }
+
+      lastSyncedSignatureRef.current = JSON.stringify({
+        config: nextConfig,
+        targetMultiples: nextMultiples,
+      });
+      setPrefSyncStatus(prefRes.syncStatus);
+      hasHydratedRemotePrefsRef.current = true;
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, scopePolicy?.role, scopePolicy?.canViewCltEstagio, scopePolicy?.canViewPj]);
+
+  // Auto-sincroniza preferências no cache local (imediato) e no Supabase (debounce 1200ms)
+  useEffect(() => {
+    if (!isOpen || !hasHydratedRemotePrefsRef.current) return;
+
+    const signature = JSON.stringify({ config, targetMultiples });
+    if (signature === lastSyncedSignatureRef.current) return;
+
+    const role = scopePolicy?.role || 'admin';
+    const sanitized = BprService.sanitizeConfigForScope(config, scopePolicy);
+    BprService.saveLocalPreferences({
+      profileKey,
+      config: sanitized,
+      targetMultiples: { ...targetMultiples },
+      updatedAt: new Date().toISOString(),
+      updatedByRole: role,
+      source: 'local',
+    });
+
+    const timer = setTimeout(async () => {
+      setPrefSyncStatus('saving');
+      const result = await BprService.savePreferencesAsync({
+        config,
+        targetMultiples,
+        role: scopePolicy?.role,
+        scopePolicy,
+      });
+      setPrefSyncStatus(result.syncStatus);
+      if (result.preferences?.updatedAt) {
+        setPrefLastSyncedAt(result.preferences.updatedAt);
+      }
+      if (result.syncStatus === 'synced') {
+        lastSyncedSignatureRef.current = JSON.stringify({
+          config: result.preferences?.config || config,
+          targetMultiples: result.preferences?.targetMultiples || targetMultiples,
         });
       }
+    }, 1200);
+
+    return () => clearTimeout(timer);
+  }, [isOpen, config, targetMultiples, profileKey, scopePolicy]);
+
+  const handleSyncPreferencesNow = async () => {
+    setPrefSyncStatus('saving');
+    const result = await BprService.savePreferencesAsync({
+      config,
+      targetMultiples,
+      role: scopePolicy?.role,
+      scopePolicy,
+    });
+    setPrefSyncStatus(result.syncStatus);
+    if (result.preferences?.updatedAt) {
+      setPrefLastSyncedAt(result.preferences.updatedAt);
     }
-  }, [isOpen, scopePolicy]);
+    if (result.syncStatus === 'synced') {
+      lastSyncedSignatureRef.current = JSON.stringify({
+        config: result.preferences?.config || config,
+        targetMultiples: result.preferences?.targetMultiples || targetMultiples,
+      });
+      setSaveSuccessToast('Preferências do BPR sincronizadas na nuvem!');
+      setTimeout(() => setSaveSuccessToast(null), 2500);
+    }
+  };
 
   const baseComposition = useMemo(() => {
     let cltEstagio = 0;
@@ -745,8 +853,20 @@ export function BprCockpitModal({
   const handleConfirmSaveScenario = async () => {
     if (!scenarioNameInput.trim()) return;
 
-    // Salva configuração ativa
-    BprService.saveConfig(config);
+    // Salva e sincroniza preferências ativas por perfil no Supabase
+    const syncRes = await BprService.savePreferencesAsync({
+      config,
+      targetMultiples,
+      role: scopePolicy?.role,
+      scopePolicy,
+    });
+    setPrefSyncStatus(syncRes.syncStatus);
+    if (syncRes.preferences?.updatedAt) {
+      setPrefLastSyncedAt(syncRes.preferences.updatedAt);
+    }
+    if (syncRes.syncStatus === 'synced') {
+      lastSyncedSignatureRef.current = JSON.stringify({ config, targetMultiples });
+    }
 
     const newScenario: BprSavedScenario = {
       id: `bpr-scen-${Date.now()}`,
@@ -1152,6 +1272,37 @@ export function BprCockpitModal({
                       ? `Base RBAC: Somente Jurídico (${baseComposition.pj} PJ)`
                       : `Base: ${baseComposition.cltEstagio} CLT/Estágio · ${baseComposition.pj} PJ`}
                 </span>
+                {(prefSyncStatus === 'loading' || prefSyncStatus === 'saving') && (
+                  <span className="inline-flex items-center gap-1 bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-bold px-2.5 py-0.5 rounded-full">
+                    <RefreshCw size={11} className="animate-spin" />
+                    <span>{prefSyncStatus === 'loading' ? 'Sincronizando...' : 'Salvando na nuvem...'}</span>
+                  </span>
+                )}
+                {prefSyncStatus === 'synced' && (
+                  <button
+                    type="button"
+                    onClick={handleSyncPreferencesNow}
+                    className="inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold px-2.5 py-0.5 rounded-full transition-colors cursor-pointer"
+                    title={`Preferências sincronizadas no Supabase para ${profileKey}${prefLastSyncedAt ? ` (${new Date(prefLastSyncedAt).toLocaleString('pt-BR')})` : ''}. Clique para forçar nova sincronização.`}
+                  >
+                    <Cloud size={11} />
+                    <span>
+                      Nuvem ({scopePolicy?.role || 'admin'})
+                      {prefLastSyncedAt ? ` · ${new Date(prefLastSyncedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}
+                    </span>
+                  </button>
+                )}
+                {prefSyncStatus === 'local_fallback' && (
+                  <button
+                    type="button"
+                    onClick={handleSyncPreferencesNow}
+                    className="inline-flex items-center gap-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-bold px-2.5 py-0.5 rounded-full transition-colors cursor-pointer"
+                    title="Sem resposta do Supabase — preferências salvas no cache local. Clique para tentar sincronizar."
+                  >
+                    <CloudOff size={11} />
+                    <span>Cache local · Tentar sincronizar</span>
+                  </button>
+                )}
               </div>
               <p className="text-sm text-slate-500 mt-0.5">
                 Apuração determinística per capita com distribuição entre Estratégico, Tático e Operacional/CLTs

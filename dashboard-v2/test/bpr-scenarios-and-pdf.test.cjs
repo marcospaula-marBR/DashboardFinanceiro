@@ -734,7 +734,7 @@ const path = require('path');
 const vm = require('vm');
 const ts = require('typescript');
 
-function loadRealBprService() {
+function loadRealBprService(customMocks = {}) {
   const hrPath = path.resolve(__dirname, '../src/services/people-hr.service.ts');
   const hrSource = fs.readFileSync(hrPath, 'utf8');
   const startIdx = hrSource.indexOf('export function calculateRowFinancials');
@@ -831,12 +831,15 @@ function loadRealBprService() {
         };
       }
       if (id === '@/types/bpr') return {};
-      if (id === '@/lib/supabase') return { supabase: {} };
+      if (id === '@/lib/supabase') return { supabase: customMocks.supabase || {} };
       if (id === '@/services/people-hr.service') return hrMod.exports;
       if (id === './people-profile-pdf.service') return pdfMod.exports;
       return require(id);
     },
+    ...(customMocks.window ? { window: customMocks.window } : {}),
+    ...(customMocks.localStorage ? { localStorage: customMocks.localStorage } : {}),
     console,
+    Promise,
     Math,
     Number,
     String,
@@ -2026,4 +2029,164 @@ assert.strictEqual(simMult24.layers.O.eligibleWithHistoryCount, 2, 'Os 2 CLTs co
 assert.ok(simMult24.layers.O.requiredLayerAmount > 0);
 console.log('   ✅ CLTs e Estagiários preservados com 100% de precisão na relação BPR e simuladores!');
 
-console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
+// 25. Persistência e sincronização de preferências do BPR por perfil no Supabase (com fallback local)
+console.log('\n25. Testando persistência e sincronização de preferências BPR por perfil no Supabase...');
+assert.strictEqual(RealBprService.resolvePreferencesProfileKey({ userId: 'usr 123', role: 'rh' }), 'user:usr_123');
+assert.strictEqual(RealBprService.resolvePreferencesProfileKey({ role: 'RH' }), 'role:rh');
+assert.strictEqual(RealBprService.resolvePreferencesProfileKey(), 'role:admin');
+
+const dirtyCfg = {
+  ...RealBprService.getDefaultConfig('ciclo_1', 2026),
+  linkTypesFilter: ['CLT', 'PJ', 'Estagiário', 'Terceirizado'],
+};
+assert.deepStrictEqual(
+  JSON.parse(JSON.stringify(RealBprService.sanitizeConfigForScope(dirtyCfg, { canViewCltEstagio: true, canViewPj: false }).linkTypesFilter)),
+  ['CLT', 'Estagiário'],
+  'Escopo RH deve expurgar PJ/Terceirizado de preferências antigas'
+);
+assert.deepStrictEqual(
+  JSON.parse(JSON.stringify(RealBprService.sanitizeConfigForScope(dirtyCfg, { canViewCltEstagio: false, canViewPj: true }).linkTypesFilter)),
+  ['PJ', 'Terceirizado'],
+  'Escopo Jurídico deve expurgar CLT/Estágio de preferências antigas'
+);
+
+const mergedNewerRemote = RealBprService.mergePreferencesByFreshness(
+  { profileKey: 'role:admin', config: dirtyCfg, updatedAt: '2026-12-01T10:00:00.000Z', source: 'local' },
+  { profileKey: 'role:admin', config: { ...dirtyCfg, totalPoolAmount: 250000 }, updatedAt: '2026-12-02T10:00:00.000Z', source: 'local' }
+);
+assert.strictEqual(mergedNewerRemote.config.totalPoolAmount, 250000);
+assert.strictEqual(mergedNewerRemote.source, 'supabase');
+
+const mergedNewerLocal = RealBprService.mergePreferencesByFreshness(
+  { profileKey: 'role:admin', config: { ...dirtyCfg, totalPoolAmount: 300000 }, updatedAt: '2026-12-03T10:00:00.000Z', source: 'local' },
+  { profileKey: 'role:admin', config: { ...dirtyCfg, totalPoolAmount: 250000 }, updatedAt: '2026-12-02T10:00:00.000Z', source: 'supabase' }
+);
+assert.strictEqual(mergedNewerLocal.config.totalPoolAmount, 300000);
+assert.strictEqual(mergedNewerLocal.source, 'local');
+
+const mergedScenList = RealBprService.mergeScenariosByFreshness(
+  [{ id: 's1', name: 'Local Antigo', createdAt: '2026-12-01T10:00:00Z' }, { id: 's2', name: 'Só Local', createdAt: '2026-12-02T10:00:00Z' }],
+  [{ id: 's1', name: 'Remoto Novo', createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-03T12:00:00Z' }]
+);
+assert.strictEqual(mergedScenList.length, 2);
+assert.strictEqual(mergedScenList[0].id, 's1');
+assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
+
+(async () => {
+  const storageMap = new Map();
+  const mockLocalStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: (k) => storageMap.delete(k),
+    clear: () => storageMap.clear(),
+  };
+
+  let globalRow = {
+    full_name: '__SYSTEM_GLOBAL_CONFIG__',
+    metadata: {
+      clara_integration: { active: true },
+      bpr_scenarios: [{ id: 'scen-cloud-1', name: 'Cenário Nuvem', createdAt: '2026-12-03T09:00:00Z' }],
+    },
+  };
+  let shouldFailSupabase = false;
+
+  const mockSupabase = {
+    from: (table) => {
+      assert.strictEqual(table, 'employees');
+      const queryBuilder = {
+        select: () => queryBuilder,
+        eq: () => queryBuilder,
+        maybeSingle: async () => {
+          if (shouldFailSupabase) return { data: null, error: { message: 'Cloudflare 522 timeout' } };
+          return { data: JSON.parse(JSON.stringify(globalRow)), error: null };
+        },
+        update: (patch) => ({
+          eq: async () => {
+            if (shouldFailSupabase) return { error: { message: 'Update failed' } };
+            globalRow = { ...globalRow, ...patch };
+            return { error: null };
+          },
+        }),
+      };
+      return queryBuilder;
+    },
+  };
+
+  const SyncBprService = loadRealBprService({
+    supabase: mockSupabase,
+    window: {},
+    localStorage: mockLocalStorage,
+  });
+
+  const adminConfig25 = {
+    ...SyncBprService.getDefaultConfig('ciclo_2', 2026),
+    totalPoolAmount: 180000,
+    linkTypesFilter: [],
+    tierSplits: { E: 25, T: 35, O: 40 },
+  };
+  const saveAdminRes = await SyncBprService.savePreferencesAsync({
+    config: adminConfig25,
+    targetMultiples: { E: 2.5, T: 1.8, O: 1.2 },
+    role: 'admin',
+    scopePolicy: { canViewCltEstagio: true, canViewPj: true },
+  });
+  assert.strictEqual(saveAdminRes.syncStatus, 'synced');
+  assert.deepStrictEqual(globalRow.metadata.clara_integration, { active: true }, 'Metadados existentes devem ser preservados intactos');
+  assert.strictEqual(globalRow.metadata.bpr_scenarios.length, 1);
+
+  const rhConfig25 = {
+    ...SyncBprService.getDefaultConfig('ciclo_1', 2026),
+    totalPoolAmount: 95000,
+    linkTypesFilter: ['CLT', 'PJ'], // PJ deve ser removido pelo escopo RH
+  };
+  const saveRhRes = await SyncBprService.savePreferencesAsync({
+    config: rhConfig25,
+    role: 'rh',
+    scopePolicy: { canViewCltEstagio: true, canViewPj: false },
+  });
+  assert.strictEqual(saveRhRes.syncStatus, 'synced');
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(globalRow.metadata.bpr_preferences_by_profile['role:rh'].config.linkTypesFilter)),
+    ['CLT']
+  );
+
+  // Simula outro dispositivo (localStorage zerado) carregando preferencias da nuvem para admin
+  mockLocalStorage.clear();
+  const loadOtherDevice = await SyncBprService.loadPreferencesAsync({
+    role: 'admin',
+    scopePolicy: { canViewCltEstagio: true, canViewPj: true },
+  });
+  assert.strictEqual(loadOtherDevice.syncStatus, 'synced');
+  assert.strictEqual(loadOtherDevice.preferences.config.totalPoolAmount, 180000);
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(loadOtherDevice.preferences.targetMultiples)),
+    { E: 2.5, T: 1.8, O: 1.2 }
+  );
+
+  // Sincronização de cenários remotos
+  const scenSyncRes = await SyncBprService.loadSavedScenariosAsync();
+  assert.strictEqual(scenSyncRes.syncStatus, 'synced');
+  assert.strictEqual(scenSyncRes.scenarios[0].id, 'scen-cloud-1');
+
+  // Fallback resiliente quando Supabase falha (522/offline)
+  shouldFailSupabase = true;
+  const offlineSave = await SyncBprService.savePreferencesAsync({
+    config: { ...adminConfig25, totalPoolAmount: 215000 },
+    role: 'admin',
+    scopePolicy: { canViewCltEstagio: true, canViewPj: true },
+  });
+  assert.strictEqual(offlineSave.syncStatus, 'local_fallback');
+
+  const offlineLoad = await SyncBprService.loadPreferencesAsync({
+    role: 'admin',
+    scopePolicy: { canViewCltEstagio: true, canViewPj: true },
+  });
+  assert.strictEqual(offlineLoad.syncStatus, 'local_fallback');
+  assert.strictEqual(offlineLoad.preferences.config.totalPoolAmount, 215000);
+
+  console.log('   ✅ Sincronização multi-dispositivo Supabase + isolamento por perfil + fallback local validados com sucesso!');
+  console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
+})().catch((err) => {
+  console.error('❌ Falha no Bloco 25:', err);
+  process.exit(1);
+});

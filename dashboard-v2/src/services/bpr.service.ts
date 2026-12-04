@@ -15,14 +15,18 @@ import {
   BprDedicatedGroup,
   BprDedicatedGroupSummary,
   BprDedicatedGroupEligibilityPolicy,
-  BprDedicatedGroupImpactPreview
+  BprDedicatedGroupImpactPreview,
+  BprSimulatorPreferences,
+  BprPreferencesSyncResult
 } from '@/types/bpr';
 import { supabase } from '@/lib/supabase';
 import { calculateRowFinancials } from '@/services/people-hr.service';
 
 const BPR_STORAGE_KEY = 'marbrasil_bpr_config_v1';
+const BPR_PREFS_STORAGE_PREFIX = 'marbrasil_bpr_prefs_v2:';
 const BPR_RUNS_STORAGE_KEY = 'marbrasil_bpr_runs_history_v1';
 const BPR_SCENARIOS_STORAGE_KEY = 'marbrasil_bpr_scenarios_v2';
+const GLOBAL_CONFIG_NAME = '__SYSTEM_GLOBAL_CONFIG__';
 
 export class BprService {
 
@@ -1572,6 +1576,278 @@ export class BprService {
   }
 
   /**
+   * Resolve a chave canônica do perfil/usuário para persistência isolada de preferências do BPR.
+   */
+  static resolvePreferencesProfileKey(params?: { userId?: string | null; role?: string | null }): string {
+    const cleanUserId = String(params?.userId || '')
+      .trim()
+      .replace(/[^a-zA-Z0-9._:@-]/g, '_');
+    if (cleanUserId) {
+      return `user:${cleanUserId}`;
+    }
+    const cleanRole = String(params?.role || 'admin')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-zA-Z0-9._:@-]/g, '_');
+    return `role:${cleanRole || 'admin'}`;
+  }
+
+  /**
+   * Sanitiza configuração do BPR garantindo defaults de arrays e conformidade com o escopo RBAC ativo.
+   */
+  static sanitizeConfigForScope(
+    config: BprRuleConfig,
+    scopePolicy?: { canViewCltEstagio?: boolean; canViewPj?: boolean } | null
+  ): BprRuleConfig {
+    const rawLinks = Array.isArray(config.linkTypesFilter) ? config.linkTypesFilter : [];
+    const sanitizedLinks = scopePolicy
+      ? rawLinks.filter(lk => {
+          const up = String(lk || '').trim().toUpperCase();
+          if ((up === 'CLT' || up.includes('ESTAG') || up.includes('ESTÁG')) && scopePolicy.canViewCltEstagio === false) {
+            return false;
+          }
+          if ((up === 'PJ' || up === 'MEI' || up.includes('TERCEIR')) && scopePolicy.canViewPj === false) {
+            return false;
+          }
+          return true;
+        })
+      : [...rawLinks];
+
+    return {
+      ...config,
+      additionalAmounts: config.additionalAmounts && typeof config.additionalAmounts === 'object' ? { ...config.additionalAmounts } : {},
+      additionalReasons: config.additionalReasons && typeof config.additionalReasons === 'object' ? { ...config.additionalReasons } : {},
+      dedicatedGroups: Array.isArray(config.dedicatedGroups) ? config.dedicatedGroups : [],
+      selectedGlosadosExceptions: Array.isArray(config.selectedGlosadosExceptions) ? config.selectedGlosadosExceptions : [],
+      selectedInativosExceptions: Array.isArray(config.selectedInativosExceptions) ? config.selectedInativosExceptions : [],
+      manuallyExcludedEmployeeIds: Array.isArray(config.manuallyExcludedEmployeeIds) ? config.manuallyExcludedEmployeeIds : [],
+      companiesFilter: Array.isArray(config.companiesFilter) ? config.companiesFilter : [],
+      linkTypesFilter: sanitizedLinks,
+    };
+  }
+
+  /**
+   * Resolve a preferência mais recente comparando carimbos updatedAt entre cache local e Supabase.
+   */
+  static mergePreferencesByFreshness(
+    localPref: BprSimulatorPreferences | null,
+    remotePref: BprSimulatorPreferences | null
+  ): BprSimulatorPreferences | null {
+    if (!localPref && !remotePref) return null;
+    if (!remotePref) return localPref ? { ...localPref, source: localPref.source || 'local' } : null;
+    if (!localPref) return { ...remotePref, source: 'supabase' };
+
+    const parseTs = (iso?: string) => {
+      const t = Date.parse(String(iso || ''));
+      return Number.isFinite(t) ? t : 0;
+    };
+
+    const remoteTime = parseTs(remotePref.updatedAt);
+    const localTime = parseTs(localPref.updatedAt);
+    if (remoteTime >= localTime) {
+      return { ...remotePref, source: 'supabase' };
+    }
+    return { ...localPref, source: 'local' };
+  }
+
+  /**
+   * Mescla cenários salvos locais e remotos por ID, preservando a versão mais recente (até 50 itens).
+   */
+  static mergeScenariosByFreshness(
+    localScenarios: BprSavedScenario[] = [],
+    remoteScenarios: BprSavedScenario[] = []
+  ): BprSavedScenario[] {
+    const byId = new Map<string, BprSavedScenario>();
+    const parseTs = (s?: BprSavedScenario) => {
+      const t = Date.parse(String(s?.updatedAt || s?.createdAt || ''));
+      return Number.isFinite(t) ? t : 0;
+    };
+
+    const consider = (list: BprSavedScenario[]) => {
+      for (const item of list || []) {
+        if (!item || !item.id) continue;
+        const prev = byId.get(item.id);
+        if (!prev || parseTs(item) >= parseTs(prev)) {
+          byId.set(item.id, item);
+        }
+      }
+    };
+
+    consider(localScenarios);
+    consider(remoteScenarios);
+
+    return Array.from(byId.values())
+      .sort((a, b) => parseTs(b) - parseTs(a))
+      .slice(0, 50);
+  }
+
+  /**
+   * Lê preferências em cache local para um profileKey (com fallback suave para a chave legada sem timestamp).
+   */
+  static loadLocalPreferences(profileKey: string): BprSimulatorPreferences | null {
+    if (typeof window === 'undefined') return null;
+    try {
+      const profileRaw = localStorage.getItem(`${BPR_PREFS_STORAGE_PREFIX}${profileKey}`);
+      if (profileRaw) {
+        const parsed = JSON.parse(profileRaw);
+        if (parsed && parsed.config) {
+          return parsed as BprSimulatorPreferences;
+        }
+      }
+      const legacyConfig = this.loadSavedConfig();
+      if (legacyConfig) {
+        return {
+          profileKey,
+          config: legacyConfig,
+          updatedAt: '1970-01-01T00:00:00.000Z',
+          source: 'local',
+        };
+      }
+    } catch { }
+    return null;
+  }
+
+  /**
+   * Salva preferências localmente por profileKey e mantém BPR_STORAGE_KEY atualizado para retrocompatibilidade.
+   */
+  static saveLocalPreferences(pref: BprSimulatorPreferences): void {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.setItem(`${BPR_PREFS_STORAGE_PREFIX}${pref.profileKey}`, JSON.stringify(pref));
+      localStorage.setItem(BPR_STORAGE_KEY, JSON.stringify(pref.config));
+    } catch { }
+  }
+
+  /**
+   * Carrega e sincroniza preferências do BPR para o perfil/usuário a partir do Supabase com fallback local.
+   */
+  static async loadPreferencesAsync(params?: {
+    userId?: string | null;
+    role?: string | null;
+    scopePolicy?: { canViewCltEstagio?: boolean; canViewPj?: boolean } | null;
+  }): Promise<BprPreferencesSyncResult> {
+    const profileKey = this.resolvePreferencesProfileKey(params);
+    const localPref = this.loadLocalPreferences(profileKey);
+
+    try {
+      const { data, error } = await supabase
+        .from('employees')
+        .select('metadata')
+        .eq('full_name', GLOBAL_CONFIG_NAME)
+        .maybeSingle();
+
+      if (error) {
+        const sanitizedLocal = localPref
+          ? { ...localPref, config: this.sanitizeConfigForScope(localPref.config, params?.scopePolicy), source: 'local' as const }
+          : null;
+        return { preferences: sanitizedLocal, syncStatus: 'local_fallback', error: error.message };
+      }
+
+      const remoteMap = (data?.metadata?.bpr_preferences_by_profile || {}) as Record<string, BprSimulatorPreferences>;
+      const remotePref = remoteMap[profileKey] || null;
+      const merged = this.mergePreferencesByFreshness(localPref, remotePref);
+
+      if (!merged) {
+        return { preferences: null, syncStatus: 'synced' };
+      }
+
+      const normalized: BprSimulatorPreferences = {
+        ...merged,
+        profileKey,
+        config: this.sanitizeConfigForScope(merged.config, params?.scopePolicy),
+      };
+
+      if (normalized.source === 'supabase') {
+        this.saveLocalPreferences(normalized);
+      }
+
+      return { preferences: normalized, syncStatus: 'synced' };
+    } catch (err) {
+      const sanitizedLocal = localPref
+        ? { ...localPref, config: this.sanitizeConfigForScope(localPref.config, params?.scopePolicy), source: 'local' as const }
+        : null;
+      return {
+        preferences: sanitizedLocal,
+        syncStatus: 'local_fallback',
+        error: err instanceof Error ? err.message : 'Erro desconhecido ao ler preferências BPR',
+      };
+    }
+  }
+
+  /**
+   * Persiste preferências do BPR no cache local e no Supabase (metadata.bpr_preferences_by_profile).
+   */
+  static async savePreferencesAsync(params: {
+    config: BprRuleConfig;
+    targetMultiples?: Record<BprCamada, number>;
+    userId?: string | null;
+    role?: string | null;
+    scopePolicy?: { canViewCltEstagio?: boolean; canViewPj?: boolean } | null;
+  }): Promise<BprPreferencesSyncResult> {
+    const profileKey = this.resolvePreferencesProfileKey(params);
+    const sanitizedConfig = this.sanitizeConfigForScope(params.config, params.scopePolicy);
+    const nowIso = new Date().toISOString();
+
+    const pref: BprSimulatorPreferences = {
+      profileKey,
+      config: sanitizedConfig,
+      ...(params.targetMultiples ? { targetMultiples: { ...params.targetMultiples } } : {}),
+      updatedAt: nowIso,
+      updatedByRole: params.role || 'admin',
+      source: 'local',
+    };
+
+    this.saveLocalPreferences(pref);
+
+    try {
+      const { data, error: fetchError } = await supabase
+        .from('employees')
+        .select('metadata')
+        .eq('full_name', GLOBAL_CONFIG_NAME)
+        .maybeSingle();
+
+      if (fetchError || !data) {
+        return {
+          preferences: pref,
+          syncStatus: 'local_fallback',
+          error: fetchError?.message || 'Registro global __SYSTEM_GLOBAL_CONFIG__ não encontrado',
+        };
+      }
+
+      const existingMetadata = (data.metadata || {}) as Record<string, any>;
+      const existingPrefsMap = (existingMetadata.bpr_preferences_by_profile || {}) as Record<string, BprSimulatorPreferences>;
+      const remotePref: BprSimulatorPreferences = { ...pref, source: 'supabase' };
+
+      const { error: updateError } = await supabase
+        .from('employees')
+        .update({
+          metadata: {
+            ...existingMetadata,
+            bpr_preferences_by_profile: {
+              ...existingPrefsMap,
+              [profileKey]: remotePref,
+            },
+            last_bpr_preferences_update: nowIso,
+          },
+        })
+        .eq('full_name', GLOBAL_CONFIG_NAME);
+
+      if (updateError) {
+        return { preferences: pref, syncStatus: 'local_fallback', error: updateError.message };
+      }
+
+      this.saveLocalPreferences(remotePref);
+      return { preferences: remotePref, syncStatus: 'synced' };
+    } catch (err) {
+      return {
+        preferences: pref,
+        syncStatus: 'local_fallback',
+        error: err instanceof Error ? err.message : 'Erro ao sincronizar preferências no Supabase',
+      };
+    }
+  }
+
+  /**
    * Salva a configuração atual no cache local
    */
   static saveConfig(config: BprRuleConfig): void {
@@ -1666,7 +1942,7 @@ export class BprService {
       const { data } = await supabase
         .from('employees')
         .select('metadata')
-        .eq('full_name', '__SYSTEM_GLOBAL_CONFIG__')
+        .eq('full_name', GLOBAL_CONFIG_NAME)
         .maybeSingle();
 
       const existingMetadata = data?.metadata || {};
@@ -1683,9 +1959,40 @@ export class BprService {
             last_bpr_scenario_update: new Date().toISOString()
           }
         })
-        .eq('full_name', '__SYSTEM_GLOBAL_CONFIG__');
+        .eq('full_name', GLOBAL_CONFIG_NAME);
     } catch (e) {
       console.warn('Persistência Supabase BPR fallback para local', e);
+    }
+  }
+
+  /**
+   * Carrega cenários salvos mesclando cache local e Supabase (__SYSTEM_GLOBAL_CONFIG__)
+   */
+  static async loadSavedScenariosAsync(): Promise<{ scenarios: BprSavedScenario[]; syncStatus: 'synced' | 'local_fallback' }> {
+    const localScenarios = this.loadSavedScenarios();
+    try {
+      const { data, error } = await supabase
+        .from('employees')
+        .select('metadata')
+        .eq('full_name', GLOBAL_CONFIG_NAME)
+        .maybeSingle();
+
+      if (error || !data) {
+        return { scenarios: localScenarios, syncStatus: 'local_fallback' };
+      }
+
+      const remoteScenarios: BprSavedScenario[] = data.metadata?.bpr_scenarios || data.metadata?.bpr_runs || [];
+      const merged = this.mergeScenariosByFreshness(localScenarios, remoteScenarios);
+
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(BPR_SCENARIOS_STORAGE_KEY, JSON.stringify(merged));
+        } catch { }
+      }
+
+      return { scenarios: merged, syncStatus: 'synced' };
+    } catch {
+      return { scenarios: localScenarios, syncStatus: 'local_fallback' };
     }
   }
 
@@ -1700,7 +2007,7 @@ export class BprService {
       const { data } = await supabase
         .from('employees')
         .select('metadata')
-        .eq('full_name', '__SYSTEM_GLOBAL_CONFIG__')
+        .eq('full_name', GLOBAL_CONFIG_NAME)
         .maybeSingle();
 
       const existingMetadata = data?.metadata || {};
@@ -1717,7 +2024,7 @@ export class BprService {
             last_bpr_scenario_update: new Date().toISOString()
           }
         })
-        .eq('full_name', '__SYSTEM_GLOBAL_CONFIG__');
+        .eq('full_name', GLOBAL_CONFIG_NAME);
     } catch (e) {
       console.warn('Erro ao excluir cenário no Supabase', e);
     }

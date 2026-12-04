@@ -294,3 +294,20 @@ export interface BprSavedScenario {
 
 // Retrocompatibilidade com BprSavedRun
 export type BprSavedRun = BprSavedScenario;
+
+export type BprPreferencesSyncStatus = 'idle' | 'loading' | 'saving' | 'synced' | 'local_fallback';
+
+export interface BprSimulatorPreferences {
+  profileKey: string;
+  config: BprRuleConfig;
+  targetMultiples?: Record<BprCamada, number>;
+  updatedAt: string;
+  updatedByRole?: string;
+  source?: 'supabase' | 'local' | 'default';
+}
+
+export interface BprPreferencesSyncResult {
+  preferences: BprSimulatorPreferences | null;
+  syncStatus: 'synced' | 'local_fallback';
+  error?: string;
+}
