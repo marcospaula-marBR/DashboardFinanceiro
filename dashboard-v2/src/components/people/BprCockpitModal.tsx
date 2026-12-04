@@ -37,6 +37,9 @@ interface BprCockpitModalProps {
   employees: Employee[];
   monthlyCosts?: MonthlyCost[];
   scopePolicy?: PeopleScopePolicy;
+  isLoadingEmployees?: boolean;
+  loadError?: string | null;
+  onRetryLoad?: () => void;
 }
 
 const isCandidatePj = (c: { linkType?: string; corporateName?: string }): boolean => {
@@ -52,7 +55,10 @@ export function BprCockpitModal({
   onClose,
   employees,
   monthlyCosts = [],
-  scopePolicy
+  scopePolicy,
+  isLoadingEmployees = false,
+  loadError = null,
+  onRetryLoad
 }: BprCockpitModalProps) {
   const profileKey = useMemo(
     () => BprService.resolvePreferencesProfileKey({ role: scopePolicy?.role }),
@@ -203,11 +209,11 @@ export function BprCockpitModal({
   useEffect(() => {
     if (!isOpen || !hasHydratedRemotePrefsRef.current) return;
 
-    const signature = JSON.stringify({ config, targetMultiples });
+    const sanitized = BprService.sanitizeConfigForScope(config, scopePolicy);
+    const signature = JSON.stringify({ config: sanitized, targetMultiples });
     if (signature === lastSyncedSignatureRef.current) return;
 
     const role = scopePolicy?.role || 'admin';
-    const sanitized = BprService.sanitizeConfigForScope(config, scopePolicy);
     BprService.saveLocalPreferences({
       profileKey,
       config: sanitized,
@@ -220,7 +226,7 @@ export function BprCockpitModal({
     const timer = setTimeout(async () => {
       setPrefSyncStatus('saving');
       const result = await BprService.savePreferencesAsync({
-        config,
+        config: sanitized,
         targetMultiples,
         role: scopePolicy?.role,
         scopePolicy,
@@ -231,7 +237,7 @@ export function BprCockpitModal({
       }
       if (result.syncStatus === 'synced') {
         lastSyncedSignatureRef.current = JSON.stringify({
-          config: result.preferences?.config || config,
+          config: result.preferences?.config || sanitized,
           targetMultiples: result.preferences?.targetMultiples || targetMultiples,
         });
       }
@@ -2762,8 +2768,39 @@ export function BprCockpitModal({
               <tbody className="divide-y divide-slate-100">
                 {displayedCandidates.length === 0 ? (
                   <tr>
-                    <td colSpan={config.allowDedicatedGroups ? 12 : 11} className="py-16 text-center text-slate-400 font-bold text-base">
-                      Nenhum contratado encontrado com os filtros selecionados.
+                    <td colSpan={config.allowDedicatedGroups ? 12 : 11} className="py-12 px-6 text-center">
+                      {isLoadingEmployees && employees.length === 0 ? (
+                        <div className="inline-flex flex-col items-center gap-2 text-slate-600">
+                          <RefreshCw size={22} className="animate-spin text-amber-500" />
+                          <strong className="text-sm font-black">
+                            Carregando base de colaboradores do Supabase...
+                          </strong>
+                        </div>
+                      ) : loadError && employees.length === 0 ? (
+                        <div className="max-w-lg mx-auto bg-rose-50 border border-rose-200 rounded-2xl p-5 text-rose-900 space-y-3">
+                          <div className="flex items-center justify-center gap-2 font-black text-sm">
+                            <AlertTriangle size={18} className="text-rose-600 shrink-0" />
+                            <span>Falha ao conectar com o banco de dados (Supabase)</span>
+                          </div>
+                          <p className="text-xs text-rose-800 leading-relaxed">
+                            Nenhum colaborador pôde ser carregado no momento ({loadError}). Verifique a disponibilidade da instância Supabase e clique abaixo para recarregar.
+                          </p>
+                          {onRetryLoad && (
+                            <button
+                              type="button"
+                              onClick={onRetryLoad}
+                              className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black uppercase tracking-wider inline-flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer active:scale-95"
+                            >
+                              <RefreshCw size={14} />
+                              <span>Recarregar Base</span>
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-slate-400 font-bold text-base">
+                          Nenhum contratado encontrado com os filtros selecionados.
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ) : (

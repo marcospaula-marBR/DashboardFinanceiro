@@ -981,6 +981,8 @@ export default function PeoplePage() {
           policy={scopePolicy}
           counts={submenuCounts}
           isLoading={isLoadingEmployees}
+          loadError={error}
+          onRetryLoad={fetchData}
           onSelectScope={handleSelectDomainScope}
           onOpenBpr={() => setIsBprModalOpen(true)}
         />
@@ -990,6 +992,9 @@ export default function PeoplePage() {
           employees={bprEmployees}
           monthlyCosts={bprMonthlyCosts}
           scopePolicy={scopePolicy}
+          isLoadingEmployees={isLoadingEmployees}
+          loadError={error}
+          onRetryLoad={fetchData}
         />
       </>
     );
@@ -2948,6 +2953,9 @@ export default function PeoplePage() {
         employees={bprEmployees}
         monthlyCosts={bprMonthlyCosts}
         scopePolicy={scopePolicy}
+        isLoadingEmployees={isLoadingEmployees}
+        loadError={error}
+        onRetryLoad={fetchData}
       />
 
       <CompetenciasCostsListModal

@@ -840,6 +840,8 @@ function loadRealBprService(customMocks = {}) {
     ...(customMocks.localStorage ? { localStorage: customMocks.localStorage } : {}),
     console,
     Promise,
+    setTimeout,
+    clearTimeout,
     Math,
     Number,
     String,

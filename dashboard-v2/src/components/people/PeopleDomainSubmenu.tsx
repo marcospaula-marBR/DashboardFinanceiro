@@ -13,6 +13,8 @@ import {
   Scale,
   LayoutGrid,
   Award,
+  AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
 import {
   PEOPLE_DOMAIN_METADATA,
@@ -26,6 +28,8 @@ interface PeopleDomainSubmenuGateProps {
   policy: PeopleScopePolicy;
   counts: PeopleSubmenuCounts;
   isLoading: boolean;
+  loadError?: string | null;
+  onRetryLoad?: () => void;
   onSelectScope: (scope: PeopleDomainScope) => void;
   onOpenBpr?: () => void;
 }
@@ -34,6 +38,8 @@ export function PeopleDomainSubmenuGate({
   policy,
   counts,
   isLoading,
+  loadError,
+  onRetryLoad,
   onSelectScope,
   onOpenBpr,
 }: PeopleDomainSubmenuGateProps) {
@@ -86,6 +92,36 @@ export function PeopleDomainSubmenuGate({
 
       {/* Main Hub */}
       <main className="flex-1 w-full max-w-5xl mx-auto px-4 py-6 sm:px-6 sm:py-10 space-y-6">
+        {loadError && (
+          <div
+            role="alert"
+            className="bg-rose-50 border border-rose-300 text-rose-900 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs"
+          >
+            <div className="flex items-start gap-3 min-w-0">
+              <AlertTriangle size={20} className="text-rose-600 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <strong className="text-sm font-black block">
+                  Falha ao carregar colaboradores do banco de dados (Supabase)
+                </strong>
+                <p className="text-xs text-rose-800 mt-0.5 leading-relaxed">
+                  {loadError} — Verifique se o servidor Supabase está acessível/ativo no momento e tente recarregar a base.
+                </p>
+              </div>
+            </div>
+            {onRetryLoad && (
+              <button
+                type="button"
+                onClick={onRetryLoad}
+                disabled={isLoading}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shrink-0 shadow-xs transition-all cursor-pointer active:scale-95"
+              >
+                <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
+                <span>{isLoading ? 'Carregando...' : 'Tentar Novamente'}</span>
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-7 shadow-xs space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-black uppercase tracking-wider text-emerald-800">

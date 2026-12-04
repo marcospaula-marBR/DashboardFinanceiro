@@ -27,8 +27,29 @@ const BPR_PREFS_STORAGE_PREFIX = 'marbrasil_bpr_prefs_v2:';
 const BPR_RUNS_STORAGE_KEY = 'marbrasil_bpr_runs_history_v1';
 const BPR_SCENARIOS_STORAGE_KEY = 'marbrasil_bpr_scenarios_v2';
 const GLOBAL_CONFIG_NAME = '__SYSTEM_GLOBAL_CONFIG__';
+const BPR_CLOUD_TIMEOUT_MS = 6000;
 
 export class BprService {
+  /**
+   * Garante que chamadas Supabase não travem a UI em caso de latência extrema ou Cloudflare 522.
+   */
+  private static async withTimeout<T>(promise: PromiseLike<T>, ms = BPR_CLOUD_TIMEOUT_MS): Promise<T> {
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        Promise.resolve(promise),
+        new Promise<T>((_, reject) => {
+          timerId = setTimeout(() => {
+            reject(new Error(`Timeout ao conectar ao Supabase (${ms}ms)`));
+          }, ms);
+        }),
+      ]);
+    } finally {
+      if (timerId !== undefined) {
+        clearTimeout(timerId);
+      }
+    }
+  }
 
   /**
    * Mapeia o fator/meta informada (0 a 100%) para a faixa oficial de direito no Grupo Dedicado:
@@ -1730,11 +1751,13 @@ export class BprService {
     const localPref = this.loadLocalPreferences(profileKey);
 
     try {
-      const { data, error } = await supabase
-        .from('employees')
-        .select('metadata')
-        .eq('full_name', GLOBAL_CONFIG_NAME)
-        .maybeSingle();
+      const { data, error } = await this.withTimeout(
+        supabase
+          .from('employees')
+          .select('metadata')
+          .eq('full_name', GLOBAL_CONFIG_NAME)
+          .maybeSingle()
+      );
 
       if (error) {
         const sanitizedLocal = localPref
@@ -1800,11 +1823,13 @@ export class BprService {
     this.saveLocalPreferences(pref);
 
     try {
-      const { data, error: fetchError } = await supabase
-        .from('employees')
-        .select('metadata')
-        .eq('full_name', GLOBAL_CONFIG_NAME)
-        .maybeSingle();
+      const { data, error: fetchError } = await this.withTimeout(
+        supabase
+          .from('employees')
+          .select('metadata')
+          .eq('full_name', GLOBAL_CONFIG_NAME)
+          .maybeSingle()
+      );
 
       if (fetchError || !data) {
         return {
@@ -1818,19 +1843,21 @@ export class BprService {
       const existingPrefsMap = (existingMetadata.bpr_preferences_by_profile || {}) as Record<string, BprSimulatorPreferences>;
       const remotePref: BprSimulatorPreferences = { ...pref, source: 'supabase' };
 
-      const { error: updateError } = await supabase
-        .from('employees')
-        .update({
-          metadata: {
-            ...existingMetadata,
-            bpr_preferences_by_profile: {
-              ...existingPrefsMap,
-              [profileKey]: remotePref,
+      const { error: updateError } = await this.withTimeout(
+        supabase
+          .from('employees')
+          .update({
+            metadata: {
+              ...existingMetadata,
+              bpr_preferences_by_profile: {
+                ...existingPrefsMap,
+                [profileKey]: remotePref,
+              },
+              last_bpr_preferences_update: nowIso,
             },
-            last_bpr_preferences_update: nowIso,
-          },
-        })
-        .eq('full_name', GLOBAL_CONFIG_NAME);
+          })
+          .eq('full_name', GLOBAL_CONFIG_NAME)
+      );
 
       if (updateError) {
         return { preferences: pref, syncStatus: 'local_fallback', error: updateError.message };
@@ -1971,11 +1998,13 @@ export class BprService {
   static async loadSavedScenariosAsync(): Promise<{ scenarios: BprSavedScenario[]; syncStatus: 'synced' | 'local_fallback' }> {
     const localScenarios = this.loadSavedScenarios();
     try {
-      const { data, error } = await supabase
-        .from('employees')
-        .select('metadata')
-        .eq('full_name', GLOBAL_CONFIG_NAME)
-        .maybeSingle();
+      const { data, error } = await this.withTimeout(
+        supabase
+          .from('employees')
+          .select('metadata')
+          .eq('full_name', GLOBAL_CONFIG_NAME)
+          .maybeSingle()
+      );
 
       if (error || !data) {
         return { scenarios: localScenarios, syncStatus: 'local_fallback' };
