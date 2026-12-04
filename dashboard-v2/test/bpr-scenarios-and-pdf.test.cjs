@@ -755,6 +755,65 @@ function loadRealBprService() {
     Boolean,
   });
 
+  const milestonesPath = path.resolve(__dirname, '../src/services/people-history-milestones.service.ts');
+  const milestonesSource = fs.readFileSync(milestonesPath, 'utf8');
+  const milestonesTranspiled = ts.transpileModule(milestonesSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
+  });
+  const milestonesMod = { exports: {} };
+  vm.runInNewContext(milestonesTranspiled.outputText, {
+    module: milestonesMod,
+    exports: milestonesMod.exports,
+    require: () => ({}),
+    console,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Date,
+    Set,
+    Map,
+    JSON,
+    Boolean,
+    Intl,
+    RegExp,
+    parseFloat,
+    parseInt,
+    isNaN,
+  });
+
+  const pdfPath = path.resolve(__dirname, '../src/services/people-profile-pdf.service.ts');
+  const pdfSource = fs.readFileSync(pdfPath, 'utf8');
+  const pdfTranspiled = ts.transpileModule(pdfSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
+  });
+  const pdfMod = { exports: {} };
+  vm.runInNewContext(pdfTranspiled.outputText, {
+    module: pdfMod,
+    exports: pdfMod.exports,
+    require: (id) => {
+      if (id === './people-history-milestones.service') return milestonesMod.exports;
+      return {};
+    },
+    console,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Date,
+    Set,
+    Map,
+    JSON,
+    Boolean,
+    Intl,
+    RegExp,
+    parseFloat,
+    parseInt,
+    isNaN,
+  });
+
   const filePath = path.resolve(__dirname, '../src/services/bpr.service.ts');
   const source = fs.readFileSync(filePath, 'utf8');
   const transpiled = ts.transpileModule(source, {
@@ -774,6 +833,7 @@ function loadRealBprService() {
       if (id === '@/types/bpr') return {};
       if (id === '@/lib/supabase') return { supabase: {} };
       if (id === '@/services/people-hr.service') return hrMod.exports;
+      if (id === './people-profile-pdf.service') return pdfMod.exports;
       return require(id);
     },
     console,
@@ -787,6 +847,8 @@ function loadRealBprService() {
     Map,
     JSON,
     Boolean,
+    Intl,
+    RegExp,
     parseFloat,
     parseInt,
     isNaN,
@@ -1818,5 +1880,150 @@ assert.strictEqual(previewOverflow.hasFundingOverflow, true);
 assert.strictEqual(previewOverflow.overflowAmount, 10000);
 
 console.log('   ✅ Regras BPR no grupo, fator % editável, redistribuição interna e prévia Antes x Depois validados com 100% de precisão!');
+
+// 24. Inclusão e proteção de colaboradores CLTs e Estagiários na relação e simuladores do BPR
+console.log('\n24. Testando inclusão resiliente de CLTs e Estagiários na apuração e simuladores do BPR...');
+const mixedEmployees24 = [
+  {
+    id: 'clt-iso',
+    name: 'Maria CLT ISO',
+    company: 'MarBR',
+    department: 'Operações',
+    job_role: 'Analista Operacional',
+    linkType: 'CLT',
+    corporate_name: 'D.Z.M. SERVICOS LTDA',
+    responsible_name: 'Resp Indevido CLT',
+    camada: 'O',
+    status: 'ativo',
+    start_date: '2024-03-01T00:00:00+00:00',
+  },
+  {
+    id: 'clt-br-ferias',
+    name: 'João CLT Férias BR',
+    company: 'MarBR',
+    department: 'Operações',
+    job_role: 'Técnico',
+    linkType: 'CLT - Efetivo',
+    camada: 'O',
+    status: 'Ferias',
+    start_date: '01/02/2025',
+    status_end_date: '2026-01-15', // fim de férias passado não é rescisão
+  },
+  {
+    id: 'clt-empty-link',
+    name: 'Ana CLT EmploymentType',
+    company: 'DZM',
+    department: 'Financeiro',
+    job_role: 'Assistente',
+    employment_type: 'clt ',
+    camada: 'O',
+    start_date: '2025-01-01',
+  },
+  {
+    id: 'estag-24',
+    name: 'Pedro Estágio',
+    company: 'MarBR',
+    department: 'TI',
+    job_role: 'Estagiário de TI',
+    linkType: 'Estagiário',
+    camada: 'O',
+    status: 'Ativo',
+    start_date: '2025-06-01',
+  },
+  {
+    id: 'pj-mei-24',
+    name: 'Carlos MEI',
+    corporate_name: 'CARLOS DEV MEI',
+    responsible_name: 'Carlos Silva',
+    company: 'MarBR',
+    department: 'TI',
+    job_role: 'Desenvolvedor',
+    linkType: 'MEI',
+    pj_type: '11.111.111/0001-11',
+    camada: 'T',
+    status: 'Ativo',
+    start_date: '2024-01-01',
+  },
+  {
+    id: 'pj-simples-24',
+    name: 'Diretora Simples',
+    corporate_name: 'GESTAO DIRETORIA LTDA',
+    responsible_name: 'Fernanda Lima',
+    company: 'MarBR',
+    department: 'Diretoria',
+    job_role: 'Diretora',
+    linkType: 'Simples Nacional',
+    pj_type: '22.222.222/0001-22',
+    camada: 'E',
+    status: 'Ativo',
+    start_date: '2023-01-01',
+  },
+];
+
+const monthlyCosts24 = [
+  { id: 'c1', employee_id: 'clt-iso', competencia: '2026-01-01', vinculo_tipo: 'CLT', valor_liquido: 3000, fgts: 240, inss: 600 },
+  { id: 'c2', employee_id: 'clt-br-ferias', competencia: '2026-02-01', vinculo_tipo: 'CLT', valor_liquido: 4000, fgts: 320, inss: 800 },
+  { id: 'c3', employee_id: 'pj-mei-24', competencia: '2026-01-01', vinculo_tipo: 'MEI', valor_liquido: 6000 },
+];
+
+const cfg24All = {
+  ...RealBprService.getDefaultConfig('ciclo_1', 2026),
+  totalPoolAmount: 100000,
+  tierSplits: { E: 20, T: 30, O: 50 },
+  linkTypesFilter: [],
+};
+
+const res24All = RealBprService.calculateBpr(mixedEmployees24, monthlyCosts24, cfg24All);
+assert.strictEqual(res24All.totalCandidates, 6, 'Todos os 6 vínculos (CLT, Estágio e PJ) devem compor a relação');
+assert.strictEqual(res24All.totalEligible, 6, 'CLTs com ISO/BR, Férias+status_end_date e status vazio devem ser elegíveis');
+assert.strictEqual(res24All.layers.O.eligibleCount, 4, '3 CLTs + 1 Estagiário na camada Operacional/CLTs');
+
+const mariaCand = res24All.candidates.find(c => c.employeeId === 'clt-iso');
+assert.strictEqual(mariaCand.isEligible, true);
+assert.strictEqual(mariaCand.corporateName, undefined, 'CLT não deve herdar razão social da empregadora');
+assert.strictEqual(mariaCand.responsibleName, undefined);
+assert.ok((mariaCand.periodReceivedAverage || 0) > 0, 'Custo histórico do CLT deve ser calculado para o simulador de múltiplos');
+
+const joaoCand = res24All.candidates.find(c => c.employeeId === 'clt-br-ferias');
+assert.strictEqual(joaoCand.isEligible, true, 'CLT em férias com status_end_date passado não pode ser marcado como desligado');
+assert.strictEqual(joaoCand.activeThroughoutCycle, true);
+
+const anaCand = res24All.candidates.find(c => c.employeeId === 'clt-empty-link');
+assert.strictEqual(anaCand.isEligible, true);
+assert.strictEqual(anaCand.linkType, 'clt');
+
+const carlosCand = res24All.candidates.find(c => c.employeeId === 'pj-mei-24');
+assert.strictEqual(carlosCand.corporateName, 'CARLOS DEV MEI');
+assert.strictEqual(carlosCand.responsibleName, 'Carlos Silva');
+
+// Filtro exclusivo CLT captura todas as variações de CLT + Estágio e exclui PJs
+const res24Clt = RealBprService.calculateBpr(mixedEmployees24, monthlyCosts24, {
+  ...cfg24All,
+  linkTypesFilter: ['CLT'],
+});
+assert.deepStrictEqual(
+  JSON.parse(JSON.stringify(res24Clt.candidates.map(c => c.employeeId).sort())),
+  ['clt-br-ferias', 'clt-empty-link', 'clt-iso', 'estag-24'],
+  'Filtro CLT deve incluir variações de CLT e Estágio e excluir PJ/MEI'
+);
+
+// Filtro exclusivo PJ captura MEI e Simples Nacional e exclui CLTs
+const res24Pj = RealBprService.calculateBpr(mixedEmployees24, monthlyCosts24, {
+  ...cfg24All,
+  linkTypesFilter: ['PJ'],
+});
+assert.deepStrictEqual(
+  JSON.parse(JSON.stringify(res24Pj.candidates.map(c => c.employeeId).sort())),
+  ['pj-mei-24', 'pj-simples-24'],
+  'Filtro PJ deve incluir MEI e Simples Nacional e excluir CLT/Estágio'
+);
+
+// Simulador de Meta por Múltiplo Salarial (x) inclui CLTs na camada Operacional/CLTs (O)
+const simMult24 = RealBprService.simulatePoolFromTargetMultiples(res24All.candidates, { E: 2.0, T: 1.5, O: 1.0 });
+assert.strictEqual(simMult24.hasAnyHistory, true);
+assert.strictEqual(simMult24.layers.O.eligibleCount, 4);
+assert.strictEqual(simMult24.layers.O.eligibleWithHistoryCount, 2, 'Os 2 CLTs com histórico na camada O devem alimentar o simulador de múltiplos');
+assert.ok(simMult24.layers.O.requiredLayerAmount > 0);
+console.log('   ✅ CLTs e Estagiários preservados com 100% de precisão na relação BPR e simuladores!');
 
 console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');

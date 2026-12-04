@@ -148,6 +148,17 @@ export function filterEmployeesByDomainScope<T extends Partial<Employee>>(
   return (employees || []).filter((emp) => getEmployeeDomainScope(emp) === activeScope);
 }
 
+export function filterEmployeesByAllowedScopes<T extends Partial<Employee>>(
+  employees: T[],
+  policy: PeopleScopePolicy | null | undefined
+): T[] {
+  if (!policy || !Array.isArray(policy.allowedScopes) || policy.allowedScopes.length === 0) {
+    return [];
+  }
+  const allowed = new Set<PeopleDomainScope>(policy.allowedScopes);
+  return (employees || []).filter((emp) => allowed.has(getEmployeeDomainScope(emp)));
+}
+
 export function filterMonthlyCostsByScopedEmployees(
   costs: MonthlyCost[],
   scopedEmployees: Partial<Employee>[]

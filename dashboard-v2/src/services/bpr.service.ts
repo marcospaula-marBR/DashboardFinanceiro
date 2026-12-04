@@ -1,4 +1,5 @@
 import { Employee, MonthlyCost, getPBClassification, normalizeCompanyName } from '@/types/loans';
+import { isPjContractProfile, cleanContractorCorporateName } from './people-profile-pdf.service';
 import {
   BprRuleConfig,
   BprCandidateResult,
@@ -240,6 +241,30 @@ export class BprService {
   }
 
   /**
+   * Parser tolerante de datas para apuração BPR (ISO YYYY-MM-DD, timestamp ISO completo ou DD/MM/YYYY).
+   */
+  static parseBprDate(raw?: string | null, endOfDay = false): Date | null {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return null;
+
+    const timeSuffix = endOfDay ? 'T23:59:59' : 'T00:00:00';
+    const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+    if (isoMatch) {
+      const d = new Date(`${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}${timeSuffix}`);
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+
+    const brMatch = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(trimmed);
+    if (brMatch) {
+      const d = new Date(`${brMatch[3]}-${brMatch[2]}-${brMatch[1]}${timeSuffix}`);
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+
+    const parsed = new Date(trimmed);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+
+  /**
    * Motor de Cálculo e Apuração Determinística do BPR
    */
   static calculateBpr(
@@ -311,29 +336,43 @@ export class BprService {
         }
       }
 
-      const link = emp.linkType || 'CLT';
-      const isEstagio = link.toLowerCase().includes('estag') ||
-        link.toLowerCase().includes('estág') ||
+      const rawLink = String(emp.linkType || (emp as any).employment_type || '').trim();
+      const rawLinkUpper = rawLink.toUpperCase();
+      const isEstagio = rawLink.toLowerCase().includes('estag') ||
+        rawLink.toLowerCase().includes('estág') ||
         (emp.job_role || '').toLowerCase().includes('estag') ||
         (emp.job_role || '').toLowerCase().includes('estág') ||
         ((emp as any).employment_type || '').toLowerCase().includes('estag') ||
         ((emp as any).employment_type || '').toLowerCase().includes('estág');
+      const isPj = !isEstagio && isPjContractProfile(emp);
+      const isClt = !isPj && !isEstagio;
+      const normalizedLinkType = isEstagio ? 'Estagiário' : (rawLink || (isPj ? 'PJ' : 'CLT'));
 
       if (config.linkTypesFilter.length > 0) {
-        const matchesLink = config.linkTypesFilter.includes(link) ||
-          (config.linkTypesFilter.includes('Estagiário') && isEstagio) ||
-          (config.linkTypesFilter.includes('CLT') && (link === 'CLT' || isEstagio)) ||
-          (config.linkTypesFilter.includes('Terceirizado') && emp.is_outsourced);
+        const filterUpper = config.linkTypesFilter.map(f => String(f || '').trim().toUpperCase());
+        const matchesLink =
+          filterUpper.includes(rawLinkUpper) ||
+          filterUpper.includes(normalizedLinkType.toUpperCase()) ||
+          ((filterUpper.includes('ESTAGIÁRIO') || filterUpper.includes('ESTAGIARIO')) && isEstagio) ||
+          (filterUpper.includes('CLT') && (isClt || isEstagio)) ||
+          (filterUpper.includes('PJ') && isPj) ||
+          (filterUpper.includes('TERCEIRIZADO') && Boolean(emp.is_outsourced));
         if (!matchesLink) return;
       }
 
       // 2. Análise de Datas Real (NÃO usar contract_expiry_date como data de rescisão)
-      const startDateStr = emp.start_date;
-      const startDate = startDateStr ? new Date(`${startDateStr}T00:00:00`) : null;
+      const statusNorm = String(emp.status || 'Ativo')
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
 
-      // Data real de desligamento (apenas se realmente foi desligado)
-      const realResignationDateStr = emp.resignation_date || (emp as any).status_end_date;
-      const realResignationDate = realResignationDateStr ? new Date(`${realResignationDateStr}T23:59:59`) : null;
+      const startDateStr = emp.start_date;
+      const startDate = this.parseBprDate(startDateStr, false);
+
+      // Data real de desligamento (ignora status_end_date se colaborador estiver em férias)
+      const realResignationDateStr = emp.resignation_date || (statusNorm === 'ferias' ? undefined : (emp as any).status_end_date);
+      const realResignationDate = this.parseBprDate(realResignationDateStr, true);
 
       // Admissão antes ou no início do ciclo
       const admittedBeforeOrAtCycleStart = startDate ? startDate <= cycleStart : true;
@@ -342,7 +381,7 @@ export class BprService {
       const activeThroughoutCycle = realResignationDate ? realResignationDate >= cycleEnd : true;
 
       // Ativo na data de pagamento (inclusive)
-      const isStatusActive = emp.status === 'Ativo' || emp.status === 'Férias';
+      const isStatusActive = statusNorm === '' || statusNorm === 'ativo' || statusNorm === 'ferias';
       const activeAtPaymentDate = realResignationDate
         ? realResignationDate >= paymentDate
         : isStatusActive;
@@ -422,7 +461,7 @@ export class BprService {
 
       // Histórico financeiro recebido no período de apuração do BPR (Custo Histórico People)
       const empPeriodCosts = periodCostsByEmployeeId.get(emp.id) || [];
-      const linkUpper = String(link || (emp as Employee & { employment_type?: string }).employment_type || '').toUpperCase();
+      const linkUpper = normalizedLinkType.toUpperCase();
       const monthTotals = new Map<string, number>();
       empPeriodCosts.forEach(mc => {
         const comp = (mc.competencia || '').slice(0, 7);
@@ -447,12 +486,12 @@ export class BprService {
       const candidateResult: BprCandidateResult = {
         employeeId: emp.id,
         name: emp.name,
-        corporateName: emp.corporate_name,
-        responsibleName: emp.responsible_name,
+        corporateName: isPj ? (cleanContractorCorporateName(emp.corporate_name) || undefined) : undefined,
+        responsibleName: isPj ? emp.responsible_name : undefined,
         company: emp.company || 'MarBR',
         department: emp.department || 'Geral',
         jobRole: emp.job_role || (isEstagio ? 'Estagiário' : 'Colaborador'),
-        linkType: isEstagio ? 'Estagiário' : link,
+        linkType: normalizedLinkType,
         isOutsourced: Boolean(emp.is_outsourced),
         camada,
         camadaLabel,

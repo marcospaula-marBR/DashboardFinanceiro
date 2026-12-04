@@ -12,6 +12,7 @@ import {
   UserCheck,
   Scale,
   LayoutGrid,
+  Award,
 } from 'lucide-react';
 import {
   PEOPLE_DOMAIN_METADATA,
@@ -26,6 +27,7 @@ interface PeopleDomainSubmenuGateProps {
   counts: PeopleSubmenuCounts;
   isLoading: boolean;
   onSelectScope: (scope: PeopleDomainScope) => void;
+  onOpenBpr?: () => void;
 }
 
 export function PeopleDomainSubmenuGate({
@@ -33,6 +35,7 @@ export function PeopleDomainSubmenuGate({
   counts,
   isLoading,
   onSelectScope,
+  onOpenBpr,
 }: PeopleDomainSubmenuGateProps) {
   const rhMeta = PEOPLE_DOMAIN_METADATA.rh_clt;
   const pjMeta = PEOPLE_DOMAIN_METADATA.juridico_pj;
@@ -60,6 +63,17 @@ export function PeopleDomainSubmenuGate({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {onOpenBpr && policy.allowedScopes.length > 0 && (
+            <button
+              type="button"
+              onClick={onOpenBpr}
+              className="min-h-[44px] flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-400/80 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 text-xs font-black uppercase shadow-xs transition-all active:scale-95 cursor-pointer"
+              title="Abrir simulador e apuração do BPR consolidando os escopos permitidos"
+            >
+              <Award size={15} />
+              <span>BPR (Bônus)</span>
+            </button>
+          )}
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-black uppercase text-slate-700">
             <ShieldCheck size={13} className="text-emerald-600" />
             <span>RBAC: {policy.role.toUpperCase()}</span>
@@ -230,6 +244,35 @@ export function PeopleDomainSubmenuGate({
             </section>
           )}
         </div>
+
+        {onOpenBpr && policy.allowedScopes.length > 0 && (
+          <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-start sm:items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0 shadow-xs">
+                <Award size={20} />
+              </div>
+              <div className="min-w-0">
+                <strong className="text-sm font-black text-slate-900 block">
+                  Simulador &amp; Apuração BPR (Bônus por Participação nos Resultados)
+                </strong>
+                <span className="text-xs text-slate-600 block mt-0.5">
+                  {policy.canViewCltEstagio && policy.canViewPj
+                    ? `Consolida automaticamente todos os escopos permitidos (${isLoading ? '—' : (counts.rhClt?.active ?? 0)} CLT/Estágio ativos + ${isLoading ? '—' : (counts.juridicoPj?.active ?? 0)} PJ/MEI ativos).`
+                    : 'Consolida exclusivamente os registros permitidos pelo seu perfil RBAC.'}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenBpr}
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shrink-0 shadow-xs transition-all active:scale-95 cursor-pointer"
+            >
+              <Award size={15} />
+              <span>Abrir BPR Consolidado</span>
+              <ChevronRight size={15} />
+            </button>
+          </div>
+        )}
       </main>
 
       <footer className="py-5 px-6 border-t border-slate-200 bg-white text-center text-xs text-slate-400">

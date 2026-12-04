@@ -53,6 +53,7 @@ import {
   canAccessEmployee,
   coerceAllowedPeopleScope,
   computePeopleSubmenuCounts,
+  filterEmployeesByAllowedScopes,
   filterEmployeesByDomainScope,
   filterMonthlyCostsByScopedEmployees,
   getEmployeeDomainScope,
@@ -299,6 +300,16 @@ export default function PeoplePage() {
   const scopedMonthlyCosts = useMemo(
     () => filterMonthlyCostsByScopedEmployees(monthlyCosts, scopedEmployees),
     [monthlyCosts, scopedEmployees]
+  );
+
+  const bprEmployees = useMemo(
+    () => filterEmployeesByAllowedScopes(employees, scopePolicy),
+    [employees, scopePolicy]
+  );
+
+  const bprMonthlyCosts = useMemo(
+    () => filterMonthlyCostsByScopedEmployees(monthlyCosts, bprEmployees),
+    [monthlyCosts, bprEmployees]
   );
 
   useEffect(() => {
@@ -965,12 +976,22 @@ export default function PeoplePage() {
 
   if (!activeScope) {
     return (
-      <PeopleDomainSubmenuGate
-        policy={scopePolicy}
-        counts={submenuCounts}
-        isLoading={isLoadingEmployees}
-        onSelectScope={handleSelectDomainScope}
-      />
+      <>
+        <PeopleDomainSubmenuGate
+          policy={scopePolicy}
+          counts={submenuCounts}
+          isLoading={isLoadingEmployees}
+          onSelectScope={handleSelectDomainScope}
+          onOpenBpr={() => setIsBprModalOpen(true)}
+        />
+        <BprCockpitModal
+          isOpen={isBprModalOpen}
+          onClose={() => setIsBprModalOpen(false)}
+          employees={bprEmployees}
+          monthlyCosts={bprMonthlyCosts}
+          scopePolicy={scopePolicy}
+        />
+      </>
     );
   }
 
@@ -2924,8 +2945,9 @@ export default function PeoplePage() {
       <BprCockpitModal
         isOpen={isBprModalOpen}
         onClose={() => setIsBprModalOpen(false)}
-        employees={scopedEmployees}
-        monthlyCosts={scopedMonthlyCosts}
+        employees={bprEmployees}
+        monthlyCosts={bprMonthlyCosts}
+        scopePolicy={scopePolicy}
       />
 
       <CompetenciasCostsListModal

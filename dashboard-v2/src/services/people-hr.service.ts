@@ -549,7 +549,14 @@ export const PeopleHRService = {
           return isPj ? formatPjRole(emp.job_role) : emp.job_role;
         })(),
         start_date: emp.start_date,
-        resignation_date: emp.resignation_date || (emp as any).resignation_date || emp.status_end_date,
+        resignation_date: (() => {
+          const isVacationStatus = String(emp.status || '')
+            .trim()
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '') === 'ferias';
+          return emp.resignation_date || (emp as any).resignation_date || (isVacationStatus ? undefined : emp.status_end_date);
+        })(),
         status_start_date: emp.status_start_date,
         status_end_date: emp.status_end_date || emp.resignation_date || (emp as any).resignation_date,
         linkedin_url: emp.linkedin_url,

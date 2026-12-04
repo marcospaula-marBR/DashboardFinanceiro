@@ -59,6 +59,7 @@ const {
   getEmployeeDomainScope,
   canAccessEmployee,
   filterEmployeesByDomainScope,
+  filterEmployeesByAllowedScopes,
   filterMonthlyCostsByScopedEmployees,
   computePeopleSubmenuCounts,
 } = accessSvc;
@@ -176,4 +177,39 @@ assert.strictEqual(jurCounts.rhClt, null, 'Submenu Jurídico não deve receber s
 assert.deepStrictEqual(plain(jurCounts.juridicoPj), { total: 3, active: 2, meiActive: 1, otherPjActive: 1 });
 console.log('✓ 5. Contadores do Submenu e ocultação de escopo proibido validados');
 
-console.log('\nTodos os 5 blocos de teste People Access Scope passaram com sucesso!');
+// 6. Base consolidada RBAC para o simulador BPR (filterEmployeesByAllowedScopes)
+const bprAdminEmployees = filterEmployeesByAllowedScopes(sampleDataset, adminPolicy);
+assert.deepStrictEqual(
+  plain(bprAdminEmployees.map(e => e.id)),
+  ['clt-1', 'clt-2', 'est-1', 'pj-mei-1', 'pj-simples-1', 'pj-lp-1'],
+  'Admin no BPR recebe ambos escopos (CLT + Estágio + PJ/MEI) mesmo estando no Submenu ou em apenas uma aba'
+);
+assert.deepStrictEqual(
+  plain(filterMonthlyCostsByScopedEmployees(sampleCosts, bprAdminEmployees).map(c => c.id)),
+  ['m1', 'm2', 'm3', 'm4']
+);
+
+const bprRhEmployees = filterEmployeesByAllowedScopes(sampleDataset, rhPolicy);
+assert.deepStrictEqual(
+  plain(bprRhEmployees.map(e => e.id)),
+  ['clt-1', 'clt-2', 'est-1'],
+  'Perfil RH no BPR recebe apenas CLT + Estágio sem vazamento de PJ'
+);
+assert.deepStrictEqual(
+  plain(filterMonthlyCostsByScopedEmployees(sampleCosts, bprRhEmployees).map(c => c.id)),
+  ['m1', 'm2']
+);
+
+const bprJurEmployees = filterEmployeesByAllowedScopes(sampleDataset, jurPolicy);
+assert.deepStrictEqual(
+  plain(bprJurEmployees.map(e => e.id)),
+  ['pj-mei-1', 'pj-simples-1', 'pj-lp-1'],
+  'Perfil Jurídico no BPR recebe apenas PJ/MEI sem vazamento de CLT'
+);
+assert.deepStrictEqual(
+  plain(filterMonthlyCostsByScopedEmployees(sampleCosts, bprJurEmployees).map(c => c.id)),
+  ['m3', 'm4']
+);
+console.log('✓ 6. Base consolidada RBAC do BPR (admin CLT+Estágio+PJ, rh CLT+Estágio, juridico PJ) validada');
+
+console.log('\nTodos os 6 blocos de teste People Access Scope passaram com sucesso!');

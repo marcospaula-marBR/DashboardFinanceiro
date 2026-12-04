@@ -20,6 +20,8 @@ import {
 import { BprService } from "@/services/bpr.service";
 import { BprPdfService, ScenarioComparisonItem, BprPdfMeta } from "@/services/bpr-pdf.service";
 import { formatCurrency } from "@/services/loans.service";
+import type { PeopleScopePolicy } from "@/services/people-access-scope.service";
+import { isPjContractProfile } from "@/services/people-profile-pdf.service";
 import { 
   Award, X, CheckCircle2, AlertTriangle,
   DollarSign, FileText, Printer, Download, Save, FileUp, Sparkles, 
@@ -32,13 +34,23 @@ interface BprCockpitModalProps {
   onClose: () => void;
   employees: Employee[];
   monthlyCosts?: MonthlyCost[];
+  scopePolicy?: PeopleScopePolicy;
 }
+
+const isCandidatePj = (c: { linkType?: string; corporateName?: string }): boolean => {
+  const linkUpper = String(c.linkType || '').toUpperCase();
+  if (linkUpper.includes('CLT') || linkUpper.includes('ESTAG') || linkUpper.includes('ESTÁG')) {
+    return false;
+  }
+  return linkUpper.includes('PJ') || linkUpper.includes('MEI') || Boolean(c.corporateName);
+};
 
 export function BprCockpitModal({
   isOpen,
   onClose,
   employees,
-  monthlyCosts = []
+  monthlyCosts = [],
+  scopePolicy
 }: BprCockpitModalProps) {
   // Configuração Base do BPR
   const [config, setConfig] = useState<BprRuleConfig>(() => {
@@ -117,13 +129,45 @@ export function BprCockpitModal({
   const [cloneTierSplits, setCloneTierSplits] = useState<{ E: number; T: number; O: number }>({ E: 30, T: 40, O: 30 });
   const [cloneTierAmounts, setCloneTierAmounts] = useState<{ E: number; T: number; O: number }>({ E: 0, T: 0, O: 0 });
 
-  // Carrega cenários salvos ao abrir o modal
+  // Carrega cenários salvos ao abrir o modal e sanitiza filtros incompatíveis com o escopo RBAC
   useEffect(() => {
     if (isOpen) {
       setSavedScenarios(BprService.loadSavedScenarios());
       setStatusFilter('eligible'); // Garante foco em elegíveis ao abrir
+      if (scopePolicy) {
+        setConfig(prev => {
+          const current = prev.linkTypesFilter || [];
+          if (current.length === 0) return prev;
+          const sanitized = current.filter(lk => {
+            const up = lk.toUpperCase();
+            if ((up === 'CLT' || up.includes('ESTAG') || up.includes('ESTÁG')) && !scopePolicy.canViewCltEstagio) {
+              return false;
+            }
+            if ((up === 'PJ' || up === 'MEI' || up.includes('TERCEIR')) && !scopePolicy.canViewPj) {
+              return false;
+            }
+            return true;
+          });
+          return sanitized.length === current.length ? prev : { ...prev, linkTypesFilter: sanitized };
+        });
+      }
     }
-  }, [isOpen]);
+  }, [isOpen, scopePolicy]);
+
+  const baseComposition = useMemo(() => {
+    let cltEstagio = 0;
+    let pj = 0;
+    employees.forEach(e => {
+      const nameUpper = (e.name || '').toUpperCase();
+      const corpUpper = (e.corporate_name || '').toUpperCase();
+      if (!e.name || nameUpper.includes('SYSTEM_GLOBAL') || corpUpper.includes('SYSTEM_GLOBAL') || e.id === '__SYSTEM_GLOBAL_CONFIG__') {
+        return;
+      }
+      if (isPjContractProfile(e)) pj += 1;
+      else cltEstagio += 1;
+    });
+    return { cltEstagio, pj };
+  }, [employees]);
 
   // Seletor de Empresas e Vínculos
   const availableCompanies = useMemo(() => {
@@ -521,7 +565,7 @@ export function BprCockpitModal({
         return true;
       })
       .map(c => {
-        const isPJ = c.linkType === 'PJ' || c.linkType === 'MEI' || Boolean(c.corporateName);
+        const isPJ = isCandidatePj(c);
         const primary = isPJ ? (c.corporateName || c.name) : c.name;
         const resp = isPJ && c.responsibleName && c.responsibleName !== primary ? ` (${c.responsibleName})` : '';
         return { id: c.employeeId, label: `${primary}${resp}` };
@@ -1094,12 +1138,19 @@ export function BprCockpitModal({
               <Award size={24} />
             </div>
             <div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <h2 className="text-xl font-black text-slate-900 tracking-tight uppercase">
                   BPR — Bônus por Participação nos Resultados
                 </h2>
                 <span className="bg-amber-50 text-amber-600 border border-amber-200 text-[11px] font-black px-2.5 py-0.5 rounded-full uppercase tracking-wider">
                   Semestral &amp; Rateio por Camada
+                </span>
+                <span className="bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-bold px-2.5 py-0.5 rounded-full">
+                  {scopePolicy && !scopePolicy.canViewPj
+                    ? `Base RBAC: Somente RH (${baseComposition.cltEstagio} CLT/Estágio)`
+                    : scopePolicy && !scopePolicy.canViewCltEstagio
+                      ? `Base RBAC: Somente Jurídico (${baseComposition.pj} PJ)`
+                      : `Base: ${baseComposition.cltEstagio} CLT/Estágio · ${baseComposition.pj} PJ`}
                 </span>
               </div>
               <p className="text-sm text-slate-500 mt-0.5">
@@ -1357,14 +1408,21 @@ export function BprCockpitModal({
                   >
                     Ambos (Todos)
                   </button>
-                  {['CLT', 'PJ', 'Estagiário', 'Terceirizado'].map(lk => {
+                  {['CLT', 'PJ', 'Estagiário', 'Terceirizado']
+                    .filter(lk => {
+                      if (!scopePolicy) return true;
+                      if ((lk === 'CLT' || lk === 'Estagiário') && !scopePolicy.canViewCltEstagio) return false;
+                      if ((lk === 'PJ' || lk === 'Terceirizado') && !scopePolicy.canViewPj) return false;
+                      return true;
+                    })
+                    .map(lk => {
                     const isSelected = config.linkTypesFilter.includes(lk);
                     return (
                       <button
                         key={lk}
                         type="button"
                         onClick={() => handleToggleLinkType(lk)}
-                        className={`px-3.5 py-1.5 rounded-xl text-sm font-black transition-all flex items-center gap-1.5 ${
+                        className={`px-3.5 py-1.5 rounded-xl text-sm font-black transition-all flex items-center gap-1.5 cursor-pointer ${
                           isSelected 
                             ? 'bg-indigo-50 text-indigo-700 border border-indigo-300' 
                             : 'bg-slate-100 text-slate-500 border border-slate-200 hover:text-slate-800'
@@ -1376,6 +1434,21 @@ export function BprCockpitModal({
                     );
                   })}
                 </div>
+
+                {config.linkTypesFilter.length > 0 && (scopePolicy?.canViewCltEstagio ?? true) && !config.linkTypesFilter.includes('CLT') && baseComposition.cltEstagio > 0 && (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    <span>
+                      Filtro de vínculo ocultando <strong>{baseComposition.cltEstagio}</strong> CLT/Estágio (exibindo somente {config.linkTypesFilter.join(', ')}).
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setConfig(prev => ({ ...prev, linkTypesFilter: [] }))}
+                      className="min-h-[36px] px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-black transition-all cursor-pointer shrink-0"
+                    >
+                      Incluir Todos (CLT + PJ)
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -2544,7 +2617,7 @@ export function BprCockpitModal({
                   </tr>
                 ) : (
                   displayedCandidates.map(c => {
-                    const isPJ = c.linkType === 'PJ' || c.linkType === 'MEI' || Boolean(c.corporateName);
+                    const isPJ = isCandidatePj(c);
                     const displayName = isPJ ? (c.corporateName || c.name) : c.name;
                     const respName = isPJ ? (c.responsibleName || c.name) : undefined;
                     const isExcluded = (config.manuallyExcludedEmployeeIds || []).includes(c.employeeId);
