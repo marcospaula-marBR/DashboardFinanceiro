@@ -1,0 +1,374 @@
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const ts = require('typescript');
+
+function loadProfilePdfService() {
+  const filePath = path.resolve(__dirname, '../src/services/people-profile-pdf.service.ts');
+  const source = fs.readFileSync(filePath, 'utf8');
+  const transpiled = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      esModuleInterop: true,
+    },
+  });
+
+  const mod = { exports: {} };
+  const sandbox = {
+    module: mod,
+    exports: mod.exports,
+    require,
+    console,
+    Intl,
+    Date,
+    Math,
+    Number,
+    String,
+    Set,
+    Array,
+    Object,
+    parseInt,
+    Boolean,
+  };
+  vm.runInNewContext(transpiled.outputText, sandbox, { filename: filePath });
+  return mod.exports;
+}
+
+const svc = loadProfilePdfService();
+const {
+  isPjContractProfile,
+  resolveProfilePdfIdentity,
+  buildSingleProfileAuditPdfHtml,
+  buildSingleProfileFullPdfHtml,
+  buildBatchProfilesFullPdfHtml,
+} = svc;
+
+console.log('=== TESTES UNITÁRIOS: PEOPLE PDF PJ (RAZÃO SOCIAL, SEM FOTO, RESPONSÁVEL LEGAL) ===\n');
+
+const samplePjMei = {
+  id: 'pj-mei-1',
+  name: 'Carlos Eduardo Oliveira',
+  responsible_name: 'Carlos Eduardo Oliveira',
+  responsible_cpf: '111.222.333-44',
+  responsible_rg: '12.345.678-9',
+  corporate_name: '55.123.456 OLIVEIRA TECH SERVICOS',
+  pj_type: '55.123.456/0001-80',
+  linkType: 'MEI',
+  tax_regime: 'MEI',
+  company: 'MarBR',
+  job_role: 'Suporte Técnico Especializado',
+  department: 'Tecnologia',
+  camada: 'Tático',
+  nivel: 'II',
+  grau: 'Intermediário',
+  avatar: 'https://cdn.example.com/photos/carlos-mei.jpg',
+  photo_url: 'https://cdn.example.com/photos/carlos-mei.jpg',
+  email: 'carlos.pessoal@gmail.com',
+  email_professional: 'contato@oliveiratech.com.br',
+  phone: '(11) 98888-1111',
+  phone_professional: '(11) 3000-2222',
+  zip_code: '01310-100',
+  street: 'Rua Residencial Flores',
+  number: '120',
+  neighborhood: 'Bela Vista',
+  city: 'São Paulo',
+  state: 'SP',
+  cnpj_zip_code: '04543-011',
+  cnpj_street: 'Av. Comercial Paulista',
+  cnpj_number: '900',
+  cnpj_neighborhood: 'Itaim Bibi',
+  cnpj_city: 'São Paulo',
+  cnpj_state: 'SP',
+  pix_key: '55.123.456/0001-80',
+  remuneration_fixed: 4500,
+  start_date: '2025-02-01',
+  status: 'Ativo',
+};
+
+const samplePjLucroPresumido = {
+  id: 'pj-lp-1',
+  name: 'Mariana Costa Ferreira',
+  document_id: '222.333.444-55',
+  document_rg: '44.555.666-0',
+  corporate_name: 'FERREIRA CONSULTORIA EMPRESARIAL LTDA',
+  pj_type: '22.333.444/0001-99',
+  linkType: 'PJ',
+  tax_regime: 'Lucro Presumido',
+  company: 'DZM',
+  job_role: 'Consultoria de Processos',
+  department: 'Operações',
+  avatar: 'https://cdn.example.com/photos/mariana-lp.jpg',
+  email: 'mariana.pessoal@hotmail.com',
+  email_professional: 'mariana@ferreiraconsultoria.com.br',
+  remuneration_fixed: 9200,
+  start_date: '2024-08-10',
+  status: 'Ativo',
+};
+
+const sampleClt = {
+  id: 'clt-1',
+  name: 'Bruno Viana de Sousa',
+  corporate_name: 'D.Z.M. LTDA',
+  linkType: 'CLT',
+  document_id: '456.671.868-96',
+  document_rg: '99.888.777-1',
+  company: 'DZM',
+  job_role: 'Oficial de Serviços Gerais',
+  department: 'Operações',
+  avatar: 'https://cdn.example.com/photos/bruno-clt.jpg',
+  email: 'bruno@empresa.com.br',
+  remuneration_fixed: 2100,
+  start_date: '2024-03-10',
+  status: 'Ativo',
+};
+
+const sampleEstagio = {
+  id: 'est-1',
+  name: 'Gustavo Dias de Oliveira',
+  linkType: 'Estagiário',
+  document_id: '527.562.338-00',
+  company: 'DZM',
+  job_role: 'Estagiário Administrativo',
+  department: 'Administrativo',
+  photo_url: 'https://cdn.example.com/photos/gustavo-est.jpg',
+  remuneration_fixed: 1000,
+  start_date: '2026-01-15',
+  status: 'Ativo',
+};
+
+const sampleCostsPj = [
+  {
+    id: 'c1',
+    employee_id: 'pj-mei-1',
+    competencia: '2026-10-01',
+    vinculo_tipo: 'MEI',
+    valor_fixo: 4500,
+    valor_bonus: 500,
+    valor_comissao: 0,
+    valor_ajuda_custo: 200,
+    valor_descontos: 0,
+    valor_liquido: 5200,
+    origem: 'omie_pj_sync',
+    observacao: 'NF 104 emitida normalmente',
+  },
+];
+
+const sampleTotalsPj = {
+  fixed: 4500,
+  bonus: 500,
+  comissao: 0,
+  horaExtra: 0,
+  adicionalNot: 0,
+  vr: 0,
+  vt: 0,
+  cesta: 0,
+  ajudaCusto: 200,
+  beneficios: 200,
+  incentivos: 0,
+  adiantamento: 0,
+  decimo: 0,
+  ferias: 0,
+  rescisao: 0,
+  descontos: 0,
+  fgts: 0,
+  inss: 0,
+  irrf: 0,
+  liquido: 5200,
+  realCost: 5200,
+};
+
+function extractHeaderHtml(fullHtml) {
+  const match = fullHtml.match(/<div class="header[^"]*">([\s\S]*?)<\/div>\s*(?=<!--|<div|<\/body>)/);
+  assert(match, 'Bloco .header não encontrado no HTML');
+  return match[1];
+}
+
+// 1. Detecção de qualquer regime PJ vs CLT/Estágio
+assert.strictEqual(isPjContractProfile(samplePjMei), true, 'MEI deve ser classificado como PJ');
+assert.strictEqual(isPjContractProfile(samplePjLucroPresumido), true, 'PJ Lucro Presumido deve ser classificado como PJ');
+assert.strictEqual(isPjContractProfile({ linkType: 'Simples Nacional' }), true, 'Simples Nacional deve ser PJ');
+assert.strictEqual(isPjContractProfile({ linkType: 'Lucro Real' }), true, 'Lucro Real deve ser PJ');
+assert.strictEqual(isPjContractProfile({ tax_regime: 'Lucro Presumido' }), true, 'tax_regime Lucro Presumido deve ser PJ');
+assert.strictEqual(isPjContractProfile({ relationshipNature: 'PJ-Simples' }), true, 'relationshipNature PJ-Simples deve ser PJ');
+assert.strictEqual(isPjContractProfile({ entityType: 'legal_entity' }), true, 'entityType legal_entity deve ser PJ');
+assert.strictEqual(isPjContractProfile({ is_outsourced: true }), true, 'is_outsourced true deve ser PJ');
+assert.strictEqual(isPjContractProfile(sampleClt), false, 'CLT mesmo com corporate_name D.Z.M. LTDA não deve ser PJ');
+assert.strictEqual(isPjContractProfile(sampleEstagio), false, 'Estagiário não deve ser PJ');
+console.log('✓ 1. Classificação PJ abrangente (MEI, Simples, Lucro Presumido/Real, CLT, Estágio) validada');
+
+// 2. Identidade PDF para PJ (MEI e Lucro Presumido) vs CLT/Estágio
+const idMei = resolveProfilePdfIdentity(samplePjMei);
+assert.strictEqual(idMei.isPJ, true);
+assert.strictEqual(idMei.showPhoto, false, 'PJ MEI não pode exibir foto');
+assert.strictEqual(idMei.photoUrl, null, 'photoUrl de PJ deve ser null');
+assert.strictEqual(idMei.headerTitle, '55.123.456 OLIVEIRA TECH SERVICOS');
+assert.strictEqual(idMei.regimeLabel, 'PJ • MEI');
+assert.strictEqual(idMei.legalRepresentative.name, 'Carlos Eduardo Oliveira');
+assert.strictEqual(idMei.legalRepresentative.cpf, '111.222.333-44');
+
+const idLp = resolveProfilePdfIdentity(samplePjLucroPresumido);
+assert.strictEqual(idLp.isPJ, true);
+assert.strictEqual(idLp.showPhoto, false, 'PJ Lucro Presumido não pode exibir foto');
+assert.strictEqual(idLp.headerTitle, 'FERREIRA CONSULTORIA EMPRESARIAL LTDA');
+assert.strictEqual(idLp.regimeLabel, 'PJ • Lucro Presumido');
+assert.strictEqual(idLp.legalRepresentative.name, 'Mariana Costa Ferreira');
+assert.strictEqual(idLp.legalRepresentative.cpf, '222.333.444-55');
+assert.strictEqual(idLp.legalRepresentative.rg, '44.555.666-0');
+
+const idClt = resolveProfilePdfIdentity(sampleClt);
+assert.strictEqual(idClt.isPJ, false);
+assert.strictEqual(idClt.showPhoto, true, 'CLT com avatar deve exibir foto');
+assert.strictEqual(idClt.headerTitle, 'Bruno Viana de Sousa');
+console.log('✓ 2. Resolução de identidade PDF (Razão Social, remoção de foto e Responsável Legal) validada');
+
+// 3. PDF Ficha Completa PJ (MEI e Lucro Presumido): Cabeçalho = Razão Social, ZERO foto, dados pessoais só em Responsável Legal pelo CNPJ
+const fullHtmlLp = buildSingleProfileFullPdfHtml({
+  profile: samplePjLucroPresumido,
+  history: [],
+  sortedCosts: sampleCostsPj,
+  costTotals: sampleTotalsPj,
+  loanSummary: null,
+  previousProfile: null,
+  isUnifiedExport: false,
+  remBrutoLabel: 'Valor Contrato',
+  options: {
+    includePersonal: true,
+    includeContractual: true,
+    includeAddressContact: true,
+    includeBanking: true,
+    includeRemuneration: true,
+    includeTrajectory: false,
+    includeCostsHistory: true,
+    includeCostsChart: true,
+  },
+  companyLogoUrl: 'https://cdn.example.com/logos/dzm.png',
+  generatedAt: new Date('2026-12-04T10:00:00Z'),
+});
+
+assert(fullHtmlLp.includes('<title>Ficha do Prestador (PJ) — FERREIRA CONSULTORIA EMPRESARIAL LTDA</title>'), 'Título do PDF deve usar Razão Social');
+assert(!fullHtmlLp.includes('mariana-lp.jpg'), 'HTML do PDF PJ não deve conter foto pessoal do contratado');
+const headerLp = extractHeaderHtml(fullHtmlLp);
+assert(headerLp.includes('FERREIRA CONSULTORIA EMPRESARIAL LTDA'), 'Cabeçalho deve conter a Razão Social');
+assert(headerLp.includes('22.333.444/0001-99'), 'Cabeçalho deve conter o CNPJ');
+assert(!headerLp.includes('Mariana Costa Ferreira'), 'Cabeçalho PJ não deve exibir nome pessoal do titular');
+assert(!headerLp.includes('border-radius: 50%'), 'Cabeçalho PJ não deve conter imagem circular de perfil');
+assert(fullHtmlLp.includes('Responsável Legal pelo CNPJ'), 'Corpo do PDF deve identificar dados pessoais exclusivamente como Responsável Legal pelo CNPJ');
+assert(fullHtmlLp.includes('Mariana Costa Ferreira'), 'Nome do responsável legal deve constar na seção Responsável Legal pelo CNPJ');
+assert(fullHtmlLp.includes('222.333.444-55'), 'CPF do responsável legal deve constar na seção Responsável Legal pelo CNPJ');
+assert(!fullHtmlLp.includes('Total FGTS Empresa'), 'Ficha PJ não deve exibir bloco CLT de FGTS');
+
+const fullHtmlMei = buildSingleProfileFullPdfHtml({
+  profile: samplePjMei,
+  history: [],
+  sortedCosts: sampleCostsPj,
+  costTotals: sampleTotalsPj,
+  loanSummary: null,
+  previousProfile: null,
+  isUnifiedExport: false,
+  remBrutoLabel: 'Valor Contrato',
+  options: {
+    includePersonal: true,
+    includeContractual: true,
+    includeAddressContact: true,
+    includeBanking: true,
+    includeRemuneration: true,
+    includeTrajectory: false,
+    includeCostsHistory: false,
+    includeCostsChart: false,
+  },
+  companyLogoUrl: 'https://cdn.example.com/logos/marbr.png',
+});
+assert(!fullHtmlMei.includes('carlos-mei.jpg'), 'HTML MEI não deve conter URL da foto');
+assert(!extractHeaderHtml(fullHtmlMei).includes('Carlos Eduardo Oliveira'), 'Cabeçalho MEI não deve conter nome pessoal');
+assert(fullHtmlMei.includes('Av. Comercial Paulista, 900 - Itaim Bibi - São Paulo/SP'), 'Endereço do CNPJ deve constar nos dados comerciais');
+assert(fullHtmlMei.includes('Contatos e Endereço do Responsável Legal pelo CNPJ'), 'Endereço/contatos pessoais devem ficar sob Responsável Legal pelo CNPJ');
+assert(fullHtmlMei.includes('Rua Residencial Flores, 120 - Bela Vista - São Paulo/SP'), 'Endereço residencial deve ficar dentro do bloco do Responsável Legal');
+console.log('✓ 3. Ficha Completa PJ (MEI e Lucro Presumido) validada');
+
+// 4. PDF Auditoria PJ
+const auditHtmlPj = buildSingleProfileAuditPdfHtml({
+  profile: samplePjMei,
+  sortedCosts: sampleCostsPj,
+  costTotals: sampleTotalsPj,
+  includeCostsChart: true,
+  companyLogoUrl: 'https://cdn.example.com/logos/marbr.png',
+  generatedAt: new Date('2026-12-04T10:00:00Z'),
+});
+assert(!auditHtmlPj.includes('carlos-mei.jpg'), 'Auditoria PJ não deve incluir foto');
+const auditHeaderPj = extractHeaderHtml(auditHtmlPj);
+assert(auditHeaderPj.includes('55.123.456 OLIVEIRA TECH SERVICOS'), 'Cabeçalho de auditoria PJ deve exibir Razão Social');
+assert(!auditHeaderPj.includes('Carlos Eduardo Oliveira'), 'Cabeçalho de auditoria PJ não deve exibir nome pessoal');
+assert(auditHtmlPj.includes('Responsável Legal pelo CNPJ'), 'Auditoria PJ deve exibir card Responsável Legal pelo CNPJ');
+assert(auditHtmlPj.includes('Carlos Eduardo Oliveira') && auditHtmlPj.includes('111.222.333-44'));
+console.log('✓ 4. PDF de Auditoria PJ validado');
+
+// 5. Lote de Fichas (Batch) misto: CLT + MEI + PJ Lucro Presumido
+const batchHtml = buildBatchProfilesFullPdfHtml({
+  employees: [sampleClt, samplePjMei, samplePjLucroPresumido, sampleEstagio],
+  allMonthlyCosts: sampleCostsPj,
+  options: {
+    includePersonal: true,
+    includeContractual: true,
+    includeAddressContact: true,
+    includeBanking: true,
+    includeRemuneration: true,
+    includeCostsHistory: true,
+  },
+  getCompanyLogoUrl: () => 'https://cdn.example.com/logos/marbr.png',
+});
+assert(batchHtml.includes('bruno-clt.jpg'), 'Lote deve manter foto para CLT');
+assert(batchHtml.includes('gustavo-est.jpg'), 'Lote deve manter foto para Estagiário');
+assert(!batchHtml.includes('carlos-mei.jpg'), 'Lote não deve incluir foto para MEI');
+assert(!batchHtml.includes('mariana-lp.jpg'), 'Lote não deve incluir foto para PJ Lucro Presumido');
+assert(batchHtml.includes('<h1 style="font-size: 20px; margin: 0; color: #0f172a; font-weight: 800;">Bruno Viana de Sousa</h1>'), 'Lote CLT mantém nome no cabeçalho');
+assert(batchHtml.includes('<h1 style="font-size: 20px; margin: 0; color: #0f172a; font-weight: 800;">55.123.456 OLIVEIRA TECH SERVICOS</h1>'), 'Lote MEI usa Razão Social no cabeçalho');
+assert(batchHtml.includes('<h1 style="font-size: 20px; margin: 0; color: #0f172a; font-weight: 800;">FERREIRA CONSULTORIA EMPRESARIAL LTDA</h1>'), 'Lote PJ usa Razão Social no cabeçalho');
+assert(batchHtml.includes('Responsável Legal pelo CNPJ (Dados Pessoais)'));
+console.log('✓ 5. PDF em Lote Misto (CLT mantém foto; MEI/PJ sem foto e com Razão Social) validado');
+
+// 6. Casos de borda, fallback sem Razão Social, empresa contratante contaminada e proteção XSS
+const pjSemRazao = resolveProfilePdfIdentity({
+  name: 'Pedro Alves',
+  linkType: 'PJ',
+  pj_type: '99.888.777/0001-66',
+  corporate_name: 'D.Z.M. LTDA',
+  avatar: 'https://cdn.example.com/photos/pedro.jpg',
+});
+assert.strictEqual(pjSemRazao.isPJ, true);
+assert.strictEqual(pjSemRazao.showPhoto, false);
+assert.strictEqual(pjSemRazao.headerTitle, 'CNPJ 99.888.777/0001-66', 'Não deve usar razão social da contratante nem expor nome pessoal no cabeçalho');
+
+const xssPjHtml = buildSingleProfileFullPdfHtml({
+  profile: {
+    name: '<script>alert(1)</script> João',
+    corporate_name: 'EMPRESA <img src=x onerror=alert(2)> LTDA',
+    pj_type: '11.111.111/0001-11',
+    linkType: 'PJ',
+  },
+  history: [],
+  sortedCosts: [],
+  costTotals: null,
+  loanSummary: null,
+  previousProfile: null,
+  isUnifiedExport: false,
+  remBrutoLabel: 'Valor Contrato',
+  options: {
+    includePersonal: true,
+    includeContractual: false,
+    includeAddressContact: false,
+    includeBanking: false,
+    includeRemuneration: false,
+    includeTrajectory: false,
+    includeCostsHistory: false,
+    includeCostsChart: false,
+  },
+  companyLogoUrl: null,
+});
+assert(!xssPjHtml.includes('<script>alert(1)</script>'), 'XSS deve ser escapado');
+assert(!xssPjHtml.includes('onerror=alert(2)>'), 'Tag maliciosa na Razão Social deve ser escapada');
+assert(!/violet|purple|#7c3aed|#8b5cf6/i.test(fullHtmlLp + auditHtmlPj + batchHtml), 'Paleta não deve usar violeta/roxo');
+console.log('✓ 6. Fallback seguro sem Razão Social, remoção de contratante, XSS e Purple Ban validados');
+
+console.log('\nTodos os 6 blocos de teste People Profile PDF passaram com sucesso!');

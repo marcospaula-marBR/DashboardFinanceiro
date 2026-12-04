@@ -18,16 +18,10 @@ import {
 } from '@/services/people-headcount-report.service';
 import { getCompanyLogoUrl } from './PeopleBadges';
 import { formatCostOrigem, getCostOrigemBadgeStyle } from './ProfileExportModal';
+import { buildBatchProfilesFullPdfHtml, resolveProfilePdfIdentity } from '@/services/people-profile-pdf.service';
 
 export const getEmployeeDisplayName = (e: { name?: string; corporate_name?: string; linkType?: string; company?: string }) => {
-  const isCltOrEstagio = !e.linkType || e.linkType.toUpperCase().includes('CLT') || e.linkType.toUpperCase().includes('ESTAG');
-  const corp = (e.corporate_name || '').trim();
-  const corpUpper = corp.toUpperCase();
-  const isEmployerCorp = corpUpper.includes('D.Z.M') || corpUpper === 'DZM' || corpUpper.includes('MAR BRASIL') || corpUpper === 'G2';
-  if (isCltOrEstagio || isEmployerCorp || !corp) {
-    return e.name || corp || 'Sem nome';
-  }
-  return corp || e.name || 'Sem nome';
+  return resolveProfilePdfIdentity(e as Partial<Employee>).headerTitle;
 };
 
 export const getEmployeeCamada = (e: Employee): string => {
@@ -695,217 +689,19 @@ export function BatchPdfExportModal({
     }
 
     // MODO 2: FICHAS CADASTRAIS COMPLETAS EM LOTE (1 ficha por página)
-    let batchHtml = `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <title>Fichas de Contratados em Lote (${targetEmployees.length} Registros)</title>
-        <style>
-          @page { size: A4 portrait; margin: 15mm; }
-          body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #1e293b; background: #fff; margin: 0; padding: 0; font-size: 11px; }
-          .page-break { page-break-after: always; }
-          .header { border-bottom: 2px solid #f59e0b; padding-bottom: 12px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; }
-          .section { margin-bottom: 18px; }
-          .section-title { font-size: 12px; font-weight: 800; text-transform: uppercase; color: #0f172a; border-bottom: 1.5px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 10px; }
-          .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-          .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
-          .field { background: #f8fafc; padding: 6px 10px; border-radius: 6px; border: 1px solid #e2e8f0; }
-          .field-label { font-size: 9px; font-weight: 700; color: #64748b; text-transform: uppercase; display: block; }
-          .field-value { font-size: 11px; font-weight: 700; color: #0f172a; margin-top: 2px; }
-          table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 10px; }
-          th { background: #f1f5f9; color: #475569; font-weight: 800; text-transform: uppercase; padding: 6px; border: 1px solid #cbd5e1; text-align: left; }
-          td { padding: 6px; border: 1px solid #e2e8f0; text-align: left; }
-        </style>
-      </head>
-      <body>
-    `;
-
-    targetEmployees.forEach((profile, index) => {
-      const empName = profile.name || 'Contratado';
-      const photoUrl = profile.avatar || (profile as any).photo_url || null;
-      const companyLogoUrl = getCompanyLogoUrl(profile.company);
-      const empCosts = allMonthlyCosts.filter(c => c.employee_id === profile.id);
-
-      const costTotals = empCosts.length > 0 ? empCosts.reduce((acc, c) => {
-        const isCLT = c.vinculo_tipo === 'CLT';
-        const realCost = (c.valor_liquido || 0) + (isCLT ? (c.valor_adiantamento || 0) : 0);
-        acc.fixed += c.valor_fixo || 0;
-        acc.bonus += c.valor_bonus || 0;
-        acc.comissao += c.valor_comissao || 0;
-        acc.horaExtra += c.valor_hora_extra || 0;
-        acc.beneficios += (c.valor_vr || 0) + (c.valor_vt || 0) + (c.valor_cesta || 0) + (c.valor_ajuda_custo || 0);
-        acc.fgts += c.valor_fgts || 0;
-        acc.decimo += c.valor_decimo_terceiro || 0;
-        acc.ferias += c.valor_ferias || 0;
-        acc.descontos += c.valor_descontos || 0;
-        acc.realCost += realCost;
-        return acc;
-      }, { fixed: 0, bonus: 0, comissao: 0, horaExtra: 0, beneficios: 0, fgts: 0, decimo: 0, ferias: 0, descontos: 0, realCost: 0 }) : null;
-
-      batchHtml += `
-        <div class="header">
-          <div style="display: flex; align-items: center; gap: 12px;">
-            ${photoUrl ? `<img src="${photoUrl}" style="width: 56px; height: 56px; border-radius: 50%; object-fit: cover; border: 2px solid #f59e0b;" />` : ''}
-            <div>
-              <h1 style="font-size: 20px; margin: 0; color: #0f172a; font-weight: 800;">${empName}</h1>
-              <p style="margin: 2px 0 0 0; color: #64748b; font-size: 10px; font-weight: 700; text-transform: uppercase;">
-                Ficha Cadastral Executiva • Escopo do Contrato: ${profile.job_role || 'Não informado'}
-              </p>
-              <p style="margin: 2px 0 0 0; color: #334155; font-size: 10px; font-weight: 600;">
-                Empresa: <strong style="color: #b45309;">${profile.company || 'MarBR'}</strong> &nbsp;|&nbsp; Regime: <strong>${profile.linkType || 'CLT'}</strong>
-              </p>
-            </div>
-          </div>
-          <div style="text-align: right; display: flex; flex-direction: column; align-items: flex-end;">
-            ${companyLogoUrl ? `<img src="${companyLogoUrl}" style="max-height: 42px; max-width: 150px; object-fit: contain;" />` : ''}
-            <p style="font-size: 9px; color: #94a3b8; margin: 4px 0 0 0;">Lote ${index + 1} de ${targetEmployees.length}</p>
-          </div>
-        </div>
-      `;
-
-      if (includePersonal) {
-        batchHtml += `
-          <div class="section">
-            <div class="section-title">1. Informações Pessoais & Documentos</div>
-            <div class="grid-3">
-              <div class="field"><span class="field-label">Representante</span><span class="field-value">${profile.name || '-'}</span></div>
-              <div class="field"><span class="field-label">CPF</span><span class="field-value">${profile.document_id || '-'}</span></div>
-              <div class="field"><span class="field-label">RG</span><span class="field-value">${profile.document_rg || '-'}</span></div>
-              <div class="field"><span class="field-label">Razão Social (PJ)</span><span class="field-value">${profile.corporate_name || '-'}</span></div>
-              <div class="field"><span class="field-label">CNPJ</span><span class="field-value">${profile.pj_type || '-'}</span></div>
-              <div class="field"><span class="field-label">Resp. Legal</span><span class="field-value">${profile.responsible_name || '-'}</span></div>
-            </div>
-          </div>
-        `;
-      }
-
-      if (includeContractual) {
-        batchHtml += `
-          <div class="section">
-            <div class="section-title">2. Dados Contratuais & Regime</div>
-            <div class="grid-3">
-              <div class="field"><span class="field-label">Empresa do Regime</span><span class="field-value">${profile.company || '-'}</span></div>
-              <div class="field"><span class="field-label">Tipo de Regime</span><span class="field-value">${profile.linkType || '-'}</span></div>
-              <div class="field"><span class="field-label">Setor / Departamento</span><span class="field-value">${profile.department || '-'}</span></div>
-              <div class="field"><span class="field-label">Escopo do Contrato</span><span class="field-value">${profile.job_role || '-'}</span></div>
-              <div class="field"><span class="field-label">Local de Prestação</span><span class="field-value">${profile.service_location || '-'}</span></div>
-              <div class="field"><span class="field-label">Status</span><span class="field-value">${profile.status || '-'}</span></div>
-            </div>
-          </div>
-        `;
-      }
-
-      if (includeAddressContact) {
-        batchHtml += `
-          <div class="section">
-            <div class="section-title">3. Endereço & Contatos</div>
-            <div class="grid-3">
-              <div class="field"><span class="field-label">E-mail Profissional</span><span class="field-value">${profile.email_professional || profile.email || '-'}</span></div>
-              <div class="field"><span class="field-label">Telefone</span><span class="field-value">${profile.phone_professional || profile.phone || '-'}</span></div>
-              <div class="field"><span class="field-label">Cidade/UF</span><span class="field-value">${profile.city ? profile.city + '/' + (profile.state || '') : '-'}</span></div>
-            </div>
-          </div>
-        `;
-      }
-
-      if (includeBanking) {
-        batchHtml += `
-          <div class="section">
-            <div class="section-title">4. Dados Bancários & Chave PIX</div>
-            <div class="grid-2">
-              <div class="field"><span class="field-label">Chave PIX</span><span class="field-value">${profile.pix_key || '-'}</span></div>
-            </div>
-          </div>
-        `;
-      }
-
-      if (includeRemuneration) {
-        batchHtml += `
-          <div class="section">
-            <div class="section-title">5. Honorários Contratuais</div>
-            <div class="grid-3">
-              <div class="field"><span class="field-label">Valor Contrato</span><span class="field-value">${formatCurrency(profile.remuneration_fixed || profile.remuneration || 0)}</span></div>
-            </div>
-          </div>
-        `;
-      }
-
-      if (includeCostsHistory && costTotals) {
-        const sortedCosts = [...empCosts].sort((a, b) => a.competencia.localeCompare(b.competencia));
-        const isPJ = profile.linkType?.toUpperCase().includes('PJ') || profile.linkType?.toUpperCase().includes('MEI');
-
-        batchHtml += `
-          <div class="section">
-            <div class="section-title">6. Histórico de Custos por Competência e Totalizadores</div>
-            
-            <div style="margin-bottom: 12px; background: #fffdf5; border: 1.5px solid #fef3c7; padding: 10px; border-radius: 8px;">
-              <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;">
-                <div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total Valor Contrato</span><span class="field-value">${formatCurrency(costTotals.fixed)}</span></div>
-                <div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total Bônus</span><span class="field-value">${formatCurrency(costTotals.bonus)}</span></div>
-                <div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total Comissões</span><span class="field-value">${formatCurrency(costTotals.comissao)}</span></div>
-                ${!isPJ ? `<div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total FGTS</span><span class="field-value">${formatCurrency(costTotals.fgts)}</span></div>` : ''}
-                <div class="field" style="border-left: 3px solid #10b981;"><span class="field-label" style="color: #047857;">Média por Competência</span><span class="field-value" style="color: #047857;">${formatCurrency(costTotals.realCost / (empCosts.length || 1))}</span></div>
-                <div class="field" style="border-left: 4px solid #b45309; background: #fef3c7;"><span class="field-label" style="color: #92400e; font-weight:800;">TOTAL ACUMULADO</span><span class="field-value" style="color: #b45309;">${formatCurrency(costTotals.realCost)}</span></div>
-              </div>
-            </div>
-
-            <table>
-              <thead>
-                <tr>
-                  <th>Competência</th>
-                  <th>Regime</th>
-                  <th>Fonte / Origem</th>
-                  <th>Valor Contrato</th>
-                  <th>Bônus</th>
-                  <th>Comissão</th>
-                  ${!isPJ ? '<th>FGTS</th>' : ''}
-                  <th style="text-align: right;">Custo Real</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${sortedCosts.map(c => {
-                  const isCLT = c.vinculo_tipo === 'CLT';
-                  const cReal = (c.valor_liquido || 0) + (isCLT ? (c.valor_adiantamento || 0) : 0);
-                  const badgeOrigem = getCostOrigemBadgeStyle(c.origem);
-                  return `
-                  <tr>
-                    <td><strong>${c.competencia.slice(0, 7)}</strong></td>
-                    <td>${c.vinculo_tipo}</td>
-                    <td>
-                      <span class="badge-source" style="background: ${badgeOrigem.bg}; color: ${badgeOrigem.color}; border: 1px solid ${badgeOrigem.border};">
-                        ${formatCostOrigem(c.origem)}
-                      </span>
-                    </td>
-                    <td>${formatCurrency(c.valor_fixo || 0)}</td>
-                    <td>${formatCurrency(c.valor_bonus || 0)}</td>
-                    <td>${formatCurrency(c.valor_comissao || 0)}</td>
-                    ${!isPJ ? '<td>' + formatCurrency(c.valor_fgts || 0) + '</td>' : ''}
-                    <td style="text-align: right; font-weight: 700; color: #b45309;">${formatCurrency(cReal)}</td>
-                  </tr>
-                  `;
-                }).join('')}
-              </tbody>
-            </table>
-          </div>
-        `;
-      }
-
-      if (index < targetEmployees.length - 1) {
-        batchHtml += `<div class="page-break"></div>`;
-      }
+    const batchHtml = buildBatchProfilesFullPdfHtml({
+      employees: targetEmployees,
+      allMonthlyCosts,
+      options: {
+        includePersonal,
+        includeContractual,
+        includeAddressContact,
+        includeBanking,
+        includeRemuneration,
+        includeCostsHistory,
+      },
+      getCompanyLogoUrl,
     });
-
-    batchHtml += `
-        <script>
-          window.onload = function() {
-            setTimeout(function() {
-              window.print();
-            }, 600);
-          }
-        </script>
-      </body>
-      </html>
-    `;
 
     printWindow.document.open();
     printWindow.document.write(batchHtml);

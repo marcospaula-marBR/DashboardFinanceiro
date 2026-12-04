@@ -4,27 +4,15 @@ import { Employee, EmploymentContract, MonthlyCost, getRemunerationLabel } from 
 import { formatCurrency } from '@/services/loans.service';
 import { formatCompanyTime, calculateCombinedCompanyTime } from './PeopleBadges';
 
-export const formatCostOrigem = (origem?: string) => {
-  if (!origem) return 'Lançamento Base';
-  const o = origem.toLowerCase();
-  if (o.includes('dianna_batch_clt')) return 'Folha Mensal Dianna (CLT)';
-  if (o.includes('dianna_import')) return 'Planilha Dianna (Importação)';
-  if (o.includes('manual')) return 'Lançamento Manual';
-  if (o.includes('holerite_pdf') || o.includes('pdf')) return 'Holerite PDF (OCR)';
-  if (o.includes('csv')) return 'Planilha CSV';
-  return origem;
-};
+import {
+  formatCostOrigem,
+  getCostOrigemBadgeStyle,
+  resolveProfilePdfIdentity,
+  buildSingleProfileAuditPdfHtml,
+  buildSingleProfileFullPdfHtml,
+} from '@/services/people-profile-pdf.service';
 
-export const getCostOrigemBadgeStyle = (origem?: string) => {
-  if (!origem) return { bg: '#f1f5f9', color: '#475569', border: '#cbd5e1' };
-  const o = origem.toLowerCase();
-  if (o.includes('dianna_batch_clt')) return { bg: '#eef2ff', color: '#3730a3', border: '#c7d2fe' };
-  if (o.includes('dianna_import')) return { bg: '#f0f9ff', color: '#0369a1', border: '#bae6fd' };
-  if (o.includes('manual')) return { bg: '#fffbeb', color: '#b45309', border: '#fde68a' };
-  if (o.includes('holerite_pdf') || o.includes('pdf')) return { bg: '#ecfdf5', color: '#047857', border: '#a7f3d0' };
-  if (o.includes('csv')) return { bg: '#f8fafc', color: '#334155', border: '#cbd5e1' };
-  return { bg: '#f1f5f9', color: '#475569', border: '#cbd5e1' };
-};
+export { formatCostOrigem, getCostOrigemBadgeStyle };
 
 interface HistoryItem {
   id: string;
@@ -168,7 +156,8 @@ export function ProfileExportModal({
 
   if (!isOpen) return null;
 
-  const employeeName = profile.name || 'Contratado';
+  const identity = resolveProfilePdfIdentity(profile);
+  const employeeName = identity.headerTitle;
   const sanitizeFileName = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, '_');
 
   // FORMATADOR DATA PT-BR
@@ -199,7 +188,6 @@ export function ProfileExportModal({
     return origin + '/Logos/Mar-Brasil-sem-fundo-preto.png';
   };
 
-  const photoUrl = profile.avatar || (profile as any).photo_url || (profile.metadata as any)?.photo_url || null;
   const companyLogoUrl = getCompanyLogoUrl(profile.company);
 
   // GERADOR CSV ESTRUTURADO (AUDITORIA OU FICHA COMPLETA)
@@ -211,10 +199,17 @@ export function ProfileExportModal({
 
     if (reportMode === 'audit') {
       csv += `"RELATÓRIO DE AUDITORIA DE FATURAMENTO E CUSTOS POR COMPETÊNCIA"\n`;
-      csv += `"Contratado: ${sanitize(employeeName)}"\n`;
-      csv += `"CPF / CNPJ: ${sanitize(profile.document_id || profile.pj_type || '-')}"\n`;
+      if (identity.isPJ) {
+        csv += `"Contratada (Razão Social): ${sanitize(identity.headerTitle)}"\n`;
+        csv += `"CNPJ: ${sanitize(identity.cnpj || '-')}"\n`;
+        csv += `"Responsável Legal pelo CNPJ: ${sanitize(identity.legalRepresentative.name)}"\n`;
+        csv += `"CPF do Responsável Legal: ${sanitize(identity.legalRepresentative.cpf || '-')}"\n`;
+      } else {
+        csv += `"Contratado: ${sanitize(employeeName)}"\n`;
+        csv += `"CPF / CNPJ: ${sanitize(profile.document_id || profile.pj_type || '-')}"\n`;
+      }
       csv += `"Empresa Contratante: ${sanitize(profile.company || 'MarBR')}"\n`;
-      csv += `"Regime Contratual: ${sanitize(profile.linkType || 'CLT')}"\n`;
+      csv += `"Regime Contratual: ${sanitize(identity.regimeLabel)}"\n`;
       csv += `"Escopo / Função: ${sanitize(profile.job_role || '-')}"\n`;
       csv += `"Valor Contratual Previsto: R$ ${prevContrato.toFixed(2).replace('.', ',')}"\n`;
       csv += `"Data de Emissão: ${new Date().toLocaleDateString('pt-BR')} ${new Date().toLocaleTimeString('pt-BR')}"\n\n`;
@@ -257,14 +252,27 @@ export function ProfileExportModal({
     csv += `"Emissão: ${new Date().toLocaleDateString('pt-BR')} ${new Date().toLocaleTimeString('pt-BR')}"\n\n`;
 
     if (includePersonal) {
-      csv += `"1. IDENTIFICAÇÃO E DADOS PESSOAIS"\n`;
-      csv += `Campo;Valor\n`;
-      csv += `Representante;${sanitize(profile.name)}\n`;
-      csv += `CPF;${sanitize(profile.document_id)}\n`;
-      csv += `RG;${sanitize(profile.document_rg)}\n`;
-      csv += `Gênero;${sanitize(profile.gender)}\n`;
-      csv += `Nível;${sanitize(profile.nivel)}\n`;
-      csv += `Grau;${sanitize(profile.grau)}\n\n`;
+      if (identity.isPJ) {
+        csv += `"1. IDENTIFICAÇÃO DA PESSOA JURÍDICA E RESPONSÁVEL LEGAL PELO CNPJ"\n`;
+        csv += `Campo;Valor\n`;
+        csv += `Razão Social;${sanitize(identity.corporateName || '-')}\n`;
+        csv += `CNPJ;${sanitize(identity.cnpj || '-')}\n`;
+        csv += `Regime;${sanitize(identity.regimeLabel)}\n`;
+        csv += `Responsável Legal pelo CNPJ (Nome);${sanitize(identity.legalRepresentative.name)}\n`;
+        csv += `Responsável Legal pelo CNPJ (CPF);${sanitize(identity.legalRepresentative.cpf || '-')}\n`;
+        csv += `Responsável Legal pelo CNPJ (RG);${sanitize(identity.legalRepresentative.rg || '-')}\n`;
+        csv += `Nível;${sanitize(profile.nivel)}\n`;
+        csv += `Grau;${sanitize(profile.grau)}\n\n`;
+      } else {
+        csv += `"1. IDENTIFICAÇÃO E DADOS PESSOAIS"\n`;
+        csv += `Campo;Valor\n`;
+        csv += `Nome Completo;${sanitize(profile.name)}\n`;
+        csv += `CPF;${sanitize(profile.document_id)}\n`;
+        csv += `RG;${sanitize(profile.document_rg)}\n`;
+        csv += `Gênero;${sanitize(profile.gender)}\n`;
+        csv += `Nível;${sanitize(profile.nivel)}\n`;
+        csv += `Grau;${sanitize(profile.grau)}\n\n`;
+      }
     }
 
     if (includeContractual) {
@@ -399,216 +407,16 @@ export function ProfileExportModal({
       return;
     }
 
-    const isPJ = profile.linkType === 'PJ' || profile.linkType === 'MEI';
     const sortedCosts = [...effectiveCosts].sort((a, b) => a.competencia.localeCompare(b.competencia));
-    const prevContrato = profile.remuneration_fixed || profile.remuneration || 0;
 
-    // Se estiver no MODO AUDITORIA DEDICADO
     if (reportMode === 'audit') {
-      const totalPrevisto = prevContrato * sortedCosts.length;
-      const totalReal = costTotals ? costTotals.realCost : 0;
-      const diffTotal = totalReal - totalPrevisto;
-      const avgMonthlyCost = costTotals && sortedCosts.length > 0 ? costTotals.realCost / sortedCosts.length : 0;
-      const maxCost = Math.max(...sortedCosts.map(c => (c.valor_liquido || 0) + (c.vinculo_tipo === 'CLT' ? (c.valor_adiantamento || 0) : 0)), 1);
-
-      let auditHtml = `
-        <!DOCTYPE html>
-        <html>
-        <head>
-          <title>Relatório de Auditoria — ${employeeName}</title>
-          <style>
-            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #0f172a; margin: 25px; line-height: 1.5; font-size: 11.5px; }
-            .header { border-bottom: 2px solid #f59e0b; padding-bottom: 12px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: flex-end; }
-            .badge-source { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 9px; font-weight: 700; text-transform: uppercase; border: 1px solid transparent; }
-            .badge-status { display: inline-block; padding: 2px 6px; border-radius: 9999px; font-size: 9px; font-weight: 800; }
-            table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 11px; }
-            th { background: #f8fafc; color: #475569; font-weight: 700; text-transform: uppercase; font-size: 9px; text-align: left; padding: 7px 5px; border-bottom: 2px solid #e2e8f0; }
-            td { padding: 7px 5px; border-bottom: 1px solid #f1f5f9; color: #334155; }
-            @media print { body { margin: 12px; } }
-          </style>
-        </head>
-        <body>
-          <div class="header">
-            <div style="display: flex; align-items: center; gap: 14px;">
-              ${photoUrl ? `<img src="${photoUrl}" style="width: 58px; height: 58px; border-radius: 50%; object-fit: cover; border: 2px solid #f59e0b;" />` : ''}
-              <div>
-                <span style="background: #fef3c7; color: #92400e; border: 1px solid #fde68a; padding: 2px 7px; border-radius: 6px; font-size: 9px; font-weight: 800; text-transform: uppercase; display: inline-block; margin-bottom: 3px;">
-                  Auditoria de Faturamento &amp; Custos por Competência
-                </span>
-                <h1 style="font-size: 20px; margin: 0; color: #0f172a; font-weight: 800;">${employeeName}</h1>
-                <p style="margin: 2px 0 0 0; color: #64748b; font-size: 11px; font-weight: 600;">
-                  Escopo: <strong>${profile.job_role || 'Não especificado'}</strong> &nbsp;|&nbsp; Regime: <strong>${profile.linkType || 'CLT'}</strong> &nbsp;|&nbsp; Empresa: <strong>${profile.company || 'MarBR'}</strong>
-                </p>
-                ${profile.corporate_name ? `<p style="margin: 2px 0 0 0; color: #475569; font-size: 10px;">PJ: <strong>${profile.corporate_name}</strong> • CNPJ: <strong>${profile.pj_type || '-'}</strong></p>` : ''}
-              </div>
-            </div>
-            <div style="text-align: right; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 4px;">
-              ${companyLogoUrl ? `<img src="${companyLogoUrl}" style="max-height: 42px; max-width: 150px; object-fit: contain;" />` : ''}
-              <p style="font-size: 9.5px; color: #94a3b8; margin: 0;">Emitido em ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR')}</p>
-            </div>
-          </div>
-
-          <!-- Cards de Resumo Executivo da Auditoria -->
-          <div style="margin-bottom: 16px; background: #fffdf5; border: 1.5px solid #fde68a; padding: 12px; border-radius: 8px;">
-            <div style="font-size: 10.5px; font-weight: 800; text-transform: uppercase; color: #92400e; margin-bottom: 8px; border-bottom: 1px solid #fef3c7; padding-bottom: 4px; display: flex; justify-content: space-between;">
-              <span>Painel de Conciliação e Auditoria Financeira</span>
-              <span>${sortedCosts.length} Competência(s) Auditada(s)</span>
-            </div>
-            <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;">
-              <div style="background: #ffffff; padding: 8px 10px; border-radius: 6px; border-left: 3px solid #f59e0b;">
-                <span style="font-size: 9px; font-weight: 700; color: #64748b; text-transform: uppercase; display: block;">Previsto Mensal (Contrato)</span>
-                <span style="font-size: 13px; font-weight: 800; color: #0f172a; display: block; margin-top: 2px;">${formatCurrency(prevContrato)}</span>
-              </div>
-              <div style="background: #ffffff; padding: 8px 10px; border-radius: 6px; border-left: 3px solid #10b981;">
-                <span style="font-size: 9px; font-weight: 700; color: #047857; text-transform: uppercase; display: block;">Média Real Desembolsada</span>
-                <span style="font-size: 13px; font-weight: 800; color: #047857; display: block; margin-top: 2px;">${formatCurrency(avgMonthlyCost)}</span>
-              </div>
-              <div style="background: #ffffff; padding: 8px 10px; border-radius: 6px; border-left: 3px solid #b45309;">
-                <span style="font-size: 9px; font-weight: 700; color: #92400e; text-transform: uppercase; display: block;">Total Desembolsado</span>
-                <span style="font-size: 13px; font-weight: 800; color: #b45309; display: block; margin-top: 2px;">${formatCurrency(totalReal)}</span>
-              </div>
-              <div style="background: ${Math.abs(diffTotal) < 0.01 ? '#ecfdf5' : (diffTotal > 0 ? '#fff1f2' : '#f0f9ff')}; padding: 8px 10px; border-radius: 6px; border-left: 3px solid ${Math.abs(diffTotal) < 0.01 ? '#10b981' : (diffTotal > 0 ? '#f43f5e' : '#0284c7')};">
-                <span style="font-size: 9px; font-weight: 700; color: ${Math.abs(diffTotal) < 0.01 ? '#047857' : (diffTotal > 0 ? '#be123c' : '#0369a1')}; text-transform: uppercase; display: block;">Divergência Acumulada</span>
-                <span style="font-size: 13px; font-weight: 800; color: ${Math.abs(diffTotal) < 0.01 ? '#047857' : (diffTotal > 0 ? '#be123c' : '#0369a1')}; display: block; margin-top: 2px;">
-                  ${diffTotal > 0 ? '+' : ''}${formatCurrency(diffTotal)}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          ${includeCostsChart && sortedCosts.length > 0 ? `
-            <!-- Gráfico SVG Vetorial de Evolução do Custo por Competência -->
-            <div style="margin-top: 10px; margin-bottom: 14px; background: #ffffff; border: 1px solid #cbd5e1; padding: 10px; border-radius: 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
-              <div style="font-size: 10px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 8px; font-family: sans-serif;">
-                Evolução do Custo Histórico por Competência (Rótulos de Valor R$)
-              </div>
-              ${(() => {
-                const chartCosts = sortedCosts;
-                const count = chartCosts.length;
-                const svgW = Math.max(540, count * 22);
-                const chartW = svgW - 50;
-                const slotWidth = chartW / count;
-                const barMaxH = 85;
-                const baseY = 145;
-                const svgH = 220;
-
-                return `
-                <svg width="100%" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display: block; overflow: visible; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
-                  <line x1="30" y1="20" x2="${svgW}" y2="20" stroke="#f1f5f9" stroke-width="1" />
-                  <line x1="30" y1="60" x2="${svgW}" y2="60" stroke="#f1f5f9" stroke-width="1" />
-                  <line x1="30" y1="100" x2="${svgW}" y2="100" stroke="#f1f5f9" stroke-width="1" />
-                  <line x1="30" y1="${baseY}" x2="${svgW}" y2="${baseY}" stroke="#cbd5e1" stroke-width="1.5" />
-                  ${chartCosts.map((c, idx) => {
-                    const barWidth = Math.max(3, Math.min(slotWidth * 0.65, 22));
-                    const xCenter = 35 + idx * slotWidth + slotWidth / 2;
-                    const xBar = xCenter - barWidth / 2;
-                    const isCLT = c.vinculo_tipo === 'CLT';
-                    const realCost = (c.valor_liquido || 0) + (isCLT ? (c.valor_adiantamento || 0) : 0);
-                    const hasCost = realCost >= 0.01;
-                    const barH = hasCost ? Math.max(6, Math.round((realCost / maxCost) * barMaxH)) : 2;
-                    const yBar = baseY - barH;
-                    const yValLabel = yBar - 5;
-                    const compParts = c.competencia.split('-');
-                    const monthsShort = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
-                    const mLabel = `${monthsShort[parseInt(compParts[1] || '1', 10) - 1]}/${(compParts[0] || '').slice(2)}`;
-                    const valLabel = realCost >= 1000 ? `R$ ${(realCost / 1000).toFixed(1)}k` : `R$ ${realCost.toFixed(0)}`;
-                    const fontSize = Math.min(8, Math.max(6, slotWidth * 0.45));
-                    let elements = '';
-                    if (hasCost) {
-                      elements += `<text x="${xCenter}" y="${yValLabel}" text-anchor="start" font-size="${fontSize}" font-weight="800" fill="#047857" font-family="sans-serif" transform="rotate(-90 ${xCenter} ${yValLabel})">${valLabel}</text>`;
-                      elements += `<rect x="${xBar}" y="${yBar}" width="${barWidth}" height="${barH}" rx="2" fill="#10b981" stroke="#059669" stroke-width="0.5" style="-webkit-print-color-adjust: exact; print-color-adjust: exact;" />`;
-                    } else {
-                      elements += `<rect x="${xBar}" y="${baseY - 2}" width="${barWidth}" height="2" fill="#e2e8f0" style="-webkit-print-color-adjust: exact; print-color-adjust: exact;" />`;
-                    }
-                    elements += `<text x="${xCenter}" y="${baseY + 8}" text-anchor="end" font-size="${fontSize}" font-weight="${hasCost ? '700' : '500'}" fill="${hasCost ? '#334155' : '#94a3b8'}" font-family="sans-serif" transform="rotate(-90 ${xCenter} ${baseY + 8})">${mLabel}</text>`;
-                    return elements;
-                  }).join('')}
-                </svg>
-                `;
-              })()}
-            </div>
-          ` : ''}
-
-          <!-- Tabela de Conciliação e Auditoria por Competência -->
-          <table>
-            <thead>
-              <tr>
-                <th>Competência</th>
-                <th>Regime</th>
-                <th>Fonte / Origem</th>
-                <th>Previsto</th>
-                <th>Fixo Real</th>
-                <th>Bônus/Comissão</th>
-                <th>Benef./Encargos</th>
-                <th>Descontos</th>
-                <th style="text-align: right;">Custo Real</th>
-                <th style="text-align: right;">Diferença</th>
-                <th style="text-align: center;">Status</th>
-                <th>Observação</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${sortedCosts.map(c => {
-                const isCLT = c.vinculo_tipo === 'CLT';
-                const cReal = (c.valor_liquido || 0) + (isCLT ? (c.valor_adiantamento || 0) : 0);
-                const diff = cReal - prevContrato;
-                const isMatch = Math.abs(diff) < 0.01;
-                const badgeOrigem = getCostOrigemBadgeStyle(c.origem);
-                const benEnc = (c.valor_vr || 0) + (c.valor_vt || 0) + (c.valor_cesta || 0) + (c.valor_ajuda_custo || 0) + (c.valor_fgts || 0);
-                const varTotal = (c.valor_bonus || 0) + (c.valor_comissao || 0);
-                return `
-                <tr>
-                  <td><strong>${c.competencia.slice(0, 7)}</strong></td>
-                  <td>${c.vinculo_tipo}</td>
-                  <td>
-                    <span class="badge-source" style="background: ${badgeOrigem.bg}; color: ${badgeOrigem.color}; border-color: ${badgeOrigem.border};">
-                      ${formatCostOrigem(c.origem)}
-                    </span>
-                  </td>
-                  <td>${formatCurrency(prevContrato)}</td>
-                  <td>${formatCurrency(c.valor_fixo || 0)}</td>
-                  <td>${formatCurrency(varTotal)}</td>
-                  <td>${formatCurrency(benEnc)}</td>
-                  <td>${formatCurrency(c.valor_descontos || 0)}</td>
-                  <td style="text-align: right; font-weight: 700; color: #b45309;">${formatCurrency(cReal)}</td>
-                  <td style="text-align: right; font-weight: 700; color: ${isMatch ? '#047857' : (diff > 0 ? '#b91c1c' : '#0369a1')};">
-                    ${diff > 0 ? '+' : ''}${formatCurrency(diff)}
-                  </td>
-                  <td style="text-align: center;">
-                    <span class="badge-status" style="background: ${isMatch ? '#ecfdf5' : (diff > 0 ? '#fff1f2' : '#f0f9ff')}; color: ${isMatch ? '#047857' : (diff > 0 ? '#be123c' : '#0369a1')}; border: 1px solid ${isMatch ? '#a7f3d0' : (diff > 0 ? '#fecdd3' : '#bae6fd')};">
-                      ${isMatch ? 'Conciliado' : (diff > 0 ? 'Acima (+)' : 'Abaixo (-)')}
-                    </span>
-                  </td>
-                  <td style="font-size: 10px; color: #64748b;">${c.observacao || '-'}</td>
-                </tr>
-                `;
-              }).join('')}
-            </tbody>
-            ${costTotals ? `
-              <tfoot>
-                <tr style="background: #fffbeb; font-weight: 800; color: #92400e; border-top: 2px solid #fde68a;">
-                  <td colspan="3">TOTAL ACUMULADO (${sortedCosts.length} COMPETÊNCIAS)</td>
-                  <td>${formatCurrency(totalPrevisto)}</td>
-                  <td>${formatCurrency(costTotals.fixed)}</td>
-                  <td>${formatCurrency(costTotals.bonus + costTotals.comissao)}</td>
-                  <td>${formatCurrency(costTotals.beneficios + costTotals.fgts)}</td>
-                  <td>${formatCurrency(costTotals.descontos)}</td>
-                  <td style="text-align: right; font-size: 12px; color: #b45309;">${formatCurrency(costTotals.realCost)}</td>
-                  <td style="text-align: right; font-size: 12px; color: ${Math.abs(diffTotal) < 0.01 ? '#047857' : (diffTotal > 0 ? '#be123c' : '#0369a1')};">
-                    ${diffTotal > 0 ? '+' : ''}${formatCurrency(diffTotal)}
-                  </td>
-                  <td style="text-align: center;">${Math.abs(diffTotal) < 0.01 ? '100% OK' : 'Divergente'}</td>
-                  <td>-</td>
-                </tr>
-              </tfoot>
-            ` : ''}
-          </table>
-          <script>
-            window.onload = function() { window.print(); };
-          </script>
-        </body>
-        </html>
-      `;
+      const auditHtml = buildSingleProfileAuditPdfHtml({
+        profile,
+        sortedCosts,
+        costTotals,
+        includeCostsChart,
+        companyLogoUrl,
+      });
 
       printWindow.document.write(auditHtml);
       printWindow.document.close();
@@ -616,392 +424,42 @@ export function ProfileExportModal({
       return;
     }
 
-    // Modo Ficha Completa
-    let html = `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <title>Ficha Cadastral — ${employeeName}</title>
-        <style>
-          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #0f172a; margin: 30px; line-height: 1.5; font-size: 13px; }
-          .header { border-bottom: 2px solid #f59e0b; padding-bottom: 15px; margin-bottom: 25px; display: flex; justify-content: space-between; align-items: flex-end; }
-          .header h1 { font-size: 22px; margin: 0; color: #0f172a; font-weight: 800; }
-          .header p { margin: 4px 0 0 0; color: #64748b; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
-          .section { margin-bottom: 25px; page-break-inside: avoid; }
-          .section-title { font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; color: #b45309; background: #fffbeb; padding: 6px 10px; border-left: 4px solid #f59e0b; border-radius: 4px; margin-bottom: 12px; }
-          .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px 24px; }
-          .field { display: flex; flex-direction: column; }
-          .field-label { font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 2px; }
-          .field-value { font-size: 13px; font-weight: 600; color: #1e293b; }
-          table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
-          th { background: #f8fafc; color: #475569; font-weight: 700; text-transform: uppercase; font-size: 10px; text-align: left; padding: 8px; border-bottom: 2px solid #e2e8f0; }
-          td { padding: 8px; border-bottom: 1px solid #f1f5f9; color: #334155; }
-          @media print {
-            body { margin: 15px; }
-          }
-        </style>
-      </head>
-      <body>
-        <div class="header">
-          <div style="display: flex; align-items: center; gap: 15px;">
-            ${photoUrl ? `<img src="${photoUrl}" style="width: 64px; height: 64px; border-radius: 50%; object-fit: cover; border: 2.5px solid #f59e0b; box-shadow: 0 2px 6px rgba(0,0,0,0.15);" />` : ''}
-            <div>
-              <h1 style="font-size: 22px; margin: 0; color: #0f172a; font-weight: 800;">${employeeName}</h1>
-              <p style="margin: 3px 0 0 0; color: #64748b; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">
-                ${isPJ ? 'Ficha do Prestador de Serviços (PJ)' : 'Ficha Cadastral Executiva'} • ${profile.job_role || (isPJ ? 'Escopo Especializado' : 'Função não informada')}
-              </p>
-              ${isUnifiedExport && previousProfile ? `<div style="margin-top: 4px;"><span style="background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; padding: 2px 8px; border-radius: 9999px; font-size: 9px; font-weight: 800; text-transform: uppercase;">✦ Histórico Unificado (${previousProfile.linkType || 'CLT'} + ${profile.linkType || 'PJ'})</span></div>` : ''}
-              <p style="margin: 2px 0 0 0; color: #334155; font-size: 11px; font-weight: 600;">
-                Empresa Contratante: <strong style="color: #b45309;">${profile.company || 'MarBR'}</strong> &nbsp;|&nbsp; Regime: <strong>${profile.linkType || 'CLT'}</strong>
-              </p>
-            </div>
-          </div>
-          <div style="text-align: right; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 6px;">
-            ${companyLogoUrl ? `<img src="${companyLogoUrl}" style="max-height: 48px; max-width: 170px; object-fit: contain;" />` : ''}
-            <p style="font-size: 10px; color: #94a3b8; margin: 0;">Emitido em ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR')}</p>
-          </div>
-        </div>
-    `;
-
-    // 1. IDENTIFICAÇÃO E PESSOAIS
-    if (includePersonal) {
-      html += `
-        <div class="section">
-          <div class="section-title">${isPJ ? '1. Identificação da Empresa e Representante Legal' : '1. Identificação e Dados Pessoais'}</div>
-          <div class="grid">
-            <div class="field"><span class="field-label">${isPJ ? 'Nome do Representante / Prestador' : 'Representante'}</span><span class="field-value">${profile.name || '-'}</span></div>
-            <div class="field"><span class="field-label">CPF</span><span class="field-value">${profile.document_id || '-'}</span></div>
-            <div class="field"><span class="field-label">RG</span><span class="field-value">${profile.document_rg || '-'}</span></div>
-            ${isPJ ? `
-              <div class="field"><span class="field-label">Razão Social (PJ)</span><span class="field-value">${profile.corporate_name || '-'}</span></div>
-              <div class="field"><span class="field-label">CNPJ (PJ)</span><span class="field-value">${profile.pj_type || '-'}</span></div>
-            ` : `
-              <div class="field"><span class="field-label">Gênero</span><span class="field-value">${profile.gender || '-'}</span></div>
-            `}
-            <div class="field"><span class="field-label">Nível</span><span class="field-value">${profile.nivel || '-'}</span></div>
-            <div class="field"><span class="field-label">Grau</span><span class="field-value">${profile.grau || '-'}</span></div>
-          </div>
-        </div>
-      `;
-    }
-
-    // 2. CONTRATUAIS E EMPRESA
-    if (includeContractual) {
-      html += `
-        <div class="section">
-          <div class="section-title">${isPJ ? '2. Dados do Contrato e Prestação de Serviços' : '2. Dados Contratuais e Empresa'}</div>
-          <div class="grid">
-            <div class="field"><span class="field-label">Empresa Contratante</span><span class="field-value">${profile.company || '-'}</span></div>
-            <div class="field"><span class="field-label">Regime Contratual</span><span class="field-value">${profile.linkType || '-'}</span></div>
-            <div class="field"><span class="field-label">${isPJ ? 'Escopo / Objeto do Serviço' : 'Escopo do Contrato'}</span><span class="field-value">${profile.job_role || '-'}</span></div>
-            <div class="field"><span class="field-label">${isPJ ? 'Área Atendida / Unidade' : 'Setor / Departamento'}</span><span class="field-value">${profile.department || '-'}</span></div>
-            <div class="field"><span class="field-label">${isPJ ? 'Início da Vigência / Prestação' : 'Início Contrato'}</span><span class="field-value">${formatDate(profile.start_date)}</span></div>
-            <div class="field"><span class="field-label">${isPJ ? 'Vencimento / Término da Vigência' : 'Vencimento do Contrato'}</span><span class="field-value">${formatDate(profile.contract_expiry_date)}</span></div>
-            ${profile.resignation_date ? `<div class="field"><span class="field-label">${isPJ ? 'Data do Distrato / Rescisão' : 'Data de Encerramento / Rescisão'}</span><span class="field-value">${formatDate(profile.resignation_date)}</span></div>` : ''}
-            <div class="field"><span class="field-label">Status do Cadastro</span><span class="field-value">${profile.status || 'Ativo'}</span></div>
-            ${profile.corporate_name && !isPJ ? `<div class="field"><span class="field-label">Razão Social (PJ)</span><span class="field-value">${profile.corporate_name}</span></div>` : ''}
-            ${profile.pj_type && !isPJ ? `<div class="field"><span class="field-label">CNPJ (PJ)</span><span class="field-value">${profile.pj_type}</span></div>` : ''}
-          </div>
-          ${isUnifiedExport && previousProfile ? `<div style="margin-top: 14px; padding: 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px;"><div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 8px;">Quadro de Vínculos Contratuais e Tempo de Casa Consolidado</div><div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; font-size: 11px;"><div style="background: #ffffff; padding: 10px; border-radius: 6px; border: 1px solid #cbd5e1;"><strong style="color: #64748b; font-size: 10px; text-transform: uppercase; display: block;">1º Vínculo (Anterior - ${previousProfile.linkType || "CLT"})</strong><div style="font-weight: 700; margin-top: 2px;">${previousProfile.job_role || "Estagiário de RH"} • ${previousProfile.company || "MarBR"}</div><div style="color: #475569; margin-top: 2px;">Vigência: ${formatDate(previousProfile.start_date)} a ${formatDate(previousProfile.resignation_date || "Rescisão")}</div><div style="font-weight: 700; color: #334155; margin-top: 2px;">Tempo no Vínculo: ${formatCompanyTime(previousProfile.start_date, previousProfile.resignation_date)}</div></div><div style="background: #ffffff; padding: 10px; border-radius: 6px; border: 1px solid #a7f3d0;"><strong style="color: #047857; font-size: 10px; text-transform: uppercase; display: block;">2º Vínculo (Vigente - ${profile.linkType || "PJ"})</strong><div style="font-weight: 700; margin-top: 2px;">${profile.job_role || "Terceirizado..."} • ${profile.company || "MarBR"}</div><div style="color: #475569; margin-top: 2px;">Início: ${formatDate(profile.start_date)}</div><div style="font-weight: 700; color: #047857; margin-top: 2px;">Tempo no Vínculo: ${formatCompanyTime(profile.start_date, profile.status === "Inativo" ? (profile.resignation_date || profile.status_end_date) : undefined)}</div></div></div><div style="margin-top: 10px; padding: 8px 12px; background: #ecfdf5; border-radius: 6px; border-left: 3px solid #10b981; display: flex; justify-content: space-between; align-items: center;"><span style="font-size: 11px; font-weight: 800; color: #065f46; text-transform: uppercase;">TEMPO TOTAL DE CASA ACUMULADO (AMBOS OS REGIMES):</span><span style="font-size: 12px; font-weight: 800; color: #047857;">${calculateCombinedCompanyTime(previousProfile.start_date, previousProfile.resignation_date, profile.start_date, profile.status === "Inativo" ? (profile.resignation_date || profile.status_end_date) : undefined)}</span></div></div>` : ''}
-        </div>
-      `;
-    }
-
-    // 3. ENDEREÇO E CONTATOS
-    if (includeAddressContact) {
-      html += `
-        <div class="section">
-          <div class="section-title">3. Endereço e Contatos</div>
-          <div class="grid">
-            <div class="field"><span class="field-label">E-mail Pessoal</span><span class="field-value">${profile.email || '-'}</span></div>
-            <div class="field"><span class="field-label">E-mail Profissional</span><span class="field-value">${profile.email_professional || '-'}</span></div>
-            <div class="field"><span class="field-label">Telefone Pessoal</span><span class="field-value">${profile.phone || '-'}</span></div>
-            <div class="field"><span class="field-label">Telefone Profissional</span><span class="field-value">${profile.phone_professional || '-'}</span></div>
-            <div class="field"><span class="field-label">CEP Residencial</span><span class="field-value">${profile.zip_code || '-'}</span></div>
-            <div class="field"><span class="field-label">Endereço Completo</span><span class="field-value">${profile.street || ''} ${profile.number ? ', ' + profile.number : ''} ${profile.neighborhood ? ' - ' + profile.neighborhood : ''} ${profile.city ? ' - ' + profile.city + '/' + (profile.state || '') : ''}</span></div>
-          </div>
-        </div>
-      `;
-    }
-
-    // 4. DADOS BANCÁRIOS
-    if (includeBanking) {
-      html += `
-        <div class="section">
-          <div class="section-title">4. Dados Bancários e Pagamento</div>
-          <div class="grid">
-            <div class="field"><span class="field-label">Chave PIX</span><span class="field-value">${profile.pix_key || '-'}</span></div>
-            <div class="field"><span class="field-label">Plano de Comissão</span><span class="field-value">${profile.commission_plan || 'Padrão'}</span></div>
-          </div>
-        </div>
-      `;
-    }
-
-    // 5. REMUNERAÇÃO E FICHA EXECUTIVA
-    if (includeRemuneration) {
-      const fixed = profile.remuneration_fixed || 0;
-      const bonus = profile.remuneration_bonus || 0;
-      const conn = profile.remuneration_connectivity || 0;
-      const inc = profile.remuneration_incentives || 0;
-      const comm = profile.remuneration_commission || 0;
-      const totalCost = fixed + bonus + conn + inc + comm;
-
-      html += `
-        <div class="section">
-          <div class="section-title">5. Remuneração e Ficha Executiva</div>
-          <table>
-            <thead>
-              <tr><th>Item</th><th style="text-align: right;">Valor Mensal (R$)</th></tr>
-            </thead>
-            <tbody>
-              <tr><td>${remLabel.bruto}</td><td style="text-align: right; font-weight: 600;">${formatCurrency(fixed)}</td></tr>
-              <tr><td>Bônus</td><td style="text-align: right; font-weight: 600;">${formatCurrency(bonus)}</td></tr>
-              <tr><td>Comissão</td><td style="text-align: right; font-weight: 600;">${formatCurrency(comm)}</td></tr>
-              <tr><td>Conectividade</td><td style="text-align: right; font-weight: 600;">${formatCurrency(conn)}</td></tr>
-              <tr><td>Incentivos</td><td style="text-align: right; font-weight: 600;">${formatCurrency(inc)}</td></tr>
-              <tr style="background: #fffbeb; font-weight: 800; color: #92400e;"><td>CUSTO TOTAL</td><td style="text-align: right; color: #b45309; font-size: 14px;">${formatCurrency(totalCost)}</td></tr>
-            </tbody>
-          </table>
-        </div>
-      `;
-    }
-
-    // 6. TEMPO DE SERVIÇOS E HISTÓRICO
-    if (includeTrajectory && history.length > 0) {
-      html += `
-        <div class="section">
-          <div class="section-title">6. Tempo de Serviços e Histórico de Alterações</div>
-          <table>
-            <thead>
-              <tr><th>Data</th><th>Evento</th><th>Anterior</th><th>Novo Valor</th><th>Observações</th></tr>
-            </thead>
-            <tbody>
-              ${history.map(h => {
-                const evType = (h.event_type === 'Cargo' || h.event_type?.toLowerCase().includes('função')) ? 'Escopo' : (h.event_type === 'Remuneração' ? 'Honorários' : h.event_type);
-                const obs = (h.observations || '').replace(/\bCargo\b/g, 'Escopo').replace(/\bcargo\b/g, 'escopo').replace(/\bRemuneração\b/g, 'Honorários').replace(/\bremuneração\b/g, 'honorários');
-                return `
-                <tr>
-                  <td>${formatDate(h.change_date)}</td>
-                  <td><strong>${evType}</strong></td>
-                  <td>${h.previous_value || '-'}</td>
-                  <td>${h.new_value || '-'}</td>
-                  <td>${obs || '-'}</td>
-                </tr>
-              `;
-              }).join('')}
-            </tbody>
-          </table>
-        </div>
-      `;
-    }
-
-    // 7. HISTÓRICO DE CUSTOS POR COMPETÊNCIA E TOTALIZADORES
-    if (includeCostsHistory && costs.length > 0) {
-      const avgMonthlyCost = costTotals && costs.length > 0 ? costTotals.realCost / costs.length : 0;
-      const maxCost = Math.max(...sortedCosts.map(c => (c.valor_liquido || 0) + (c.vinculo_tipo === 'CLT' ? (c.valor_adiantamento || 0) : 0)), 1);
-      const effectiveLoan = loanSummary || (profile.totalTaken || (profile as any).loan_amount ? {
-        totalTaken: profile.totalTaken || (profile as any).loan_amount || 0,
-        totalReceived: profile.totalReceived || 0,
-        balance: profile.balance || 0
-      } : null);
-
-      html += `
-        <div class="section">
-          <div class="section-title">7. Histórico de Custos por Competência, Gráfico e Totalizadores</div>
-          
-          ${costTotals ? `
-            <!-- Quadro de Totalizadores por Valores Recebidos -->
-            <div style="margin-bottom: 18px; background: #fffdf5; border: 1.5px solid #fef3c7; padding: 14px; border-radius: 8px;">
-              <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; color: #92400e; margin-bottom: 10px; border-bottom: 1px solid #fde68a; padding-bottom: 4px;">
-                Totalizadores Acumulados de Valores ${isPJ ? 'Contratuais' : 'Recebidos'} por Competência
-              </div>
-              <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
-                <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
-                  <span class="field-label">${isPJ ? 'Total Valor Contrato' : 'Total Valor Contrato (Fixo)'}</span>
-                  <span class="field-value">${formatCurrency(costTotals.fixed)}</span>
-                </div>
-                <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
-                  <span class="field-label">Total Bônus</span>
-                  <span class="field-value">${formatCurrency(costTotals.bonus)}</span>
-                </div>
-                <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
-                  <span class="field-label">Total Comissões</span>
-                  <span class="field-value">${formatCurrency(costTotals.comissao)}</span>
-                </div>
-                ${!isPJ ? `
-                <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
-                  <span class="field-label">Total Horas Extras</span>
-                  <span class="field-value">${formatCurrency(costTotals.horaExtra)}</span>
-                </div>
-                <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
-                  <span class="field-label">Total Benefícios (VR/VT/Cesta)</span>
-                  <span class="field-value">${formatCurrency(costTotals.beneficios)}</span>
-                </div>
-                <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
-                  <span class="field-label">Total FGTS Empresa</span>
-                  <span class="field-value">${formatCurrency(costTotals.fgts)}</span>
-                </div>
-                <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
-                  <span class="field-label">Total 13º &amp; Férias</span>
-                  <span class="field-value">${formatCurrency(costTotals.decimo + costTotals.ferias)}</span>
-                </div>` : ''}
-                <div style="background: #ecfdf5; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #10b981; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
-                  <span class="field-label" style="color: #047857;">Média por Competência Desembolsada</span>
-                  <span class="field-value" style="color: #047857; font-weight: 800;">${formatCurrency(avgMonthlyCost)}</span>
-                </div>
-                <div style="background: #fef3c7; padding: 8px 12px; border-radius: 6px; border-left: 4px solid #b45309; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
-                  <span class="field-label" style="color: #92400e; font-weight: 800;">TOTAL ACUMULADO DESEMBOLSADO</span>
-                  <span class="field-value" style="color: #b45309; font-size: 14px; font-weight: 800;">${formatCurrency(costTotals.realCost)}</span>
-                </div>
-              </div>
-            </div>
-
-            <!-- Resumo do Empréstimo Corporativo (Posição Financeira) -->
-            ${effectiveLoan && (effectiveLoan.totalTaken > 0 || effectiveLoan.balance > 0 || effectiveLoan.totalReceived > 0) ? `
-              <div style="margin-top: 14px; margin-bottom: 16px; background: #0f172a; border: 1px solid #1e293b; padding: 14px; border-radius: 8px; color: #ffffff; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
-                <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #fbbf24; margin-bottom: 10px; font-family: sans-serif; letter-spacing: 0.5px;">
-                  Resumo do Empréstimo Corporativo (Posição Financeira)
-                </div>
-                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
-                  <div style="background: #1e293b; padding: 10px 12px; border-radius: 6px; border-left: 4px solid #f59e0b;">
-                    <span style="font-size: 9px; font-weight: 700; color: #94a3b8; text-transform: uppercase; display: block; font-family: sans-serif;">Total Tomado</span>
-                    <span style="font-size: 13px; font-weight: 800; color: #fef08a; display: block; margin-top: 3px; font-family: sans-serif;">${formatCurrency(effectiveLoan.totalTaken)}</span>
-                  </div>
-                  <div style="background: #1e293b; padding: 10px 12px; border-radius: 6px; border-left: 4px solid #10b981;">
-                    <span style="font-size: 9px; font-weight: 700; color: #94a3b8; text-transform: uppercase; display: block; font-family: sans-serif;">Total Pago</span>
-                    <span style="font-size: 13px; font-weight: 800; color: #6ee7b7; display: block; margin-top: 3px; font-family: sans-serif;">${formatCurrency(effectiveLoan.totalReceived)}</span>
-                  </div>
-                  <div style="background: #1e293b; padding: 10px 12px; border-radius: 6px; border-left: 4px solid #f43f5e;">
-                    <span style="font-size: 9px; font-weight: 700; color: #94a3b8; text-transform: uppercase; display: block; font-family: sans-serif;">Saldo Devedor</span>
-                    <span style="font-size: 13px; font-weight: 800; color: #fda4af; display: block; margin-top: 3px; font-family: sans-serif;">${formatCurrency(effectiveLoan.balance)}</span>
-                  </div>
-                </div>
-              </div>
-            ` : ''}
-          ` : ''}
-
-          ${includeCostsChart ? `
-            <!-- Gráfico SVG Vetorial de Custo por Competência -->
-            <div style="margin-top: 15px; margin-bottom: 16px; background: #ffffff; border: 1px solid #cbd5e1; padding: 14px; border-radius: 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
-              <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 12px; font-family: sans-serif;">
-                Gráfico de Evolução do Custo Histórico por Competência (Valores e Competências em Orientação Vertical)
-              </div>
-              
-              ${(() => {
-                const chartCosts = sortedCosts;
-                const count = chartCosts.length;
-                const svgW = Math.max(560, count * 22);
-                const chartW = svgW - 50;
-                const slotWidth = chartW / count;
-                const barMaxH = 95;
-                const baseY = 160;
-                const svgH = 240;
-
-                return `
-                <svg width="100%" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display: block; overflow: visible; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
-                  <line x1="35" y1="25" x2="${svgW}" y2="25" stroke="#f1f5f9" stroke-width="1" />
-                  <line x1="35" y1="70" x2="${svgW}" y2="70" stroke="#f1f5f9" stroke-width="1" />
-                  <line x1="35" y1="115" x2="${svgW}" y2="115" stroke="#f1f5f9" stroke-width="1" />
-                  <line x1="35" y1="${baseY}" x2="${svgW}" y2="${baseY}" stroke="#cbd5e1" stroke-width="1.5" />
-
-                  ${chartCosts.map((c, idx) => {
-                    const barWidth = Math.max(3, Math.min(slotWidth * 0.65, 24));
-                    const xCenter = 40 + idx * slotWidth + slotWidth / 2;
-                    const xBar = xCenter - barWidth / 2;
-
-                    const isCLT = c.vinculo_tipo === 'CLT';
-                    const realCost = (c.valor_liquido || 0) + (isCLT ? (c.valor_adiantamento || 0) : 0);
-                    const hasCost = realCost >= 0.01;
-                    const barH = hasCost ? Math.max(6, Math.round((realCost / maxCost) * barMaxH)) : 2;
-                    const yBar = baseY - barH;
-                    const yValLabel = yBar - 6;
-
-                    const compParts = c.competencia.split('-');
-                    const monthsShort = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
-                    const mLabel = `${monthsShort[parseInt(compParts[1] || '1', 10) - 1]}/${(compParts[0] || '').slice(2)}`;
-                    const valLabel = realCost >= 1000 ? `R$ ${(realCost / 1000).toFixed(1)}k` : `R$ ${realCost.toFixed(0)}`;
-                    const fontSize = Math.min(8.5, Math.max(6.5, slotWidth * 0.48));
-
-                    let elements = '';
-                    if (hasCost) {
-                      elements += `<text x="${xCenter}" y="${yValLabel}" text-anchor="start" font-size="${fontSize}" font-weight="800" fill="#047857" font-family="sans-serif" transform="rotate(-90 ${xCenter} ${yValLabel})">${valLabel}</text>`;
-                      elements += `<rect x="${xBar}" y="${yBar}" width="${barWidth}" height="${barH}" rx="2" fill="#10b981" stroke="#059669" stroke-width="0.5" style="-webkit-print-color-adjust: exact; print-color-adjust: exact;" />`;
-                    } else {
-                      elements += `<rect x="${xBar}" y="${baseY - 2}" width="${barWidth}" height="2" fill="#e2e8f0" style="-webkit-print-color-adjust: exact; print-color-adjust: exact;" />`;
-                    }
-                    elements += `<text x="${xCenter}" y="${baseY + 8}" text-anchor="end" font-size="${fontSize}" font-weight="${hasCost ? '700' : '500'}" fill="${hasCost ? '#334155' : '#94a3b8'}" font-family="sans-serif" transform="rotate(-90 ${xCenter} ${baseY + 8})">${mLabel}</text>`;
-
-                    return elements;
-                  }).join('')}
-                </svg>
-                `;
-              })()}
-            </div>
-          ` : ''}
-
-          <!-- Tabela Detalhada por Competência -->
-          <table>
-            <thead>
-              <tr>
-                <th>Competência</th>
-                <th>Regime</th>
-                <th>Fonte / Origem</th>
-                <th>Valor Contrato</th>
-                <th>Bônus</th>
-                <th>Comissão</th>
-                ${!isPJ ? '<th>FGTS</th>' : ''}
-                <th style="text-align: right;">Custo Real Desembolsado</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${sortedCosts.map(c => {
-                const isCLT = c.vinculo_tipo === 'CLT';
-                const cReal = (c.valor_liquido || 0) + (isCLT ? (c.valor_adiantamento || 0) : 0);
-                const badgeOrigem = getCostOrigemBadgeStyle(c.origem);
-                return `
-                <tr>
-                  <td><strong>${c.competencia.slice(0, 7)}</strong></td>
-                  <td>${c.vinculo_tipo}</td>
-                  <td>
-                    <span style="display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 9px; font-weight: 700; text-transform: uppercase; background: ${badgeOrigem.bg}; color: ${badgeOrigem.color}; border: 1px solid ${badgeOrigem.border};">
-                      ${formatCostOrigem(c.origem)}
-                    </span>
-                  </td>
-                  <td>${formatCurrency(c.valor_fixo || 0)}</td>
-                  <td>${formatCurrency(c.valor_bonus || 0)}</td>
-                  <td>${formatCurrency(c.valor_comissao || 0)}</td>
-                  ${!isPJ ? '<td>' + formatCurrency(c.valor_fgts || 0) + '</td>' : ''}
-                  <td style="text-align: right; font-weight: 700; color: #b45309;">${formatCurrency(cReal)}</td>
-                </tr>
-                `;
-              }).join('')}
-            </tbody>
-            ${costTotals ? `
-              <tfoot>
-                <tr style="background: #fffbeb; font-weight: 800; color: #92400e; border-top: 2px solid #fde68a;">
-                  <td colspan="3">TOTAL ACUMULADO (${sortedCosts.length} COMPETÊNCIAS)</td>
-                  <td>${formatCurrency(costTotals.fixed)}</td>
-                  <td>${formatCurrency(costTotals.bonus)}</td>
-                  <td>${formatCurrency(costTotals.comissao)}</td>
-                  ${!isPJ ? '<td>' + formatCurrency(costTotals.fgts) + '</td>' : ''}
-                  <td style="text-align: right; font-size: 13px; color: #b45309;">${formatCurrency(costTotals.realCost)}</td>
-                </tr>
-              </tfoot>
-            ` : ''}
-          </table>
-        </div>
-      `;
-    }
-
-    html += `
-        <script>
-          window.onload = function() {
-            window.print();
-          };
-        </script>
-      </body>
-      </html>
-    `;
+    const html = buildSingleProfileFullPdfHtml({
+      profile,
+      history: effectiveHistory,
+      sortedCosts,
+      costTotals,
+      loanSummary,
+      previousProfile,
+      isUnifiedExport,
+      previousTenureLabel: previousProfile
+        ? formatCompanyTime(previousProfile.start_date, previousProfile.resignation_date)
+        : undefined,
+      currentTenureLabel: formatCompanyTime(
+        profile.start_date,
+        profile.status === 'Inativo' ? (profile.resignation_date || profile.status_end_date) : undefined
+      ),
+      combinedTenureLabel: previousProfile
+        ? calculateCombinedCompanyTime(
+            previousProfile.start_date,
+            previousProfile.resignation_date,
+            profile.start_date,
+            profile.status === 'Inativo' ? (profile.resignation_date || profile.status_end_date) : undefined
+          )
+        : undefined,
+      remBrutoLabel: remLabel.bruto,
+      options: {
+        includePersonal,
+        includeContractual,
+        includeAddressContact,
+        includeBanking,
+        includeRemuneration,
+        includeTrajectory,
+        includeCostsHistory,
+        includeCostsChart,
+      },
+      companyLogoUrl,
+    });
 
     printWindow.document.write(html);
     printWindow.document.close();
@@ -1227,9 +685,13 @@ export function ProfileExportModal({
                   </div>
                   <div className="flex items-center gap-2">
                     <User size={15} className="text-amber-600" />
-                    <span className="text-xs font-bold text-slate-800">1. Identificação e Dados Pessoais</span>
+                    <span className="text-xs font-bold text-slate-800">
+                      {identity.isPJ ? '1. Identificação da Empresa (CNPJ) e Responsável Legal' : '1. Identificação e Dados Pessoais'}
+                    </span>
                   </div>
-                  <span className="text-[10px] text-slate-400 ml-auto font-medium">CPF, RG, Gênero, Nível, Grau</span>
+                  <span className="text-[10px] text-slate-400 ml-auto font-medium">
+                    {identity.isPJ ? 'Razão Social, CNPJ, Regime e Responsável Legal (CPF/RG)' : 'CPF, RG, Gênero, Nível, Grau'}
+                  </span>
                 </div>
 
                 {/* 2. Dados Contratuais e Empresa */}
@@ -1401,7 +863,7 @@ export function ProfileExportModal({
         </div>
 
         {/* Footer do Modal */}
-        <div className="p-6 border-t border-slate-100 bg-slate-50/80 flex items-center justify-between gap-4">
+        <div className="p-4 sm:p-6 border-t border-slate-100 bg-slate-50/80 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 sm:gap-4">
           <div className="text-xs text-slate-500 flex items-center gap-1.5">
             <HelpCircle size={14} className="text-amber-600 shrink-0" />
             <span>
@@ -1411,16 +873,16 @@ export function ProfileExportModal({
             </span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center justify-end gap-3">
             <button
               onClick={onClose}
-              className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-200/60 rounded-xl transition-all cursor-pointer"
+              className="min-h-[44px] px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-200/60 rounded-xl transition-all cursor-pointer"
             >
               Cancelar
             </button>
             <button
               onClick={exportFormat === 'pdf' ? handleExportPDF : handleExportCSV}
-              className="flex items-center gap-2 px-6 py-2.5 text-xs font-black text-amber-950 bg-gradient-to-r from-amber-300 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-500 rounded-xl shadow-md transition-all cursor-pointer active:scale-95"
+              className="min-h-[44px] flex-1 sm:flex-initial flex items-center justify-center gap-2 px-6 py-2.5 text-xs font-black text-amber-950 bg-gradient-to-r from-amber-300 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-500 rounded-xl shadow-md transition-all cursor-pointer active:scale-95"
             >
               <Download size={15} />
               <span>

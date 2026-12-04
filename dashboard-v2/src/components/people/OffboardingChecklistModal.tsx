@@ -5,6 +5,7 @@ import { X, Printer, ShieldAlert, CheckCircle2, AlertTriangle, Building2, User, 
 import { Employee, EmployeeSystemAccess } from '@/types/loans';
 import { getCompanyLogoUrl } from './PeopleBadges';
 import { SystemAppIcon } from './SystemAppIcon';
+import { escapeHtml, resolveProfilePdfIdentity } from '@/services/people-profile-pdf.service';
 
 interface OffboardingChecklistModalProps {
   isOpen: boolean;
@@ -48,8 +49,9 @@ export function OffboardingChecklistModal({
   const revokedCount = Object.values(checkedRevoked).filter(Boolean).length;
   const pendingCount = totalAccesses - revokedCount;
 
-  const isPJ = employee.linkType === 'PJ' || employee.linkType === 'MEI';
-  const displayName = isPJ && employee.corporate_name ? employee.corporate_name : employee.name;
+  const identity = resolveProfilePdfIdentity(employee);
+  const isPJ = identity.isPJ;
+  const displayName = identity.headerTitle;
   const companyLogoUrl = getCompanyLogoUrl(employee.company);
 
   // Impressão Formal do Termo de Revogação de Acessos
@@ -64,7 +66,7 @@ export function OffboardingChecklistModal({
       <!DOCTYPE html>
       <html>
       <head>
-        <title>Termo de Revogação de Acessos e Offboarding — ${displayName}</title>
+        <title>Termo de Revogação de Acessos e Offboarding — ${escapeHtml(displayName)}</title>
         <style>
           @page { size: A4 portrait; margin: 15mm; }
           body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 20px; font-size: 12px; line-height: 1.5; }
@@ -103,12 +105,13 @@ export function OffboardingChecklistModal({
 
         <div class="card">
           <div class="grid">
-            <div class="grid-item"><strong>Colaborador / Entidade:</strong> ${displayName}</div>
-            <div class="grid-item"><strong>CPF / CNPJ:</strong> ${employee.document_id || employee.pj_type || '-'}</div>
-            <div class="grid-item"><strong>Empresa / Vínculo:</strong> ${employee.company} (${employee.linkType})</div>
-            <div class="grid-item"><strong>Cadeira / Setor:</strong> ${employee.job_role || '-'} • ${employee.department || '-'}</div>
-            <div class="grid-item"><strong>Data do Desligamento:</strong> ${new Date().toLocaleDateString('pt-BR')}</div>
-            <div class="grid-item"><strong>Responsável pela Homologação:</strong> ${responsibleName}</div>
+            <div class="grid-item"><strong>${isPJ ? 'Contratada (Razão Social):' : 'Colaborador / Entidade:'}</strong> ${escapeHtml(displayName)}</div>
+            <div class="grid-item"><strong>${isPJ ? 'CNPJ:' : 'CPF:'}</strong> ${escapeHtml(isPJ ? (identity.cnpj || '-') : (employee.document_id || '-'))}</div>
+            ${isPJ ? `<div class="grid-item"><strong>Responsável Legal pelo CNPJ:</strong> ${escapeHtml(identity.legalRepresentative.name)}${identity.legalRepresentative.cpf ? ` (CPF ${escapeHtml(identity.legalRepresentative.cpf)})` : ''}</div>` : ''}
+            <div class="grid-item"><strong>Empresa Contratante / Regime:</strong> ${escapeHtml(employee.company)} (${escapeHtml(identity.regimeLabel)})</div>
+            <div class="grid-item"><strong>${isPJ ? 'Escopo / Área:' : 'Cadeira / Setor:'}</strong> ${escapeHtml(employee.job_role || '-')} • ${escapeHtml(employee.department || '-')}</div>
+            <div class="grid-item"><strong>${isPJ ? 'Data do Encerramento:' : 'Data do Desligamento:'}</strong> ${new Date().toLocaleDateString('pt-BR')}</div>
+            <div class="grid-item"><strong>Responsável pela Homologação:</strong> ${escapeHtml(responsibleName)}</div>
           </div>
         </div>
 
@@ -162,10 +165,13 @@ export function OffboardingChecklistModal({
 
         <div class="signatures">
           <div>
-            <div class="sig-line">${responsibleName}<br/><span style="font-size: 9px; font-weight: normal; color: #64748b;">Responsável pela Revogação de Acessos / TI</span></div>
+            <div class="sig-line">${escapeHtml(responsibleName)}<br/><span style="font-size: 9px; font-weight: normal; color: #64748b;">Responsável pela Revogação de Acessos / TI</span></div>
           </div>
           <div>
-            <div class="sig-line">${displayName}<br/><span style="font-size: 9px; font-weight: normal; color: #64748b;">Assinatura do Colaborador / Representante</span></div>
+            ${isPJ
+              ? `<div class="sig-line">${escapeHtml(displayName)}<br/><span style="font-size: 9px; font-weight: normal; color: #64748b;">Responsável Legal pelo CNPJ: ${escapeHtml(identity.legalRepresentative.name)}${identity.legalRepresentative.cpf ? ` • CPF ${escapeHtml(identity.legalRepresentative.cpf)}` : ''}</span></div>`
+              : `<div class="sig-line">${escapeHtml(displayName)}<br/><span style="font-size: 9px; font-weight: normal; color: #64748b;">Assinatura do Colaborador</span></div>`
+            }
           </div>
         </div>
 

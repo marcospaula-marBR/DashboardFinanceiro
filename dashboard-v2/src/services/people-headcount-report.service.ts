@@ -102,15 +102,45 @@ export function classifyEmployeeLegalNature(e: Partial<Employee>): HeadcountLega
   if (link.includes('ESTAG') || link.includes('ESTÁG')) {
     return 'ESTAGIO';
   }
-  if (link.includes('PJ') || link.includes('MEI')) {
+  if (link === 'CLT' || link.startsWith('CLT ') || link.startsWith('CLT-')) {
+    return 'CLT';
+  }
+  const pjKeywords = [
+    'PJ',
+    'MEI',
+    'SIMPLES',
+    'PRESUMIDO',
+    'LUCRO REAL',
+    'LTDA',
+    'EIRELI',
+    'SLU',
+    'TERCEIR',
+    'CREDENCIAD',
+    'PRESTADOR',
+  ];
+  if (pjKeywords.some((kw) => link.includes(kw))) {
     return 'PJ';
   }
-  if (link.includes('CLT')) {
-    return 'CLT';
+  const taxRegime = (e.tax_regime || '').trim().toUpperCase();
+  if (
+    taxRegime &&
+    taxRegime !== 'CLT' &&
+    taxRegime !== 'NÃO IDENTIFICADO' &&
+    taxRegime !== 'NAO IDENTIFICADO'
+  ) {
+    return 'PJ';
+  }
+  const relNature = (e.relationshipNature || '').trim().toUpperCase();
+  if (relNature.includes('PJ') || relNature.includes('MEI') || relNature === 'ACCREDITED_COMPANY') {
+    return 'PJ';
+  }
+  const entityType = (e.entityType || '').trim().toLowerCase();
+  if (['legal_entity', 'partner', 'supplier', 'external_consultancy', 'accredited_provider'].includes(entityType)) {
+    return 'PJ';
   }
   const hasPjDoc = Boolean((e.pj_type || '').trim());
   const corp = (e.corporate_name || '').trim().toUpperCase();
-  const isEmployerCorp = corp.includes('D.Z.M') || corp === 'DZM' || corp.includes('MAR BRASIL') || corp === 'G2';
+  const isEmployerCorp = corp.includes('D.Z.M') || corp === 'DZM' || corp.includes('MAR BRASIL') || corp === 'MARBR' || corp === 'G2';
   if (hasPjDoc || (corp && !isEmployerCorp) || e.is_outsourced === true) {
     return 'PJ';
   }

@@ -1,0 +1,1423 @@
+import type { Employee, MonthlyCost } from '@/types/loans';
+
+export interface ProfilePdfHistoryItem {
+  id?: string;
+  employee_id?: string;
+  event_type: string;
+  change_date: string;
+  previous_value?: string;
+  new_value?: string;
+  observations?: string;
+  created_at?: string;
+}
+
+export interface ProfilePdfLoanSummary {
+  totalTaken: number;
+  totalReceived: number;
+  balance: number;
+}
+
+export interface ProfilePdfCostTotals {
+  fixed: number;
+  bonus: number;
+  comissao: number;
+  horaExtra: number;
+  adicionalNot: number;
+  vr: number;
+  vt: number;
+  cesta: number;
+  ajudaCusto: number;
+  beneficios: number;
+  incentivos: number;
+  adiantamento: number;
+  decimo: number;
+  ferias: number;
+  rescisao: number;
+  descontos: number;
+  fgts: number;
+  inss: number;
+  irrf: number;
+  liquido: number;
+  realCost: number;
+}
+
+export interface ProfilePdfLegalRepresentative {
+  name: string;
+  cpf: string | null;
+  rg: string | null;
+  gender: string | null;
+  personalEmail: string | null;
+  personalPhone: string | null;
+  residentialZipCode: string | null;
+  residentialAddress: string | null;
+  personalCityUf: string | null;
+}
+
+export interface ProfilePdfCnpjAddress {
+  zipCode: string | null;
+  fullAddress: string | null;
+  cityUf: string | null;
+}
+
+export interface ProfilePdfIdentity {
+  isPJ: boolean;
+  headerTitle: string;
+  corporateName: string | null;
+  cnpj: string | null;
+  regimeLabel: string;
+  documentSubtitle: string;
+  showPhoto: boolean;
+  photoUrl: string | null;
+  legalRepresentative: ProfilePdfLegalRepresentative;
+  cnpjAddress: ProfilePdfCnpjAddress;
+}
+
+export interface ProfileAuditPdfParams {
+  profile: Partial<Employee>;
+  sortedCosts: MonthlyCost[];
+  costTotals: ProfilePdfCostTotals | null;
+  includeCostsChart: boolean;
+  companyLogoUrl?: string | null;
+  generatedAt?: Date;
+}
+
+export interface ProfileFullPdfOptions {
+  includePersonal: boolean;
+  includeContractual: boolean;
+  includeAddressContact: boolean;
+  includeBanking: boolean;
+  includeRemuneration: boolean;
+  includeTrajectory: boolean;
+  includeCostsHistory: boolean;
+  includeCostsChart: boolean;
+}
+
+export interface ProfileFullPdfParams {
+  profile: Partial<Employee>;
+  history: ProfilePdfHistoryItem[];
+  sortedCosts: MonthlyCost[];
+  costTotals: ProfilePdfCostTotals | null;
+  loanSummary: ProfilePdfLoanSummary | null;
+  previousProfile?: Partial<Employee> | null;
+  isUnifiedExport: boolean;
+  previousTenureLabel?: string | null;
+  currentTenureLabel?: string | null;
+  combinedTenureLabel?: string | null;
+  remBrutoLabel: string;
+  options: ProfileFullPdfOptions;
+  companyLogoUrl?: string | null;
+  generatedAt?: Date;
+}
+
+export interface BatchProfilePdfOptions {
+  includePersonal: boolean;
+  includeContractual: boolean;
+  includeAddressContact: boolean;
+  includeBanking: boolean;
+  includeRemuneration: boolean;
+  includeCostsHistory: boolean;
+}
+
+export interface BatchProfilesFullPdfParams {
+  employees: Partial<Employee>[];
+  allMonthlyCosts: MonthlyCost[];
+  options: BatchProfilePdfOptions;
+  getCompanyLogoUrl: (company?: string) => string;
+  generatedAt?: Date;
+}
+
+const PJ_LINK_KEYWORDS = [
+  'PJ',
+  'MEI',
+  'SIMPLES',
+  'PRESUMIDO',
+  'LUCRO REAL',
+  'LTDA',
+  'EIRELI',
+  'SLU',
+  'TERCEIR',
+  'CREDENCIAD',
+  'PRESTADOR',
+];
+
+const EXTERNAL_ENTITY_TYPES = [
+  'legal_entity',
+  'partner',
+  'supplier',
+  'external_consultancy',
+  'accredited_provider',
+];
+
+export function escapeHtml(value: string | null | undefined): string {
+  if (value === null || value === undefined) return '';
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function formatCurrencyBrl(value: number): string {
+  const num = Number(value);
+  const safe = Number.isFinite(num) ? num : 0;
+  return new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  }).format(safe === 0 ? 0 : safe);
+}
+
+export function formatDateBr(dateStr?: string | null): string {
+  if (!dateStr) return '-';
+  const raw = String(dateStr).trim();
+  if (!raw) return '-';
+  const datePart = raw.slice(0, 10);
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(datePart);
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  }
+  try {
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return raw;
+    return d.toLocaleDateString('pt-BR');
+  } catch {
+    return raw;
+  }
+}
+
+export function formatCostOrigem(origem?: string): string {
+  if (!origem) return 'Lançamento Base';
+  const o = origem.toLowerCase();
+  if (o.includes('dianna_batch_clt')) return 'Folha Mensal Dianna (CLT)';
+  if (o.includes('dianna_import')) return 'Planilha Dianna (Importação)';
+  if (o.includes('manual')) return 'Lançamento Manual';
+  if (o.includes('holerite_pdf') || o.includes('pdf')) return 'Holerite PDF (OCR)';
+  if (o.includes('csv')) return 'Planilha CSV';
+  return origem;
+}
+
+export function getCostOrigemBadgeStyle(origem?: string): { bg: string; color: string; border: string } {
+  if (!origem) return { bg: '#f1f5f9', color: '#475569', border: '#cbd5e1' };
+  const o = origem.toLowerCase();
+  if (o.includes('dianna_batch_clt')) return { bg: '#e0f2fe', color: '#0369a1', border: '#bae6fd' };
+  if (o.includes('dianna_import')) return { bg: '#f0f9ff', color: '#0369a1', border: '#bae6fd' };
+  if (o.includes('manual')) return { bg: '#fffbeb', color: '#b45309', border: '#fde68a' };
+  if (o.includes('holerite_pdf') || o.includes('pdf')) return { bg: '#ecfdf5', color: '#047857', border: '#a7f3d0' };
+  if (o.includes('csv')) return { bg: '#f8fafc', color: '#334155', border: '#cbd5e1' };
+  return { bg: '#f1f5f9', color: '#475569', border: '#cbd5e1' };
+}
+
+export function cleanContractorCorporateName(corporateName?: string | null): string | null {
+  const trimmed = String(corporateName || '').trim();
+  if (!trimmed) return null;
+  const upper = trimmed.toUpperCase();
+  if (
+    upper.includes('D.Z.M') ||
+    upper === 'DZM' ||
+    upper.includes('MAR BRASIL') ||
+    upper === 'MARBR' ||
+    upper === 'G2'
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function formatAddressParts(parts: {
+  street?: string;
+  number?: string;
+  complement?: string;
+  neighborhood?: string;
+  city?: string;
+  state?: string;
+  fallbackFull?: string;
+}): string | null {
+  const street = String(parts.street || '').trim();
+  const number = String(parts.number || '').trim();
+  const complement = String(parts.complement || '').trim();
+  const neighborhood = String(parts.neighborhood || '').trim();
+  const city = String(parts.city || '').trim();
+  const state = String(parts.state || '').trim();
+
+  const segments: string[] = [];
+  if (street) {
+    segments.push(number ? `${street}, ${number}` : street);
+  }
+  if (complement) segments.push(complement);
+  if (neighborhood) segments.push(neighborhood);
+  if (city) {
+    segments.push(state ? `${city}/${state}` : city);
+  } else if (state) {
+    segments.push(state);
+  }
+
+  if (segments.length > 0) {
+    return segments.join(' - ');
+  }
+
+  const fallback = String(parts.fallbackFull || '').trim();
+  return fallback || null;
+}
+
+export function isPjContractProfile(profile: Partial<Employee> | null | undefined): boolean {
+  if (!profile) return false;
+  const link = (profile.linkType || profile.employment_type || '').trim().toUpperCase();
+
+  // Explicit non-PJ first so legacy contaminated corporate_name never misclassifies CLT/Estágio
+  if (link.includes('ESTAG') || link.includes('ESTÁG')) {
+    return false;
+  }
+  if (link === 'CLT' || link.startsWith('CLT ') || link.startsWith('CLT-')) {
+    return false;
+  }
+
+  if (PJ_LINK_KEYWORDS.some((kw) => link.includes(kw))) {
+    return true;
+  }
+
+  const taxRegime = (profile.tax_regime || '').trim().toUpperCase();
+  if (
+    taxRegime &&
+    taxRegime !== 'CLT' &&
+    taxRegime !== 'NÃO IDENTIFICADO' &&
+    taxRegime !== 'NAO IDENTIFICADO'
+  ) {
+    return true;
+  }
+
+  const relNature = (profile.relationshipNature || '').trim().toUpperCase();
+  if (relNature.includes('PJ') || relNature.includes('MEI') || relNature === 'ACCREDITED_COMPANY') {
+    return true;
+  }
+
+  const entityType = (profile.entityType || '').trim().toLowerCase();
+  if (EXTERNAL_ENTITY_TYPES.includes(entityType)) {
+    return true;
+  }
+
+  const hasPjDoc = Boolean((profile.pj_type || '').trim());
+  const hasContractorCorp = Boolean(cleanContractorCorporateName(profile.corporate_name));
+  if (hasPjDoc || hasContractorCorp || profile.is_outsourced === true) {
+    return true;
+  }
+
+  return false;
+}
+
+function buildPjRegimeLabel(profile: Partial<Employee>): string {
+  const tax = (profile.tax_regime || '').trim();
+  const link = (profile.linkType || profile.employment_type || '').trim();
+  const taxUpper = tax.toUpperCase();
+  const linkUpper = link.toUpperCase();
+
+  if (tax && taxUpper !== 'NÃO IDENTIFICADO' && taxUpper !== 'NAO IDENTIFICADO') {
+    if (taxUpper.startsWith('PJ')) return tax;
+    return `PJ • ${tax}`;
+  }
+  if (linkUpper === 'MEI') {
+    return 'PJ • MEI';
+  }
+  if (link) {
+    return linkUpper.includes('PJ') ? link : `PJ • ${link}`;
+  }
+  return 'PJ';
+}
+
+export function resolveProfilePdfIdentity(profile: Partial<Employee> | null | undefined): ProfilePdfIdentity {
+  const safeProfile = profile || {};
+  const isPJ = isPjContractProfile(safeProfile);
+  const meta = (safeProfile.metadata as Record<string, unknown> | undefined) || {};
+  const rawPhoto = (safeProfile.avatar || safeProfile.photo_url || meta.photo_url || null) as string | null;
+
+  const corporateName = cleanContractorCorporateName(safeProfile.corporate_name);
+  const rawPjType = (safeProfile.pj_type || '').trim();
+  const docDigits = (safeProfile.document_id || '').replace(/\D/g, '');
+  const cnpj = rawPjType || (docDigits.length === 14 ? (safeProfile.document_id || '').trim() : null);
+
+  const personalName = (safeProfile.responsible_name || safeProfile.name || '-').trim() || '-';
+  const respCpfRaw = (safeProfile.responsible_cpf || '').trim();
+  const personalCpf = respCpfRaw || (docDigits.length === 11 ? (safeProfile.document_id || '').trim() : null);
+  const personalRg = (safeProfile.responsible_rg || safeProfile.document_rg || '').trim() || null;
+
+  const personalCity = (safeProfile.city || '').trim();
+  const personalState = (safeProfile.state || '').trim();
+  const personalCityUf = personalCity ? `${personalCity}${personalState ? '/' + personalState : ''}` : null;
+
+  const cnpjCity = (safeProfile.cnpj_city || '').trim();
+  const cnpjState = (safeProfile.cnpj_state || '').trim();
+  const cnpjCityUf = cnpjCity ? `${cnpjCity}${cnpjState ? '/' + cnpjState : ''}` : null;
+
+  const headerTitle = isPJ
+    ? corporateName || (cnpj ? `CNPJ ${cnpj}` : 'Empresa Contratada (Razão Social não informada)')
+    : (safeProfile.name || 'Contratado').trim() || 'Contratado';
+
+  const regimeLabel = isPJ
+    ? buildPjRegimeLabel(safeProfile)
+    : (safeProfile.linkType || safeProfile.employment_type || 'CLT').trim() || 'CLT';
+
+  return {
+    isPJ,
+    headerTitle,
+    corporateName,
+    cnpj,
+    regimeLabel,
+    documentSubtitle: isPJ ? 'Ficha do Prestador de Serviços (PJ)' : 'Ficha Cadastral Executiva',
+    showPhoto: !isPJ && Boolean(rawPhoto),
+    photoUrl: !isPJ ? rawPhoto : null,
+    legalRepresentative: {
+      name: personalName,
+      cpf: personalCpf,
+      rg: personalRg,
+      gender: (safeProfile.gender || '').trim() || null,
+      personalEmail: (safeProfile.email || '').trim() || null,
+      personalPhone: (safeProfile.phone || '').trim() || null,
+      residentialZipCode: (safeProfile.zip_code || '').trim() || null,
+      residentialAddress: formatAddressParts({
+        street: safeProfile.street,
+        number: safeProfile.number,
+        complement: safeProfile.complement,
+        neighborhood: safeProfile.neighborhood,
+        city: safeProfile.city,
+        state: safeProfile.state,
+        fallbackFull: safeProfile.endereco_completo,
+      }),
+      personalCityUf,
+    },
+    cnpjAddress: {
+      zipCode: (safeProfile.cnpj_zip_code || '').trim() || null,
+      fullAddress: formatAddressParts({
+        street: safeProfile.cnpj_street,
+        number: safeProfile.cnpj_number,
+        complement: safeProfile.cnpj_complement,
+        neighborhood: safeProfile.cnpj_neighborhood,
+        city: safeProfile.cnpj_city,
+        state: safeProfile.cnpj_state,
+      }),
+      cityUf: cnpjCityUf,
+    },
+  };
+}
+
+function buildEvolutionSvgChart(
+  sortedCosts: MonthlyCost[],
+  config: { minWidth: number; barMaxH: number; baseY: number; svgH: number; topY: number; xOffset: number }
+): string {
+  if (!sortedCosts || sortedCosts.length === 0) return '';
+  const maxCost = Math.max(
+    ...sortedCosts.map((c) => (c.valor_liquido || 0) + (c.vinculo_tipo === 'CLT' ? c.valor_adiantamento || 0 : 0)),
+    1
+  );
+  const count = sortedCosts.length;
+  const svgW = Math.max(config.minWidth, count * 22);
+  const chartW = svgW - 50;
+  const slotWidth = chartW / count;
+  const { barMaxH, baseY, svgH, topY, xOffset } = config;
+  const stepY = Math.round((baseY - topY) / 3);
+  const monthsShort = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+
+  return `
+    <svg width="100%" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display: block; overflow: visible; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
+      <line x1="${xOffset - 5}" y1="${topY}" x2="${svgW}" y2="${topY}" stroke="#f1f5f9" stroke-width="1" />
+      <line x1="${xOffset - 5}" y1="${topY + stepY}" x2="${svgW}" y2="${topY + stepY}" stroke="#f1f5f9" stroke-width="1" />
+      <line x1="${xOffset - 5}" y1="${topY + stepY * 2}" x2="${svgW}" y2="${topY + stepY * 2}" stroke="#f1f5f9" stroke-width="1" />
+      <line x1="${xOffset - 5}" y1="${baseY}" x2="${svgW}" y2="${baseY}" stroke="#cbd5e1" stroke-width="1.5" />
+      ${sortedCosts
+        .map((c, idx) => {
+          const barWidth = Math.max(3, Math.min(slotWidth * 0.65, 24));
+          const xCenter = xOffset + idx * slotWidth + slotWidth / 2;
+          const xBar = xCenter - barWidth / 2;
+          const isCLT = c.vinculo_tipo === 'CLT';
+          const realCost = (c.valor_liquido || 0) + (isCLT ? c.valor_adiantamento || 0 : 0);
+          const hasCost = realCost >= 0.01;
+          const barH = hasCost ? Math.max(6, Math.round((realCost / maxCost) * barMaxH)) : 2;
+          const yBar = baseY - barH;
+          const yValLabel = yBar - 5;
+          const compParts = String(c.competencia || '').split('-');
+          const mLabel = `${monthsShort[parseInt(compParts[1] || '1', 10) - 1] || 'Mês'}/${(compParts[0] || '').slice(2)}`;
+          const valLabel = realCost >= 1000 ? `R$ ${(realCost / 1000).toFixed(1)}k` : `R$ ${realCost.toFixed(0)}`;
+          const fontSize = Math.min(8.5, Math.max(6, slotWidth * 0.45));
+          let elements = '';
+          if (hasCost) {
+            elements += `<text x="${xCenter}" y="${yValLabel}" text-anchor="start" font-size="${fontSize}" font-weight="800" fill="#047857" font-family="sans-serif" transform="rotate(-90 ${xCenter} ${yValLabel})">${escapeHtml(valLabel)}</text>`;
+            elements += `<rect x="${xBar}" y="${yBar}" width="${barWidth}" height="${barH}" rx="2" fill="#10b981" stroke="#059669" stroke-width="0.5" style="-webkit-print-color-adjust: exact; print-color-adjust: exact;" />`;
+          } else {
+            elements += `<rect x="${xBar}" y="${baseY - 2}" width="${barWidth}" height="2" fill="#e2e8f0" style="-webkit-print-color-adjust: exact; print-color-adjust: exact;" />`;
+          }
+          elements += `<text x="${xCenter}" y="${baseY + 8}" text-anchor="end" font-size="${fontSize}" font-weight="${hasCost ? '700' : '500'}" fill="${hasCost ? '#334155' : '#94a3b8'}" font-family="sans-serif" transform="rotate(-90 ${xCenter} ${baseY + 8})">${escapeHtml(mLabel)}</text>`;
+          return elements;
+        })
+        .join('')}
+    </svg>
+  `;
+}
+
+export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): string {
+  const { profile, sortedCosts, costTotals, includeCostsChart, companyLogoUrl, generatedAt } = params;
+  const identity = resolveProfilePdfIdentity(profile);
+  const now = generatedAt || new Date();
+  const prevContrato = Number(profile.remuneration_fixed || profile.remuneration || 0);
+  const totalPrevisto = prevContrato * sortedCosts.length;
+  const totalReal = costTotals ? costTotals.realCost : 0;
+  const diffTotal = totalReal - totalPrevisto;
+  const avgMonthlyCost = costTotals && sortedCosts.length > 0 ? costTotals.realCost / sortedCosts.length : 0;
+
+  const headerLeftHtml = identity.isPJ
+    ? `
+      <div>
+        <span style="background: #f0fdfa; color: #134e4a; border: 1px solid #99f6e4; padding: 2px 7px; border-radius: 6px; font-size: 9px; font-weight: 800; text-transform: uppercase; display: inline-block; margin-bottom: 3px;">
+          Auditoria de Faturamento &amp; Custos por Competência (PJ)
+        </span>
+        <h1 style="font-size: 20px; margin: 0; color: #0f172a; font-weight: 800;">${escapeHtml(identity.headerTitle)}</h1>
+        <p style="margin: 2px 0 0 0; color: #475569; font-size: 10.5px; font-weight: 600;">
+          CNPJ: <strong>${escapeHtml(identity.cnpj || '-')}</strong> &nbsp;|&nbsp; Regime: <strong>${escapeHtml(identity.regimeLabel)}</strong>
+        </p>
+        <p style="margin: 2px 0 0 0; color: #64748b; font-size: 10.5px; font-weight: 600;">
+          Escopo: <strong>${escapeHtml(profile.job_role || 'Não especificado')}</strong> &nbsp;|&nbsp; Empresa Contratante: <strong>${escapeHtml(profile.company || 'MarBR')}</strong>
+        </p>
+      </div>
+    `
+    : `
+      <div style="display: flex; align-items: center; gap: 14px;">
+        ${identity.showPhoto && identity.photoUrl ? `<img src="${escapeHtml(identity.photoUrl)}" style="width: 58px; height: 58px; border-radius: 50%; object-fit: cover; border: 2px solid #f59e0b;" />` : ''}
+        <div>
+          <span style="background: #fef3c7; color: #92400e; border: 1px solid #fde68a; padding: 2px 7px; border-radius: 6px; font-size: 9px; font-weight: 800; text-transform: uppercase; display: inline-block; margin-bottom: 3px;">
+            Auditoria de Faturamento &amp; Custos por Competência
+          </span>
+          <h1 style="font-size: 20px; margin: 0; color: #0f172a; font-weight: 800;">${escapeHtml(identity.headerTitle)}</h1>
+          <p style="margin: 2px 0 0 0; color: #64748b; font-size: 11px; font-weight: 600;">
+            Escopo: <strong>${escapeHtml(profile.job_role || 'Não especificado')}</strong> &nbsp;|&nbsp; Regime: <strong>${escapeHtml(identity.regimeLabel)}</strong> &nbsp;|&nbsp; Empresa: <strong>${escapeHtml(profile.company || 'MarBR')}</strong>
+          </p>
+        </div>
+      </div>
+    `;
+
+  const pjLegalRepCardHtml = identity.isPJ
+    ? `
+      <div style="margin-bottom: 14px; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #0f766e; padding: 10px 12px; border-radius: 8px;">
+        <div style="font-size: 9.5px; font-weight: 800; text-transform: uppercase; color: #134e4a; margin-bottom: 6px; letter-spacing: 0.4px;">
+          Responsável Legal pelo CNPJ
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;">
+          <div>
+            <span style="font-size: 8.5px; font-weight: 700; color: #64748b; text-transform: uppercase; display: block;">Nome do Responsável Legal</span>
+            <span style="font-size: 11.5px; font-weight: 700; color: #0f172a;">${escapeHtml(identity.legalRepresentative.name)}</span>
+          </div>
+          <div>
+            <span style="font-size: 8.5px; font-weight: 700; color: #64748b; text-transform: uppercase; display: block;">CPF do Responsável Legal</span>
+            <span style="font-size: 11.5px; font-weight: 700; color: #0f172a;">${escapeHtml(identity.legalRepresentative.cpf || '-')}</span>
+          </div>
+          ${identity.legalRepresentative.rg ? `
+            <div>
+              <span style="font-size: 8.5px; font-weight: 700; color: #64748b; text-transform: uppercase; display: block;">RG do Responsável Legal</span>
+              <span style="font-size: 11.5px; font-weight: 700; color: #0f172a;">${escapeHtml(identity.legalRepresentative.rg)}</span>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `
+    : '';
+
+  return `
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <title>Relatório de Auditoria — ${escapeHtml(identity.headerTitle)}</title>
+      <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #0f172a; margin: 25px; line-height: 1.5; font-size: 11.5px; }
+        .header { border-bottom: 2px solid ${identity.isPJ ? '#0f766e' : '#f59e0b'}; padding-bottom: 12px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: flex-end; }
+        .badge-source { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 9px; font-weight: 700; text-transform: uppercase; border: 1px solid transparent; }
+        .badge-status { display: inline-block; padding: 2px 6px; border-radius: 9999px; font-size: 9px; font-weight: 800; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 11px; }
+        th { background: #f8fafc; color: #475569; font-weight: 700; text-transform: uppercase; font-size: 9px; text-align: left; padding: 7px 5px; border-bottom: 2px solid #e2e8f0; }
+        td { padding: 7px 5px; border-bottom: 1px solid #f1f5f9; color: #334155; }
+        @media print { body { margin: 12px; } }
+      </style>
+    </head>
+    <body>
+      <div class="header">
+        ${headerLeftHtml}
+        <div style="text-align: right; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 4px;">
+          ${companyLogoUrl ? `<img src="${escapeHtml(companyLogoUrl)}" style="max-height: 42px; max-width: 150px; object-fit: contain;" />` : ''}
+          <p style="font-size: 9.5px; color: #94a3b8; margin: 0;">Emitido em ${now.toLocaleDateString('pt-BR')} às ${now.toLocaleTimeString('pt-BR')}</p>
+        </div>
+      </div>
+
+      ${pjLegalRepCardHtml}
+
+      <!-- Cards de Resumo Executivo da Auditoria -->
+      <div style="margin-bottom: 16px; background: #fffdf5; border: 1.5px solid #fde68a; padding: 12px; border-radius: 8px;">
+        <div style="font-size: 10.5px; font-weight: 800; text-transform: uppercase; color: #92400e; margin-bottom: 8px; border-bottom: 1px solid #fef3c7; padding-bottom: 4px; display: flex; justify-content: space-between;">
+          <span>Painel de Conciliação e Auditoria Financeira</span>
+          <span>${sortedCosts.length} Competência(s) Auditada(s)</span>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;">
+          <div style="background: #ffffff; padding: 8px 10px; border-radius: 6px; border-left: 3px solid #f59e0b;">
+            <span style="font-size: 9px; font-weight: 700; color: #64748b; text-transform: uppercase; display: block;">Previsto Mensal (Contrato)</span>
+            <span style="font-size: 13px; font-weight: 800; color: #0f172a; display: block; margin-top: 2px;">${formatCurrencyBrl(prevContrato)}</span>
+          </div>
+          <div style="background: #ffffff; padding: 8px 10px; border-radius: 6px; border-left: 3px solid #10b981;">
+            <span style="font-size: 9px; font-weight: 700; color: #047857; text-transform: uppercase; display: block;">Média Real Desembolsada</span>
+            <span style="font-size: 13px; font-weight: 800; color: #047857; display: block; margin-top: 2px;">${formatCurrencyBrl(avgMonthlyCost)}</span>
+          </div>
+          <div style="background: #ffffff; padding: 8px 10px; border-radius: 6px; border-left: 3px solid #b45309;">
+            <span style="font-size: 9px; font-weight: 700; color: #92400e; text-transform: uppercase; display: block;">Total Desembolsado</span>
+            <span style="font-size: 13px; font-weight: 800; color: #b45309; display: block; margin-top: 2px;">${formatCurrencyBrl(totalReal)}</span>
+          </div>
+          <div style="background: ${Math.abs(diffTotal) < 0.01 ? '#ecfdf5' : diffTotal > 0 ? '#fff1f2' : '#f0f9ff'}; padding: 8px 10px; border-radius: 6px; border-left: 3px solid ${Math.abs(diffTotal) < 0.01 ? '#10b981' : diffTotal > 0 ? '#f43f5e' : '#0284c7'};">
+            <span style="font-size: 9px; font-weight: 700; color: ${Math.abs(diffTotal) < 0.01 ? '#047857' : diffTotal > 0 ? '#be123c' : '#0369a1'}; text-transform: uppercase; display: block;">Divergência Acumulada</span>
+            <span style="font-size: 13px; font-weight: 800; color: ${Math.abs(diffTotal) < 0.01 ? '#047857' : diffTotal > 0 ? '#be123c' : '#0369a1'}; display: block; margin-top: 2px;">
+              ${diffTotal > 0 ? '+' : ''}${formatCurrencyBrl(diffTotal)}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      ${includeCostsChart && sortedCosts.length > 0 ? `
+        <div style="margin-top: 10px; margin-bottom: 14px; background: #ffffff; border: 1px solid #cbd5e1; padding: 10px; border-radius: 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
+          <div style="font-size: 10px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 8px; font-family: sans-serif;">
+            Evolução do Custo Histórico por Competência (Rótulos de Valor R$)
+          </div>
+          ${buildEvolutionSvgChart(sortedCosts, { minWidth: 540, barMaxH: 85, baseY: 145, svgH: 220, topY: 20, xOffset: 35 })}
+        </div>
+      ` : ''}
+
+      <table>
+        <thead>
+          <tr>
+            <th>Competência</th>
+            <th>Regime</th>
+            <th>Fonte / Origem</th>
+            <th>Previsto</th>
+            <th>Fixo Real</th>
+            <th>Bônus/Comissão</th>
+            <th>${identity.isPJ ? 'Conectiv./Reemb.' : 'Benef./Encargos'}</th>
+            <th>${identity.isPJ ? 'Glosas/Deduções' : 'Descontos'}</th>
+            <th style="text-align: right;">Custo Real</th>
+            <th style="text-align: right;">Diferença</th>
+            <th style="text-align: center;">Status</th>
+            <th>Observação</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${sortedCosts
+            .map((c) => {
+              const isCLT = c.vinculo_tipo === 'CLT';
+              const cReal = (c.valor_liquido || 0) + (isCLT ? c.valor_adiantamento || 0 : 0);
+              const diff = cReal - prevContrato;
+              const isMatch = Math.abs(diff) < 0.01;
+              const badgeOrigem = getCostOrigemBadgeStyle(c.origem);
+              const benEnc = identity.isPJ
+                ? c.valor_ajuda_custo || 0
+                : (c.valor_vr || 0) + (c.valor_vt || 0) + (c.valor_cesta || 0) + (c.valor_ajuda_custo || 0) + (c.valor_fgts || 0);
+              const varTotal = (c.valor_bonus || 0) + (c.valor_comissao || 0);
+              return `
+                <tr>
+                  <td><strong>${escapeHtml(c.competencia.slice(0, 7))}</strong></td>
+                  <td>${escapeHtml(c.vinculo_tipo)}</td>
+                  <td>
+                    <span class="badge-source" style="background: ${badgeOrigem.bg}; color: ${badgeOrigem.color}; border-color: ${badgeOrigem.border};">
+                      ${escapeHtml(formatCostOrigem(c.origem))}
+                    </span>
+                  </td>
+                  <td>${formatCurrencyBrl(prevContrato)}</td>
+                  <td>${formatCurrencyBrl(c.valor_fixo || 0)}</td>
+                  <td>${formatCurrencyBrl(varTotal)}</td>
+                  <td>${formatCurrencyBrl(benEnc)}</td>
+                  <td>${formatCurrencyBrl(c.valor_descontos || 0)}</td>
+                  <td style="text-align: right; font-weight: 700; color: #b45309;">${formatCurrencyBrl(cReal)}</td>
+                  <td style="text-align: right; font-weight: 700; color: ${isMatch ? '#047857' : diff > 0 ? '#b91c1c' : '#0369a1'};">
+                    ${diff > 0 ? '+' : ''}${formatCurrencyBrl(diff)}
+                  </td>
+                  <td style="text-align: center;">
+                    <span class="badge-status" style="background: ${isMatch ? '#ecfdf5' : diff > 0 ? '#fff1f2' : '#f0f9ff'}; color: ${isMatch ? '#047857' : diff > 0 ? '#be123c' : '#0369a1'}; border: 1px solid ${isMatch ? '#a7f3d0' : diff > 0 ? '#fecdd3' : '#bae6fd'};">
+                      ${isMatch ? 'Conciliado' : diff > 0 ? 'Acima (+)' : 'Abaixo (-)'}
+                    </span>
+                  </td>
+                  <td style="font-size: 10px; color: #64748b;">${escapeHtml(c.observacao || '-')}</td>
+                </tr>
+              `;
+            })
+            .join('')}
+        </tbody>
+        ${costTotals ? `
+          <tfoot>
+            <tr style="background: #fffbeb; font-weight: 800; color: #92400e; border-top: 2px solid #fde68a;">
+              <td colspan="3">TOTAL ACUMULADO (${sortedCosts.length} COMPETÊNCIAS)</td>
+              <td>${formatCurrencyBrl(totalPrevisto)}</td>
+              <td>${formatCurrencyBrl(costTotals.fixed)}</td>
+              <td>${formatCurrencyBrl(costTotals.bonus + costTotals.comissao)}</td>
+              <td>${formatCurrencyBrl(identity.isPJ ? costTotals.ajudaCusto : costTotals.beneficios + costTotals.fgts)}</td>
+              <td>${formatCurrencyBrl(costTotals.descontos)}</td>
+              <td style="text-align: right; font-size: 12px; color: #b45309;">${formatCurrencyBrl(costTotals.realCost)}</td>
+              <td style="text-align: right; font-size: 12px; color: ${Math.abs(diffTotal) < 0.01 ? '#047857' : diffTotal > 0 ? '#be123c' : '#0369a1'};">
+                ${diffTotal > 0 ? '+' : ''}${formatCurrencyBrl(diffTotal)}
+              </td>
+              <td style="text-align: center;">${Math.abs(diffTotal) < 0.01 ? '100% OK' : 'Divergente'}</td>
+              <td>-</td>
+            </tr>
+          </tfoot>
+        ` : ''}
+      </table>
+      <script>
+        window.onload = function() { window.print(); };
+      </script>
+    </body>
+    </html>
+  `;
+}
+
+export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): string {
+  const {
+    profile,
+    history,
+    sortedCosts,
+    costTotals,
+    loanSummary,
+    previousProfile,
+    isUnifiedExport,
+    previousTenureLabel,
+    currentTenureLabel,
+    combinedTenureLabel,
+    remBrutoLabel,
+    options,
+    companyLogoUrl,
+    generatedAt,
+  } = params;
+
+  const identity = resolveProfilePdfIdentity(profile);
+  const isPJ = identity.isPJ;
+  const now = generatedAt || new Date();
+
+  const headerLeftHtml = isPJ
+    ? `
+      <div>
+        <h1 style="font-size: 22px; margin: 0; color: #0f172a; font-weight: 800;">${escapeHtml(identity.headerTitle)}</h1>
+        <p style="margin: 3px 0 0 0; color: #0f766e; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">
+          Ficha do Prestador de Serviços (PJ) • ${escapeHtml(profile.job_role || 'Escopo Especializado')}
+        </p>
+        ${isUnifiedExport && previousProfile ? `<div style="margin-top: 4px;"><span style="background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; padding: 2px 8px; border-radius: 9999px; font-size: 9px; font-weight: 800; text-transform: uppercase;">✦ Histórico Unificado (${escapeHtml(previousProfile.linkType || 'CLT')} + ${escapeHtml(identity.regimeLabel)})</span></div>` : ''}
+        <p style="margin: 3px 0 0 0; color: #334155; font-size: 11px; font-weight: 600;">
+          CNPJ: <strong>${escapeHtml(identity.cnpj || '-')}</strong> &nbsp;|&nbsp; Regime: <strong>${escapeHtml(identity.regimeLabel)}</strong> &nbsp;|&nbsp; Empresa Contratante: <strong style="color: #b45309;">${escapeHtml(profile.company || 'MarBR')}</strong>
+        </p>
+      </div>
+    `
+    : `
+      <div style="display: flex; align-items: center; gap: 15px;">
+        ${identity.showPhoto && identity.photoUrl ? `<img src="${escapeHtml(identity.photoUrl)}" style="width: 64px; height: 64px; border-radius: 50%; object-fit: cover; border: 2.5px solid #f59e0b; box-shadow: 0 2px 6px rgba(0,0,0,0.15);" />` : ''}
+        <div>
+          <h1 style="font-size: 22px; margin: 0; color: #0f172a; font-weight: 800;">${escapeHtml(identity.headerTitle)}</h1>
+          <p style="margin: 3px 0 0 0; color: #64748b; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">
+            Ficha Cadastral Executiva • ${escapeHtml(profile.job_role || 'Função não informada')}
+          </p>
+          ${isUnifiedExport && previousProfile ? `<div style="margin-top: 4px;"><span style="background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; padding: 2px 8px; border-radius: 9999px; font-size: 9px; font-weight: 800; text-transform: uppercase;">✦ Histórico Unificado (${escapeHtml(previousProfile.linkType || 'CLT')} + ${escapeHtml(identity.regimeLabel)})</span></div>` : ''}
+          <p style="margin: 2px 0 0 0; color: #334155; font-size: 11px; font-weight: 600;">
+            Empresa Contratante: <strong style="color: #b45309;">${escapeHtml(profile.company || 'MarBR')}</strong> &nbsp;|&nbsp; Regime: <strong>${escapeHtml(identity.regimeLabel)}</strong>
+          </p>
+        </div>
+      </div>
+    `;
+
+  let html = `
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <title>${isPJ ? 'Ficha do Prestador (PJ)' : 'Ficha Cadastral'} — ${escapeHtml(identity.headerTitle)}</title>
+      <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #0f172a; margin: 30px; line-height: 1.5; font-size: 13px; }
+        .header { border-bottom: 2px solid ${isPJ ? '#0f766e' : '#f59e0b'}; padding-bottom: 15px; margin-bottom: 25px; display: flex; justify-content: space-between; align-items: flex-end; }
+        .header h1 { font-size: 22px; margin: 0; color: #0f172a; font-weight: 800; }
+        .header p { margin: 4px 0 0 0; color: #64748b; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
+        .section { margin-bottom: 25px; page-break-inside: avoid; }
+        .section-title { font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; color: ${isPJ ? '#134e4a' : '#b45309'}; background: ${isPJ ? '#f0fdfa' : '#fffbeb'}; padding: 6px 10px; border-left: 4px solid ${isPJ ? '#0f766e' : '#f59e0b'}; border-radius: 4px; margin-bottom: 12px; }
+        .sub-block { margin-top: 12px; padding: 10px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-left: 3px solid #0f766e; border-radius: 6px; }
+        .sub-block-title { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px; color: #134e4a; margin-bottom: 8px; }
+        .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px 24px; }
+        .field { display: flex; flex-direction: column; }
+        .field-label { font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 2px; }
+        .field-value { font-size: 13px; font-weight: 600; color: #1e293b; }
+        table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
+        th { background: #f8fafc; color: #475569; font-weight: 700; text-transform: uppercase; font-size: 10px; text-align: left; padding: 8px; border-bottom: 2px solid #e2e8f0; }
+        td { padding: 8px; border-bottom: 1px solid #f1f5f9; color: #334155; }
+        @media print { body { margin: 15px; } }
+      </style>
+    </head>
+    <body>
+      <div class="header">
+        ${headerLeftHtml}
+        <div style="text-align: right; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 6px;">
+          ${companyLogoUrl ? `<img src="${escapeHtml(companyLogoUrl)}" style="max-height: 48px; max-width: 170px; object-fit: contain;" />` : ''}
+          <p style="font-size: 10px; color: #94a3b8; margin: 0;">Emitido em ${now.toLocaleDateString('pt-BR')} às ${now.toLocaleTimeString('pt-BR')}</p>
+        </div>
+      </div>
+  `;
+
+  if (options.includePersonal) {
+    if (isPJ) {
+      html += `
+        <div class="section">
+          <div class="section-title">1. Identificação da Pessoa Jurídica (Contratada)</div>
+          <div class="grid">
+            <div class="field"><span class="field-label">Razão Social</span><span class="field-value">${escapeHtml(identity.corporateName || '-')}</span></div>
+            <div class="field"><span class="field-label">CNPJ</span><span class="field-value">${escapeHtml(identity.cnpj || '-')}</span></div>
+            <div class="field"><span class="field-label">Regime Tributário / Contratual</span><span class="field-value">${escapeHtml(identity.regimeLabel)}</span></div>
+            <div class="field"><span class="field-label">Nível / Camada</span><span class="field-value">${escapeHtml(profile.camada || profile.nivel || '-')}</span></div>
+            <div class="field"><span class="field-label">Grau</span><span class="field-value">${escapeHtml(profile.grau || '-')}</span></div>
+          </div>
+
+          <div class="sub-block">
+            <div class="sub-block-title">Responsável Legal pelo CNPJ (Dados Pessoais)</div>
+            <div class="grid">
+              <div class="field"><span class="field-label">Nome do Responsável Legal</span><span class="field-value">${escapeHtml(identity.legalRepresentative.name)}</span></div>
+              <div class="field"><span class="field-label">CPF do Responsável Legal</span><span class="field-value">${escapeHtml(identity.legalRepresentative.cpf || '-')}</span></div>
+              <div class="field"><span class="field-label">RG do Responsável Legal</span><span class="field-value">${escapeHtml(identity.legalRepresentative.rg || '-')}</span></div>
+              ${identity.legalRepresentative.gender ? `<div class="field"><span class="field-label">Gênero</span><span class="field-value">${escapeHtml(identity.legalRepresentative.gender)}</span></div>` : ''}
+            </div>
+          </div>
+        </div>
+      `;
+    } else {
+      html += `
+        <div class="section">
+          <div class="section-title">1. Identificação e Dados Pessoais</div>
+          <div class="grid">
+            <div class="field"><span class="field-label">Nome Completo</span><span class="field-value">${escapeHtml(profile.name || '-')}</span></div>
+            <div class="field"><span class="field-label">CPF</span><span class="field-value">${escapeHtml(profile.document_id || '-')}</span></div>
+            <div class="field"><span class="field-label">RG</span><span class="field-value">${escapeHtml(profile.document_rg || '-')}</span></div>
+            <div class="field"><span class="field-label">Gênero</span><span class="field-value">${escapeHtml(profile.gender || '-')}</span></div>
+            <div class="field"><span class="field-label">Nível</span><span class="field-value">${escapeHtml(profile.nivel || '-')}</span></div>
+            <div class="field"><span class="field-label">Grau</span><span class="field-value">${escapeHtml(profile.grau || '-')}</span></div>
+          </div>
+        </div>
+      `;
+    }
+  }
+
+  if (options.includeContractual) {
+    html += `
+      <div class="section">
+        <div class="section-title">${isPJ ? '2. Dados do Contrato e Prestação de Serviços' : '2. Dados Contratuais e Empresa'}</div>
+        <div class="grid">
+          <div class="field"><span class="field-label">Empresa Contratante</span><span class="field-value">${escapeHtml(profile.company || '-')}</span></div>
+          <div class="field"><span class="field-label">Regime Contratual</span><span class="field-value">${escapeHtml(identity.regimeLabel)}</span></div>
+          <div class="field"><span class="field-label">${isPJ ? 'Escopo / Objeto do Serviço' : 'Escopo do Contrato'}</span><span class="field-value">${escapeHtml(profile.job_role || '-')}</span></div>
+          <div class="field"><span class="field-label">${isPJ ? 'Área Atendida / Unidade' : 'Setor / Departamento'}</span><span class="field-value">${escapeHtml(profile.department || '-')}</span></div>
+          <div class="field"><span class="field-label">${isPJ ? 'Início da Vigência / Prestação' : 'Início Contrato'}</span><span class="field-value">${escapeHtml(formatDateBr(profile.start_date))}</span></div>
+          <div class="field"><span class="field-label">${isPJ ? 'Vencimento / Término da Vigência' : 'Vencimento do Contrato'}</span><span class="field-value">${escapeHtml(formatDateBr(profile.contract_expiry_date))}</span></div>
+          ${profile.resignation_date ? `<div class="field"><span class="field-label">${isPJ ? 'Data do Distrato / Rescisão' : 'Data de Encerramento / Rescisão'}</span><span class="field-value">${escapeHtml(formatDateBr(profile.resignation_date))}</span></div>` : ''}
+          <div class="field"><span class="field-label">Status do Cadastro</span><span class="field-value">${escapeHtml(profile.status || 'Ativo')}</span></div>
+        </div>
+        ${isUnifiedExport && previousProfile ? `
+          <div style="margin-top: 14px; padding: 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px;">
+            <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 8px;">
+              Quadro de Vínculos Contratuais e Tempo de Casa Consolidado
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; font-size: 11px;">
+              <div style="background: #ffffff; padding: 10px; border-radius: 6px; border: 1px solid #cbd5e1;">
+                <strong style="color: #64748b; font-size: 10px; text-transform: uppercase; display: block;">
+                  1º Vínculo (Anterior - ${escapeHtml(previousProfile.linkType || 'CLT')})
+                </strong>
+                <div style="font-weight: 700; margin-top: 2px;">${escapeHtml(previousProfile.job_role || 'Vínculo Anterior')} • ${escapeHtml(previousProfile.company || 'MarBR')}</div>
+                <div style="color: #475569; margin-top: 2px;">Vigência: ${escapeHtml(formatDateBr(previousProfile.start_date))} a ${escapeHtml(formatDateBr(previousProfile.resignation_date || 'Rescisão'))}</div>
+                <div style="font-weight: 700; color: #334155; margin-top: 2px;">Tempo no Vínculo: ${escapeHtml(previousTenureLabel || '-')}</div>
+              </div>
+              <div style="background: #ffffff; padding: 10px; border-radius: 6px; border: 1px solid #a7f3d0;">
+                <strong style="color: #047857; font-size: 10px; text-transform: uppercase; display: block;">
+                  2º Vínculo (Vigente - ${escapeHtml(identity.regimeLabel)})
+                </strong>
+                <div style="font-weight: 700; margin-top: 2px;">${escapeHtml(profile.job_role || 'Prestação de Serviços')} • ${escapeHtml(profile.company || 'MarBR')}</div>
+                <div style="color: #475569; margin-top: 2px;">Início: ${escapeHtml(formatDateBr(profile.start_date))}</div>
+                <div style="font-weight: 700; color: #047857; margin-top: 2px;">Tempo no Vínculo: ${escapeHtml(currentTenureLabel || '-')}</div>
+              </div>
+            </div>
+            <div style="margin-top: 10px; padding: 8px 12px; background: #ecfdf5; border-radius: 6px; border-left: 3px solid #10b981; display: flex; justify-content: space-between; align-items: center;">
+              <span style="font-size: 11px; font-weight: 800; color: #065f46; text-transform: uppercase;">TEMPO TOTAL DE CASA ACUMULADO (AMBOS OS REGIMES):</span>
+              <span style="font-size: 12px; font-weight: 800; color: #047857;">${escapeHtml(combinedTenureLabel || '-')}</span>
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  if (options.includeAddressContact) {
+    if (isPJ) {
+      const hasRepPersonalContact = Boolean(
+        identity.legalRepresentative.personalEmail ||
+          identity.legalRepresentative.personalPhone ||
+          identity.legalRepresentative.residentialZipCode ||
+          identity.legalRepresentative.residentialAddress
+      );
+
+      html += `
+        <div class="section">
+          <div class="section-title">3. Endereço do CNPJ e Contatos Comerciais</div>
+          <div class="grid">
+            <div class="field"><span class="field-label">E-mail Corporativo / Comercial</span><span class="field-value">${escapeHtml(profile.email_professional || '-')}</span></div>
+            <div class="field"><span class="field-label">Telefone Comercial</span><span class="field-value">${escapeHtml(profile.phone_professional || '-')}</span></div>
+            <div class="field"><span class="field-label">CEP do CNPJ</span><span class="field-value">${escapeHtml(identity.cnpjAddress.zipCode || '-')}</span></div>
+            <div class="field"><span class="field-label">Endereço Comercial do CNPJ</span><span class="field-value">${escapeHtml(identity.cnpjAddress.fullAddress || '-')}</span></div>
+          </div>
+          ${hasRepPersonalContact ? `
+            <div class="sub-block">
+              <div class="sub-block-title">Contatos e Endereço do Responsável Legal pelo CNPJ</div>
+              <div class="grid">
+                <div class="field"><span class="field-label">E-mail Pessoal (Responsável Legal)</span><span class="field-value">${escapeHtml(identity.legalRepresentative.personalEmail || '-')}</span></div>
+                <div class="field"><span class="field-label">Telefone Pessoal (Responsável Legal)</span><span class="field-value">${escapeHtml(identity.legalRepresentative.personalPhone || '-')}</span></div>
+                <div class="field"><span class="field-label">CEP Residencial (Responsável Legal)</span><span class="field-value">${escapeHtml(identity.legalRepresentative.residentialZipCode || '-')}</span></div>
+                <div class="field"><span class="field-label">Endereço Residencial (Responsável Legal)</span><span class="field-value">${escapeHtml(identity.legalRepresentative.residentialAddress || '-')}</span></div>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    } else {
+      const fullAddr = formatAddressParts({
+        street: profile.street,
+        number: profile.number,
+        complement: profile.complement,
+        neighborhood: profile.neighborhood,
+        city: profile.city,
+        state: profile.state,
+        fallbackFull: profile.endereco_completo,
+      });
+
+      html += `
+        <div class="section">
+          <div class="section-title">3. Endereço e Contatos</div>
+          <div class="grid">
+            <div class="field"><span class="field-label">E-mail Pessoal</span><span class="field-value">${escapeHtml(profile.email || '-')}</span></div>
+            <div class="field"><span class="field-label">E-mail Profissional</span><span class="field-value">${escapeHtml(profile.email_professional || '-')}</span></div>
+            <div class="field"><span class="field-label">Telefone Pessoal</span><span class="field-value">${escapeHtml(profile.phone || '-')}</span></div>
+            <div class="field"><span class="field-label">Telefone Profissional</span><span class="field-value">${escapeHtml(profile.phone_professional || '-')}</span></div>
+            <div class="field"><span class="field-label">CEP Residencial</span><span class="field-value">${escapeHtml(profile.zip_code || '-')}</span></div>
+            <div class="field"><span class="field-label">Endereço Completo</span><span class="field-value">${escapeHtml(fullAddr || '-')}</span></div>
+          </div>
+        </div>
+      `;
+    }
+  }
+
+  if (options.includeBanking) {
+    html += `
+      <div class="section">
+        <div class="section-title">4. Dados Bancários e Pagamento</div>
+        <div class="grid">
+          <div class="field"><span class="field-label">Chave PIX</span><span class="field-value">${escapeHtml(profile.pix_key || '-')}</span></div>
+          <div class="field"><span class="field-label">Plano de Comissão</span><span class="field-value">${escapeHtml(profile.commission_plan || 'Padrão')}</span></div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (options.includeRemuneration) {
+    const fixed = profile.remuneration_fixed || 0;
+    const bonus = profile.remuneration_bonus || 0;
+    const conn = profile.remuneration_connectivity || 0;
+    const inc = profile.remuneration_incentives || 0;
+    const comm = profile.remuneration_commission || 0;
+    const totalCost = fixed + bonus + conn + inc + comm;
+
+    html += `
+      <div class="section">
+        <div class="section-title">${isPJ ? '5. Honorários Contratuais e Ficha Executiva' : '5. Remuneração e Ficha Executiva'}</div>
+        <table>
+          <thead>
+            <tr><th>Item</th><th style="text-align: right;">Valor Mensal (R$)</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>${escapeHtml(remBrutoLabel)}</td><td style="text-align: right; font-weight: 600;">${formatCurrencyBrl(fixed)}</td></tr>
+            <tr><td>Bônus</td><td style="text-align: right; font-weight: 600;">${formatCurrencyBrl(bonus)}</td></tr>
+            <tr><td>Comissão</td><td style="text-align: right; font-weight: 600;">${formatCurrencyBrl(comm)}</td></tr>
+            <tr><td>Conectividade</td><td style="text-align: right; font-weight: 600;">${formatCurrencyBrl(conn)}</td></tr>
+            <tr><td>Incentivos</td><td style="text-align: right; font-weight: 600;">${formatCurrencyBrl(inc)}</td></tr>
+            <tr style="background: #fffbeb; font-weight: 800; color: #92400e;"><td>CUSTO TOTAL</td><td style="text-align: right; color: #b45309; font-size: 14px;">${formatCurrencyBrl(totalCost)}</td></tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  if (options.includeTrajectory && history.length > 0) {
+    html += `
+      <div class="section">
+        <div class="section-title">6. Tempo de Serviços e Histórico de Alterações</div>
+        <table>
+          <thead>
+            <tr><th>Data</th><th>Evento</th><th>Anterior</th><th>Novo Valor</th><th>Observações</th></tr>
+          </thead>
+          <tbody>
+            ${history
+              .map((h) => {
+                const evType =
+                  h.event_type === 'Cargo' || h.event_type?.toLowerCase().includes('função')
+                    ? 'Escopo'
+                    : h.event_type === 'Remuneração'
+                      ? 'Honorários'
+                      : h.event_type;
+                const obs = (h.observations || '')
+                  .replace(/\bCargo\b/g, 'Escopo')
+                  .replace(/\bcargo\b/g, 'escopo')
+                  .replace(/\bRemuneração\b/g, 'Honorários')
+                  .replace(/\bremuneração\b/g, 'honorários');
+                return `
+                  <tr>
+                    <td>${escapeHtml(formatDateBr(h.change_date))}</td>
+                    <td><strong>${escapeHtml(evType)}</strong></td>
+                    <td>${escapeHtml(h.previous_value || '-')}</td>
+                    <td>${escapeHtml(h.new_value || '-')}</td>
+                    <td>${escapeHtml(obs || '-')}</td>
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  if (options.includeCostsHistory && sortedCosts.length > 0) {
+    const avgMonthlyCost = costTotals && sortedCosts.length > 0 ? costTotals.realCost / sortedCosts.length : 0;
+    const effectiveLoan =
+      loanSummary ||
+      (profile.totalTaken || (profile as Record<string, unknown>).loan_amount
+        ? {
+            totalTaken: Number(profile.totalTaken || (profile as Record<string, unknown>).loan_amount || 0),
+            totalReceived: Number(profile.totalReceived || 0),
+            balance: Number(profile.balance || 0),
+          }
+        : null);
+
+    html += `
+      <div class="section">
+        <div class="section-title">7. Histórico de Custos por Competência, Gráfico e Totalizadores</div>
+        ${costTotals ? `
+          <div style="margin-bottom: 18px; background: #fffdf5; border: 1.5px solid #fef3c7; padding: 14px; border-radius: 8px;">
+            <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; color: #92400e; margin-bottom: 10px; border-bottom: 1px solid #fde68a; padding-bottom: 4px;">
+              Totalizadores Acumulados de Valores ${isPJ ? 'Contratuais' : 'Recebidos'} por Competência
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
+              <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
+                <span class="field-label">${isPJ ? 'Total Valor Contrato' : 'Total Valor Contrato (Fixo)'}</span>
+                <span class="field-value">${formatCurrencyBrl(costTotals.fixed)}</span>
+              </div>
+              <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
+                <span class="field-label">Total Bônus</span>
+                <span class="field-value">${formatCurrencyBrl(costTotals.bonus)}</span>
+              </div>
+              <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
+                <span class="field-label">Total Comissões</span>
+                <span class="field-value">${formatCurrencyBrl(costTotals.comissao)}</span>
+              </div>
+              ${!isPJ ? `
+                <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
+                  <span class="field-label">Total Horas Extras</span>
+                  <span class="field-value">${formatCurrencyBrl(costTotals.horaExtra)}</span>
+                </div>
+                <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
+                  <span class="field-label">Total Benefícios (VR/VT/Cesta)</span>
+                  <span class="field-value">${formatCurrencyBrl(costTotals.beneficios)}</span>
+                </div>
+                <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
+                  <span class="field-label">Total FGTS Empresa</span>
+                  <span class="field-value">${formatCurrencyBrl(costTotals.fgts)}</span>
+                </div>
+                <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
+                  <span class="field-label">Total 13º &amp; Férias</span>
+                  <span class="field-value">${formatCurrencyBrl(costTotals.decimo + costTotals.ferias)}</span>
+                </div>
+              ` : ''}
+              <div style="background: #ecfdf5; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #10b981; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
+                <span class="field-label" style="color: #047857;">Média por Competência Desembolsada</span>
+                <span class="field-value" style="color: #047857; font-weight: 800;">${formatCurrencyBrl(avgMonthlyCost)}</span>
+              </div>
+              <div style="background: #fef3c7; padding: 8px 12px; border-radius: 6px; border-left: 4px solid #b45309; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
+                <span class="field-label" style="color: #92400e; font-weight: 800;">TOTAL ACUMULADO DESEMBOLSADO</span>
+                <span class="field-value" style="color: #b45309; font-size: 14px; font-weight: 800;">${formatCurrencyBrl(costTotals.realCost)}</span>
+              </div>
+            </div>
+          </div>
+          ${effectiveLoan && (effectiveLoan.totalTaken > 0 || effectiveLoan.balance > 0 || effectiveLoan.totalReceived > 0) ? `
+            <div style="margin-top: 14px; margin-bottom: 16px; background: #0f172a; border: 1px solid #1e293b; padding: 14px; border-radius: 8px; color: #ffffff; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
+              <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #fbbf24; margin-bottom: 10px; font-family: sans-serif; letter-spacing: 0.5px;">
+                Resumo do Empréstimo Corporativo (Posição Financeira)
+              </div>
+              <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
+                <div style="background: #1e293b; padding: 10px 12px; border-radius: 6px; border-left: 4px solid #f59e0b;">
+                  <span style="font-size: 9px; font-weight: 700; color: #94a3b8; text-transform: uppercase; display: block; font-family: sans-serif;">Total Tomado</span>
+                  <span style="font-size: 13px; font-weight: 800; color: #fef08a; display: block; margin-top: 3px; font-family: sans-serif;">${formatCurrencyBrl(effectiveLoan.totalTaken)}</span>
+                </div>
+                <div style="background: #1e293b; padding: 10px 12px; border-radius: 6px; border-left: 4px solid #10b981;">
+                  <span style="font-size: 9px; font-weight: 700; color: #94a3b8; text-transform: uppercase; display: block; font-family: sans-serif;">Total Pago</span>
+                  <span style="font-size: 13px; font-weight: 800; color: #6ee7b7; display: block; margin-top: 3px; font-family: sans-serif;">${formatCurrencyBrl(effectiveLoan.totalReceived)}</span>
+                </div>
+                <div style="background: #1e293b; padding: 10px 12px; border-radius: 6px; border-left: 4px solid #f43f5e;">
+                  <span style="font-size: 9px; font-weight: 700; color: #94a3b8; text-transform: uppercase; display: block; font-family: sans-serif;">Saldo Devedor</span>
+                  <span style="font-size: 13px; font-weight: 800; color: #fda4af; display: block; margin-top: 3px; font-family: sans-serif;">${formatCurrencyBrl(effectiveLoan.balance)}</span>
+                </div>
+              </div>
+            </div>
+          ` : ''}
+        ` : ''}
+
+        ${options.includeCostsChart && sortedCosts.length > 0 ? `
+          <div style="margin-top: 15px; margin-bottom: 16px; background: #ffffff; border: 1px solid #cbd5e1; padding: 14px; border-radius: 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
+            <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 12px; font-family: sans-serif;">
+              Gráfico de Evolução do Custo Histórico por Competência (Valores e Competências em Orientação Vertical)
+            </div>
+            ${buildEvolutionSvgChart(sortedCosts, { minWidth: 560, barMaxH: 95, baseY: 160, svgH: 240, topY: 25, xOffset: 40 })}
+          </div>
+        ` : ''}
+
+        <table>
+          <thead>
+            <tr>
+              <th>Competência</th>
+              <th>Regime</th>
+              <th>Fonte / Origem</th>
+              <th>Valor Contrato</th>
+              <th>Bônus</th>
+              <th>Comissão</th>
+              ${!isPJ ? '<th>FGTS</th>' : ''}
+              <th style="text-align: right;">Custo Real Desembolsado</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${sortedCosts
+              .map((c) => {
+                const isCLT = c.vinculo_tipo === 'CLT';
+                const cReal = (c.valor_liquido || 0) + (isCLT ? c.valor_adiantamento || 0 : 0);
+                const badgeOrigem = getCostOrigemBadgeStyle(c.origem);
+                return `
+                  <tr>
+                    <td><strong>${escapeHtml(c.competencia.slice(0, 7))}</strong></td>
+                    <td>${escapeHtml(c.vinculo_tipo)}</td>
+                    <td>
+                      <span style="display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 9px; font-weight: 700; text-transform: uppercase; background: ${badgeOrigem.bg}; color: ${badgeOrigem.color}; border: 1px solid ${badgeOrigem.border};">
+                        ${escapeHtml(formatCostOrigem(c.origem))}
+                      </span>
+                    </td>
+                    <td>${formatCurrencyBrl(c.valor_fixo || 0)}</td>
+                    <td>${formatCurrencyBrl(c.valor_bonus || 0)}</td>
+                    <td>${formatCurrencyBrl(c.valor_comissao || 0)}</td>
+                    ${!isPJ ? `<td>${formatCurrencyBrl(c.valor_fgts || 0)}</td>` : ''}
+                    <td style="text-align: right; font-weight: 700; color: #b45309;">${formatCurrencyBrl(cReal)}</td>
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+          ${costTotals ? `
+            <tfoot>
+              <tr style="background: #fffbeb; font-weight: 800; color: #92400e; border-top: 2px solid #fde68a;">
+                <td colspan="3">TOTAL ACUMULADO (${sortedCosts.length} COMPETÊNCIAS)</td>
+                <td>${formatCurrencyBrl(costTotals.fixed)}</td>
+                <td>${formatCurrencyBrl(costTotals.bonus)}</td>
+                <td>${formatCurrencyBrl(costTotals.comissao)}</td>
+                ${!isPJ ? `<td>${formatCurrencyBrl(costTotals.fgts)}</td>` : ''}
+                <td style="text-align: right; font-size: 13px; color: #b45309;">${formatCurrencyBrl(costTotals.realCost)}</td>
+              </tr>
+            </tfoot>
+          ` : ''}
+        </table>
+      </div>
+    `;
+  }
+
+  html += `
+      <script>
+        window.onload = function() {
+          window.print();
+        };
+      </script>
+    </body>
+    </html>
+  `;
+
+  return html;
+}
+
+export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams): string {
+  const { employees, allMonthlyCosts, options, getCompanyLogoUrl } = params;
+
+  let batchHtml = `
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <title>Fichas de Contratados em Lote (${employees.length} Registros)</title>
+      <style>
+        @page { size: A4 portrait; margin: 15mm; }
+        body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #1e293b; background: #fff; margin: 0; padding: 0; font-size: 11px; }
+        .page-break { page-break-after: always; }
+        .header { border-bottom: 2px solid #f59e0b; padding-bottom: 12px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; }
+        .header.header-pj { border-bottom-color: #0f766e; }
+        .section { margin-bottom: 18px; }
+        .section-title { font-size: 12px; font-weight: 800; text-transform: uppercase; color: #0f172a; border-bottom: 1.5px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 10px; }
+        .sub-block { margin-top: 10px; padding: 8px 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-left: 3px solid #0f766e; border-radius: 6px; }
+        .sub-block-title { font-size: 10px; font-weight: 800; text-transform: uppercase; color: #134e4a; margin-bottom: 6px; }
+        .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+        .field { background: #f8fafc; padding: 6px 10px; border-radius: 6px; border: 1px solid #e2e8f0; }
+        .field-label { font-size: 9px; font-weight: 700; color: #64748b; text-transform: uppercase; display: block; }
+        .field-value { font-size: 11px; font-weight: 700; color: #0f172a; margin-top: 2px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 10px; }
+        th { background: #f1f5f9; color: #475569; font-weight: 800; text-transform: uppercase; padding: 6px; border: 1px solid #cbd5e1; text-align: left; }
+        td { padding: 6px; border: 1px solid #e2e8f0; text-align: left; }
+        .badge-source { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 8.5px; font-weight: 700; text-transform: uppercase; }
+      </style>
+    </head>
+    <body>
+  `;
+
+  employees.forEach((profile, index) => {
+    const identity = resolveProfilePdfIdentity(profile);
+    const isPJ = identity.isPJ;
+    const companyLogoUrl = getCompanyLogoUrl(profile.company);
+    const empCosts = allMonthlyCosts.filter((c) => c.employee_id === profile.id);
+
+    const costTotals =
+      empCosts.length > 0
+        ? empCosts.reduce(
+            (acc, c) => {
+              const isCLT = c.vinculo_tipo === 'CLT';
+              const realCost = (c.valor_liquido || 0) + (isCLT ? c.valor_adiantamento || 0 : 0);
+              acc.fixed += c.valor_fixo || 0;
+              acc.bonus += c.valor_bonus || 0;
+              acc.comissao += c.valor_comissao || 0;
+              acc.horaExtra += c.valor_hora_extra || 0;
+              acc.beneficios += (c.valor_vr || 0) + (c.valor_vt || 0) + (c.valor_cesta || 0) + (c.valor_ajuda_custo || 0);
+              acc.fgts += c.valor_fgts || 0;
+              acc.decimo += c.valor_decimo_terceiro || 0;
+              acc.ferias += c.valor_ferias || 0;
+              acc.descontos += c.valor_descontos || 0;
+              acc.realCost += realCost;
+              return acc;
+            },
+            { fixed: 0, bonus: 0, comissao: 0, horaExtra: 0, beneficios: 0, fgts: 0, decimo: 0, ferias: 0, descontos: 0, realCost: 0 }
+          )
+        : null;
+
+    batchHtml += `
+      <div class="header${isPJ ? ' header-pj' : ''}">
+        ${isPJ ? `
+          <div>
+            <h1 style="font-size: 20px; margin: 0; color: #0f172a; font-weight: 800;">${escapeHtml(identity.headerTitle)}</h1>
+            <p style="margin: 2px 0 0 0; color: #0f766e; font-size: 10px; font-weight: 700; text-transform: uppercase;">
+              Ficha do Prestador de Serviços (PJ) • Escopo: ${escapeHtml(profile.job_role || 'Não informado')}
+            </p>
+            <p style="margin: 2px 0 0 0; color: #334155; font-size: 10px; font-weight: 600;">
+              CNPJ: <strong>${escapeHtml(identity.cnpj || '-')}</strong> &nbsp;|&nbsp; Regime: <strong>${escapeHtml(identity.regimeLabel)}</strong> &nbsp;|&nbsp; Contratante: <strong style="color: #b45309;">${escapeHtml(profile.company || 'MarBR')}</strong>
+            </p>
+          </div>
+        ` : `
+          <div style="display: flex; align-items: center; gap: 12px;">
+            ${identity.showPhoto && identity.photoUrl ? `<img src="${escapeHtml(identity.photoUrl)}" style="width: 56px; height: 56px; border-radius: 50%; object-fit: cover; border: 2px solid #f59e0b;" />` : ''}
+            <div>
+              <h1 style="font-size: 20px; margin: 0; color: #0f172a; font-weight: 800;">${escapeHtml(identity.headerTitle)}</h1>
+              <p style="margin: 2px 0 0 0; color: #64748b; font-size: 10px; font-weight: 700; text-transform: uppercase;">
+                Ficha Cadastral Executiva • Cargo: ${escapeHtml(profile.job_role || 'Não informado')}
+              </p>
+              <p style="margin: 2px 0 0 0; color: #334155; font-size: 10px; font-weight: 600;">
+                Empresa: <strong style="color: #b45309;">${escapeHtml(profile.company || 'MarBR')}</strong> &nbsp;|&nbsp; Regime: <strong>${escapeHtml(identity.regimeLabel)}</strong>
+              </p>
+            </div>
+          </div>
+        `}
+        <div style="text-align: right; display: flex; flex-direction: column; align-items: flex-end;">
+          ${companyLogoUrl ? `<img src="${escapeHtml(companyLogoUrl)}" style="max-height: 42px; max-width: 150px; object-fit: contain;" />` : ''}
+          <p style="font-size: 9px; color: #94a3b8; margin: 4px 0 0 0;">Lote ${index + 1} de ${employees.length}</p>
+        </div>
+      </div>
+    `;
+
+    if (options.includePersonal) {
+      if (isPJ) {
+        batchHtml += `
+          <div class="section">
+            <div class="section-title">1. Identificação da Pessoa Jurídica (CNPJ)</div>
+            <div class="grid-3">
+              <div class="field"><span class="field-label">Razão Social</span><span class="field-value">${escapeHtml(identity.corporateName || '-')}</span></div>
+              <div class="field"><span class="field-label">CNPJ</span><span class="field-value">${escapeHtml(identity.cnpj || '-')}</span></div>
+              <div class="field"><span class="field-label">Regime Tributário / Contratual</span><span class="field-value">${escapeHtml(identity.regimeLabel)}</span></div>
+            </div>
+            <div class="sub-block">
+              <div class="sub-block-title">Responsável Legal pelo CNPJ (Dados Pessoais)</div>
+              <div class="grid-3">
+                <div class="field" style="background: #ffffff;"><span class="field-label">Nome do Responsável Legal</span><span class="field-value">${escapeHtml(identity.legalRepresentative.name)}</span></div>
+                <div class="field" style="background: #ffffff;"><span class="field-label">CPF do Responsável Legal</span><span class="field-value">${escapeHtml(identity.legalRepresentative.cpf || '-')}</span></div>
+                <div class="field" style="background: #ffffff;"><span class="field-label">RG do Responsável Legal</span><span class="field-value">${escapeHtml(identity.legalRepresentative.rg || '-')}</span></div>
+              </div>
+            </div>
+          </div>
+        `;
+      } else {
+        batchHtml += `
+          <div class="section">
+            <div class="section-title">1. Informações Pessoais &amp; Documentos</div>
+            <div class="grid-3">
+              <div class="field"><span class="field-label">Nome Completo</span><span class="field-value">${escapeHtml(profile.name || '-')}</span></div>
+              <div class="field"><span class="field-label">CPF</span><span class="field-value">${escapeHtml(profile.document_id || '-')}</span></div>
+              <div class="field"><span class="field-label">RG</span><span class="field-value">${escapeHtml(profile.document_rg || '-')}</span></div>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    if (options.includeContractual) {
+      batchHtml += `
+        <div class="section">
+          <div class="section-title">${isPJ ? '2. Dados Contratuais &amp; Prestação de Serviços' : '2. Dados Contratuais &amp; Regime'}</div>
+          <div class="grid-3">
+            <div class="field"><span class="field-label">Empresa Contratante</span><span class="field-value">${escapeHtml(profile.company || '-')}</span></div>
+            <div class="field"><span class="field-label">Regime Contratual</span><span class="field-value">${escapeHtml(identity.regimeLabel)}</span></div>
+            <div class="field"><span class="field-label">${isPJ ? 'Área Atendida / Unidade' : 'Setor / Departamento'}</span><span class="field-value">${escapeHtml(profile.department || '-')}</span></div>
+            <div class="field"><span class="field-label">${isPJ ? 'Escopo / Objeto do Serviço' : 'Cargo / Função'}</span><span class="field-value">${escapeHtml(profile.job_role || '-')}</span></div>
+            <div class="field"><span class="field-label">Local de Prestação</span><span class="field-value">${escapeHtml(profile.service_location || '-')}</span></div>
+            <div class="field"><span class="field-label">Status</span><span class="field-value">${escapeHtml(profile.status || '-')}</span></div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (options.includeAddressContact) {
+      if (isPJ) {
+        const hasRepPersonalContact = Boolean(
+          identity.legalRepresentative.personalEmail ||
+            identity.legalRepresentative.personalPhone ||
+            identity.legalRepresentative.personalCityUf
+        );
+
+        batchHtml += `
+          <div class="section">
+            <div class="section-title">3. Endereço do CNPJ &amp; Contatos Comerciais</div>
+            <div class="grid-3">
+              <div class="field"><span class="field-label">E-mail Corporativo</span><span class="field-value">${escapeHtml(profile.email_professional || '-')}</span></div>
+              <div class="field"><span class="field-label">Telefone Comercial</span><span class="field-value">${escapeHtml(profile.phone_professional || '-')}</span></div>
+              <div class="field"><span class="field-label">Cidade/UF do CNPJ</span><span class="field-value">${escapeHtml(identity.cnpjAddress.cityUf || '-')}</span></div>
+            </div>
+            ${hasRepPersonalContact ? `
+              <div class="sub-block">
+                <div class="sub-block-title">Contato do Responsável Legal pelo CNPJ</div>
+                <div class="grid-3">
+                  <div class="field" style="background: #ffffff;"><span class="field-label">E-mail Pessoal (Responsável Legal)</span><span class="field-value">${escapeHtml(identity.legalRepresentative.personalEmail || '-')}</span></div>
+                  <div class="field" style="background: #ffffff;"><span class="field-label">Telefone Pessoal (Responsável Legal)</span><span class="field-value">${escapeHtml(identity.legalRepresentative.personalPhone || '-')}</span></div>
+                  <div class="field" style="background: #ffffff;"><span class="field-label">Cidade/UF (Responsável Legal)</span><span class="field-value">${escapeHtml(identity.legalRepresentative.personalCityUf || '-')}</span></div>
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      } else {
+        batchHtml += `
+          <div class="section">
+            <div class="section-title">3. Endereço &amp; Contatos</div>
+            <div class="grid-3">
+              <div class="field"><span class="field-label">E-mail Profissional</span><span class="field-value">${escapeHtml(profile.email_professional || profile.email || '-')}</span></div>
+              <div class="field"><span class="field-label">Telefone</span><span class="field-value">${escapeHtml(profile.phone_professional || profile.phone || '-')}</span></div>
+              <div class="field"><span class="field-label">Cidade/UF</span><span class="field-value">${escapeHtml(identity.legalRepresentative.personalCityUf || '-')}</span></div>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    if (options.includeBanking) {
+      batchHtml += `
+        <div class="section">
+          <div class="section-title">4. Dados Bancários &amp; Chave PIX</div>
+          <div class="grid-2">
+            <div class="field"><span class="field-label">Chave PIX</span><span class="field-value">${escapeHtml(profile.pix_key || '-')}</span></div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (options.includeRemuneration) {
+      batchHtml += `
+        <div class="section">
+          <div class="section-title">${isPJ ? '5. Honorários Contratuais' : '5. Remuneração Base Contratual'}</div>
+          <div class="grid-3">
+            <div class="field"><span class="field-label">${isPJ ? 'Valor Contrato (Honorários)' : 'Valor Base'}</span><span class="field-value">${formatCurrencyBrl(profile.remuneration_fixed || profile.remuneration || 0)}</span></div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (options.includeCostsHistory && costTotals) {
+      const sortedCosts = [...empCosts].sort((a, b) => a.competencia.localeCompare(b.competencia));
+      batchHtml += `
+        <div class="section">
+          <div class="section-title">6. Histórico de Custos por Competência e Totalizadores</div>
+          <div style="margin-bottom: 12px; background: #fffdf5; border: 1.5px solid #fef3c7; padding: 10px; border-radius: 8px;">
+            <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;">
+              <div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total Valor Contrato</span><span class="field-value">${formatCurrencyBrl(costTotals.fixed)}</span></div>
+              <div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total Bônus</span><span class="field-value">${formatCurrencyBrl(costTotals.bonus)}</span></div>
+              <div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total Comissões</span><span class="field-value">${formatCurrencyBrl(costTotals.comissao)}</span></div>
+              ${!isPJ ? `<div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total FGTS</span><span class="field-value">${formatCurrencyBrl(costTotals.fgts)}</span></div>` : ''}
+              <div class="field" style="border-left: 3px solid #10b981;"><span class="field-label" style="color: #047857;">Média por Competência</span><span class="field-value" style="color: #047857;">${formatCurrencyBrl(costTotals.realCost / (empCosts.length || 1))}</span></div>
+              <div class="field" style="border-left: 4px solid #b45309; background: #fef3c7;"><span class="field-label" style="color: #92400e; font-weight:800;">TOTAL ACUMULADO</span><span class="field-value" style="color: #b45309;">${formatCurrencyBrl(costTotals.realCost)}</span></div>
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Competência</th>
+                <th>Regime</th>
+                <th>Fonte / Origem</th>
+                <th>Valor Contrato</th>
+                <th>Bônus</th>
+                <th>Comissão</th>
+                ${!isPJ ? '<th>FGTS</th>' : ''}
+                <th style="text-align: right;">Custo Real</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${sortedCosts
+                .map((c) => {
+                  const isCLT = c.vinculo_tipo === 'CLT';
+                  const cReal = (c.valor_liquido || 0) + (isCLT ? c.valor_adiantamento || 0 : 0);
+                  const badgeOrigem = getCostOrigemBadgeStyle(c.origem);
+                  return `
+                    <tr>
+                      <td><strong>${escapeHtml(c.competencia.slice(0, 7))}</strong></td>
+                      <td>${escapeHtml(c.vinculo_tipo)}</td>
+                      <td>
+                        <span class="badge-source" style="background: ${badgeOrigem.bg}; color: ${badgeOrigem.color}; border: 1px solid ${badgeOrigem.border};">
+                          ${escapeHtml(formatCostOrigem(c.origem))}
+                        </span>
+                      </td>
+                      <td>${formatCurrencyBrl(c.valor_fixo || 0)}</td>
+                      <td>${formatCurrencyBrl(c.valor_bonus || 0)}</td>
+                      <td>${formatCurrencyBrl(c.valor_comissao || 0)}</td>
+                      ${!isPJ ? `<td>${formatCurrencyBrl(c.valor_fgts || 0)}</td>` : ''}
+                      <td style="text-align: right; font-weight: 700; color: #b45309;">${formatCurrencyBrl(cReal)}</td>
+                    </tr>
+                  `;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (index < employees.length - 1) {
+      batchHtml += `<div class="page-break"></div>`;
+    }
+  });
+
+  batchHtml += `
+      <script>
+        window.onload = function() {
+          setTimeout(function() {
+            window.print();
+          }, 600);
+        }
+      </script>
+    </body>
+    </html>
+  `;
+
+  return batchHtml;
+}
