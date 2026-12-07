@@ -30,8 +30,10 @@ const BPR_STORAGE_KEY = 'marbrasil_bpr_config_v1';
 const BPR_PREFS_STORAGE_PREFIX = 'marbrasil_bpr_prefs_v2:';
 const BPR_RUNS_STORAGE_KEY = 'marbrasil_bpr_runs_history_v1';
 const BPR_SCENARIOS_STORAGE_KEY = 'marbrasil_bpr_scenarios_v2';
+const BPR_DELETED_SCENARIOS_KEY = 'marbrasil_bpr_deleted_scenario_ids_v1';
 const GLOBAL_CONFIG_NAME = '__SYSTEM_GLOBAL_CONFIG__';
 const BPR_CLOUD_TIMEOUT_MS = 6000;
+const BPR_SCENARIO_CLOUD_TIMEOUT_MS = 15000;
 
 const ALL_CAMADAS: BprCamada[] = ['E', 'T', 'O'];
 
@@ -1920,12 +1922,120 @@ export class BprService {
   }
 
   /**
-   * Mescla cenários salvos locais e remotos por ID, preservando a versão mais recente (até 50 itens).
+   * Resolve o rótulo canônico do semestre de referência a partir da vigência eletiva (periodStartDate/periodEndDate),
+   * garantindo consistência mesmo quando o ciclo comercial/pagamento diverge (ex: 01/01..30/06 = 1º Semestre).
+   */
+  static resolveReferenceSemesterLabel(
+    config: Pick<BprRuleConfig, 'cycle' | 'periodStartDate' | 'periodEndDate'>,
+    format: 'long' | 'short' = 'long'
+  ): string {
+    const parseMonth = (iso?: string): number | null => {
+      if (!iso) return null;
+      const m = String(iso).trim().match(/^\d{4}-(\d{2})-\d{2}/);
+      if (!m) return null;
+      const month = parseInt(m[1], 10);
+      return month >= 1 && month <= 12 ? month : null;
+    };
+
+    const startM = parseMonth(config?.periodStartDate);
+    const endM = parseMonth(config?.periodEndDate);
+    if (startM !== null && endM !== null) {
+      if (startM >= 1 && startM <= 6 && endM >= 1 && endM <= 6) {
+        return format === 'short' ? '1º Sem' : '1º Semestre';
+      }
+      if (startM >= 7 && startM <= 12 && endM >= 7 && endM <= 12) {
+        return format === 'short' ? '2º Sem' : '2º Semestre';
+      }
+    }
+
+    if (config?.cycle === 'ciclo_1') return format === 'short' ? '1º Sem' : '1º Semestre';
+    if (config?.cycle === 'ciclo_2') return format === 'short' ? '2º Sem' : '2º Semestre';
+    return format === 'short' ? 'Estudo' : 'Customizado';
+  }
+
+  /**
+   * Compacta um cenário salvo removendo photoUrl (base64 pesados) dos snapshots sem perder dados financeiros.
+   */
+  static compactScenarioForStorage(scenario: BprSavedScenario): BprSavedScenario {
+    const compactedCandidates = Array.isArray(scenario.candidatesSnapshot)
+      ? scenario.candidatesSnapshot.map(c => {
+          if (!c || !c.photoUrl) return c;
+          const rest = { ...c };
+          delete rest.photoUrl;
+          return rest;
+        })
+      : [];
+
+    return {
+      ...scenario,
+      candidatesSnapshot: compactedCandidates,
+    };
+  }
+
+  private static loadDeletedScenarioIds(): string[] {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = localStorage.getItem(BPR_DELETED_SCENARIOS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string' && id.length > 0) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private static saveDeletedScenarioIds(ids: string[]): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const deduped = Array.from(new Set(ids.filter(Boolean))).slice(0, 100);
+      localStorage.setItem(BPR_DELETED_SCENARIOS_KEY, JSON.stringify(deduped));
+    } catch { }
+  }
+
+  private static recordDeletedScenarioId(id: string): string[] {
+    const next = Array.from(new Set([id, ...this.loadDeletedScenarioIds()])).slice(0, 100);
+    this.saveDeletedScenarioIds(next);
+    return next;
+  }
+
+  private static removeDeletedScenarioId(id: string): string[] {
+    const next = this.loadDeletedScenarioIds().filter(x => x !== id);
+    this.saveDeletedScenarioIds(next);
+    return next;
+  }
+
+  private static persistScenariosToLocalStorage(scenarios: BprSavedScenario[]): void {
+    if (typeof window === 'undefined') return;
+    const compacted = scenarios.slice(0, 50).map(s => this.compactScenarioForStorage(s));
+    try {
+      localStorage.setItem(BPR_SCENARIOS_STORAGE_KEY, JSON.stringify(compacted));
+      return;
+    } catch {
+      // Fallback progressivo para QuotaExceededError: mantém snapshot completo apenas nos mais recentes
+      for (const keepCount of [5, 3, 1, 0]) {
+        try {
+          const reduced = compacted.map((s, idx) =>
+            idx < keepCount ? s : { ...s, candidatesSnapshot: [] }
+          );
+          localStorage.setItem(BPR_SCENARIOS_STORAGE_KEY, JSON.stringify(reduced));
+          return;
+        } catch {
+          // tenta reduzir ainda mais
+        }
+      }
+    }
+  }
+
+  /**
+   * Mescla cenários salvos locais e remotos por ID, preservando a versão mais recente (até 50 itens)
+   * e respeitando IDs excluídos (tombstones).
    */
   static mergeScenariosByFreshness(
     localScenarios: BprSavedScenario[] = [],
-    remoteScenarios: BprSavedScenario[] = []
+    remoteScenarios: BprSavedScenario[] = [],
+    deletedIds: string[] = []
   ): BprSavedScenario[] {
+    const deletedSet = new Set(deletedIds || []);
     const byId = new Map<string, BprSavedScenario>();
     const parseTs = (s?: BprSavedScenario) => {
       const t = Date.parse(String(s?.updatedAt || s?.createdAt || ''));
@@ -1934,7 +2044,7 @@ export class BprService {
 
     const consider = (list: BprSavedScenario[]) => {
       for (const item of list || []) {
-        if (!item || !item.id) continue;
+        if (!item || !item.id || deletedSet.has(item.id)) continue;
         const prev = byId.get(item.id);
         if (!prev || parseTs(item) >= parseTs(prev)) {
           byId.set(item.id, item);
@@ -2145,15 +2255,15 @@ export class BprService {
   }
 
   /**
-   * Salva um cenário de apuração no cache local
+   * Salva um cenário de apuração no cache local (já compactado e resiliente a quota do navegador)
    */
   static saveScenario(scenario: BprSavedScenario): void {
     if (typeof window === 'undefined') return;
-    try {
-      const existing = this.loadSavedScenarios();
-      const updated = [scenario, ...existing.filter(s => s.id !== scenario.id)].slice(0, 50);
-      localStorage.setItem(BPR_SCENARIOS_STORAGE_KEY, JSON.stringify(updated));
-    } catch { }
+    const compacted = this.compactScenarioForStorage(scenario);
+    this.removeDeletedScenarioId(compacted.id);
+    const existing = this.loadSavedScenarios();
+    const updated = [compacted, ...existing.filter(s => s.id !== compacted.id)].slice(0, 50);
+    this.persistScenariosToLocalStorage(updated);
   }
 
   /**
@@ -2161,89 +2271,138 @@ export class BprService {
    */
   static loadSavedScenarios(): BprSavedScenario[] {
     if (typeof window === 'undefined') return [];
+    const deletedSet = new Set(this.loadDeletedScenarioIds());
     try {
       const data = localStorage.getItem(BPR_SCENARIOS_STORAGE_KEY);
       if (data) {
-        return JSON.parse(data);
+        const parsed = JSON.parse(data);
+        return Array.isArray(parsed) ? parsed.filter((s: BprSavedScenario) => s && s.id && !deletedSet.has(s.id)) : [];
       }
       // Migração suave de histórico anterior se houver
       const legacyRuns = localStorage.getItem(BPR_RUNS_STORAGE_KEY);
       if (legacyRuns) {
-        const parsed = JSON.parse(legacyRuns);
-        return parsed.map((r: any) => ({
-          id: r.id,
-          name: r.name || 'Cenário Salvo',
-          studyDate: r.createdAt ? r.createdAt.slice(0, 10) : new Date().toISOString().slice(0, 10),
-          criteriaDescription: 'Critérios padrão do ciclo',
-          createdAt: r.createdAt || new Date().toISOString(),
-          config: r.config,
-          summary: {
-            ...r.summary,
-            residualAmount: 0,
-            totalCandidates: r.summary.totalEligible || 0,
-            totalIneligible: 0,
-            layers: {}
-          },
-          candidatesSnapshot: []
-        }));
+        const parsed = JSON.parse(legacyRuns) as BprSavedRun[];
+        return (Array.isArray(parsed) ? parsed : [])
+          .filter(r => r && r.id && !deletedSet.has(r.id))
+          .map(r => ({
+            id: r.id,
+            name: r.name || 'Cenário Salvo',
+            studyDate: r.createdAt ? r.createdAt.slice(0, 10) : new Date().toISOString().slice(0, 10),
+            criteriaDescription: 'Critérios padrão do ciclo',
+            createdAt: r.createdAt || new Date().toISOString(),
+            config: r.config,
+            summary: {
+              ...(r.summary as BprSavedScenario['summary']),
+              residualAmount: 0,
+              totalCandidates: r.summary?.totalEligible || 0,
+              totalIneligible: 0,
+              layers: {} as BprCalculationSummary['layers']
+            },
+            candidatesSnapshot: []
+          }));
       }
     } catch { }
     return [];
   }
 
   /**
-   * Remove um cenário salvo do cache local
+   * Remove um cenário salvo do cache local e registra tombstone
    */
   static deleteScenario(id: string): void {
     if (typeof window === 'undefined') return;
-    try {
-      const existing = this.loadSavedScenarios();
-      const updated = existing.filter(s => s.id !== id);
-      localStorage.setItem(BPR_SCENARIOS_STORAGE_KEY, JSON.stringify(updated));
-    } catch { }
+    this.recordDeletedScenarioId(id);
+    const existing = this.loadSavedScenarios();
+    const updated = existing.filter(s => s.id !== id);
+    this.persistScenariosToLocalStorage(updated);
   }
 
   /**
    * Salva um cenário de forma assíncrona (LocalStorage + Supabase __SYSTEM_GLOBAL_CONFIG__)
    */
-  static async saveScenarioAsync(scenario: BprSavedScenario): Promise<void> {
-    if (typeof window === 'undefined') return;
+  static async saveScenarioAsync(scenario: BprSavedScenario): Promise<{ scenarios: BprSavedScenario[]; syncStatus: 'synced' | 'local_fallback' }> {
+    const compacted = this.compactScenarioForStorage(scenario);
+    if (typeof window === 'undefined') {
+      return { scenarios: [compacted], syncStatus: 'local_fallback' };
+    }
 
-    // 1. Salvar no LocalStorage
-    this.saveScenario(scenario);
+    // 1. Atualiza tombstones e cache local imediatamente
+    const localDeletedAfterRestore = this.removeDeletedScenarioId(compacted.id);
+    this.saveScenario(compacted);
+    const localScenarios = this.loadSavedScenarios();
+    const optimisticLocal = [compacted, ...localScenarios.filter(s => s.id !== compacted.id)].slice(0, 50);
 
-    // 2. Persistir no Supabase no registro global __SYSTEM_GLOBAL_CONFIG__
+    // 2. Persistir no Supabase no registro global __SYSTEM_GLOBAL_CONFIG__ (compactado e sem duplicação bpr_runs)
     try {
-      const { data } = await supabase
-        .from('employees')
-        .select('metadata')
-        .eq('full_name', GLOBAL_CONFIG_NAME)
-        .maybeSingle();
+      const { data, error: fetchError } = await this.withTimeout(
+        supabase
+          .from('employees')
+          .select('metadata')
+          .eq('full_name', GLOBAL_CONFIG_NAME)
+          .maybeSingle(),
+        BPR_SCENARIO_CLOUD_TIMEOUT_MS
+      );
 
-      const existingMetadata = data?.metadata || {};
-      const currentScenarios: BprSavedScenario[] = existingMetadata.bpr_scenarios || existingMetadata.bpr_runs || [];
-      const mergedScenarios = [scenario, ...currentScenarios.filter(s => s.id !== scenario.id)].slice(0, 50);
+      if (fetchError || !data) {
+        return { scenarios: optimisticLocal, syncStatus: 'local_fallback' };
+      }
 
-      await supabase
-        .from('employees')
-        .update({
-          metadata: {
-            ...existingMetadata,
-            bpr_scenarios: mergedScenarios,
-            bpr_runs: mergedScenarios, // compatibilidade
-            last_bpr_scenario_update: new Date().toISOString()
-          }
-        })
-        .eq('full_name', GLOBAL_CONFIG_NAME);
+      const existingMetadata = (data.metadata || {}) as Record<string, unknown>;
+      const bprScenariosList = Array.isArray(existingMetadata.bpr_scenarios)
+        ? (existingMetadata.bpr_scenarios as BprSavedScenario[])
+        : [];
+      const bprRunsList = Array.isArray(existingMetadata.bpr_runs)
+        ? (existingMetadata.bpr_runs as BprSavedScenario[])
+        : [];
+      const remoteRaw: BprSavedScenario[] = bprScenariosList.length > 0 ? bprScenariosList : bprRunsList;
+      const remoteDeletedIds: string[] = Array.isArray(existingMetadata.bpr_deleted_scenario_ids)
+        ? (existingMetadata.bpr_deleted_scenario_ids as string[])
+        : [];
+      const nextDeletedIds = Array.from(new Set([...remoteDeletedIds, ...localDeletedAfterRestore]))
+        .filter(id => id !== compacted.id)
+        .slice(0, 100);
+
+      const mergedScenarios = this.mergeScenariosByFreshness(
+        optimisticLocal,
+        [compacted, ...remoteRaw],
+        nextDeletedIds
+      ).map(s => this.compactScenarioForStorage(s));
+
+      const nowIso = new Date().toISOString();
+      const { error: updateError } = await this.withTimeout(
+        supabase
+          .from('employees')
+          .update({
+            metadata: {
+              ...existingMetadata,
+              bpr_scenarios: mergedScenarios,
+              bpr_runs: [], // Limpa espelho legado duplicado para manter payload leve no Supabase
+              bpr_deleted_scenario_ids: nextDeletedIds,
+              last_bpr_scenario_update: nowIso
+            }
+          })
+          .eq('full_name', GLOBAL_CONFIG_NAME),
+        BPR_SCENARIO_CLOUD_TIMEOUT_MS
+      );
+
+      if (updateError) {
+        console.warn('Erro ao gravar cenário BPR no Supabase:', updateError.message);
+        return { scenarios: optimisticLocal, syncStatus: 'local_fallback' };
+      }
+
+      this.saveDeletedScenarioIds(nextDeletedIds);
+      this.persistScenariosToLocalStorage(mergedScenarios);
+      return { scenarios: mergedScenarios, syncStatus: 'synced' };
     } catch (e) {
       console.warn('Persistência Supabase BPR fallback para local', e);
+      return { scenarios: optimisticLocal, syncStatus: 'local_fallback' };
     }
   }
 
   /**
-   * Carrega cenários salvos mesclando cache local e Supabase (__SYSTEM_GLOBAL_CONFIG__)
+   * Carrega cenários salvos mesclando cache local e Supabase (__SYSTEM_GLOBAL_CONFIG__) com suporte a tombstones
    */
   static async loadSavedScenariosAsync(): Promise<{ scenarios: BprSavedScenario[]; syncStatus: 'synced' | 'local_fallback' }> {
+    const localDeleted = this.loadDeletedScenarioIds();
     const localScenarios = this.loadSavedScenarios();
     try {
       const { data, error } = await this.withTimeout(
@@ -2251,21 +2410,35 @@ export class BprService {
           .from('employees')
           .select('metadata')
           .eq('full_name', GLOBAL_CONFIG_NAME)
-          .maybeSingle()
+          .maybeSingle(),
+        BPR_SCENARIO_CLOUD_TIMEOUT_MS
       );
 
       if (error || !data) {
         return { scenarios: localScenarios, syncStatus: 'local_fallback' };
       }
 
-      const remoteScenarios: BprSavedScenario[] = data.metadata?.bpr_scenarios || data.metadata?.bpr_runs || [];
-      const merged = this.mergeScenariosByFreshness(localScenarios, remoteScenarios);
+      const existingMetadata = (data.metadata || {}) as Record<string, unknown>;
+      const remoteDeleted: string[] = Array.isArray(existingMetadata.bpr_deleted_scenario_ids)
+        ? (existingMetadata.bpr_deleted_scenario_ids as string[])
+        : [];
+      const mergedDeletedIds = Array.from(new Set([...localDeleted, ...remoteDeleted])).slice(0, 100);
 
-      if (typeof window !== 'undefined') {
-        try {
-          localStorage.setItem(BPR_SCENARIOS_STORAGE_KEY, JSON.stringify(merged));
-        } catch { }
-      }
+      const bprScenariosList = Array.isArray(existingMetadata.bpr_scenarios)
+        ? (existingMetadata.bpr_scenarios as BprSavedScenario[])
+        : [];
+      const bprRunsList = Array.isArray(existingMetadata.bpr_runs)
+        ? (existingMetadata.bpr_runs as BprSavedScenario[])
+        : [];
+      const remoteScenarios: BprSavedScenario[] = bprScenariosList.length > 0 ? bprScenariosList : bprRunsList;
+      const merged = this.mergeScenariosByFreshness(
+        localScenarios,
+        remoteScenarios,
+        mergedDeletedIds
+      ).map(s => this.compactScenarioForStorage(s));
+
+      this.saveDeletedScenarioIds(mergedDeletedIds);
+      this.persistScenariosToLocalStorage(merged);
 
       return { scenarios: merged, syncStatus: 'synced' };
     } catch {
@@ -2274,36 +2447,77 @@ export class BprService {
   }
 
   /**
-   * Exclui um cenário de forma assíncrona (LocalStorage + Supabase)
+   * Exclui um cenário de forma definitiva (LocalStorage + tombstone + Supabase)
    */
-  static async deleteScenarioAsync(id: string): Promise<void> {
-    if (typeof window === 'undefined') return;
+  static async deleteScenarioAsync(id: string): Promise<{ scenarios: BprSavedScenario[]; syncStatus: 'synced' | 'local_fallback' }> {
+    if (typeof window === 'undefined') {
+      return { scenarios: [], syncStatus: 'local_fallback' };
+    }
+    const localDeleted = this.recordDeletedScenarioId(id);
     this.deleteScenario(id);
+    const localRemaining = this.loadSavedScenarios();
 
     try {
-      const { data } = await supabase
-        .from('employees')
-        .select('metadata')
-        .eq('full_name', GLOBAL_CONFIG_NAME)
-        .maybeSingle();
+      const { data, error: fetchError } = await this.withTimeout(
+        supabase
+          .from('employees')
+          .select('metadata')
+          .eq('full_name', GLOBAL_CONFIG_NAME)
+          .maybeSingle(),
+        BPR_SCENARIO_CLOUD_TIMEOUT_MS
+      );
 
-      const existingMetadata = data?.metadata || {};
-      const currentScenarios: BprSavedScenario[] = existingMetadata.bpr_scenarios || existingMetadata.bpr_runs || [];
-      const filtered = currentScenarios.filter(s => s.id !== id);
+      if (fetchError || !data) {
+        return { scenarios: localRemaining, syncStatus: 'local_fallback' };
+      }
 
-      await supabase
-        .from('employees')
-        .update({
-          metadata: {
-            ...existingMetadata,
-            bpr_scenarios: filtered,
-            bpr_runs: filtered,
-            last_bpr_scenario_update: new Date().toISOString()
-          }
-        })
-        .eq('full_name', GLOBAL_CONFIG_NAME);
+      const existingMetadata = (data.metadata || {}) as Record<string, unknown>;
+      const remoteDeleted: string[] = Array.isArray(existingMetadata.bpr_deleted_scenario_ids)
+        ? (existingMetadata.bpr_deleted_scenario_ids as string[])
+        : [];
+      const nextDeletedIds = Array.from(new Set([id, ...localDeleted, ...remoteDeleted])).slice(0, 100);
+
+      const bprScenariosList = Array.isArray(existingMetadata.bpr_scenarios)
+        ? (existingMetadata.bpr_scenarios as BprSavedScenario[])
+        : [];
+      const bprRunsList = Array.isArray(existingMetadata.bpr_runs)
+        ? (existingMetadata.bpr_runs as BprSavedScenario[])
+        : [];
+      const remoteRaw: BprSavedScenario[] = bprScenariosList.length > 0 ? bprScenariosList : bprRunsList;
+
+      const remainingMerged = this.mergeScenariosByFreshness(
+        localRemaining,
+        remoteRaw,
+        nextDeletedIds
+      ).map(s => this.compactScenarioForStorage(s));
+
+      const { error: updateError } = await this.withTimeout(
+        supabase
+          .from('employees')
+          .update({
+            metadata: {
+              ...existingMetadata,
+              bpr_scenarios: remainingMerged,
+              bpr_runs: [],
+              bpr_deleted_scenario_ids: nextDeletedIds,
+              last_bpr_scenario_update: new Date().toISOString()
+            }
+          })
+          .eq('full_name', GLOBAL_CONFIG_NAME),
+        BPR_SCENARIO_CLOUD_TIMEOUT_MS
+      );
+
+      if (updateError) {
+        console.warn('Erro ao excluir cenário no Supabase:', updateError.message);
+        return { scenarios: localRemaining, syncStatus: 'local_fallback' };
+      }
+
+      this.saveDeletedScenarioIds(nextDeletedIds);
+      this.persistScenariosToLocalStorage(remainingMerged);
+      return { scenarios: remainingMerged, syncStatus: 'synced' };
     } catch (e) {
       console.warn('Erro ao excluir cenário no Supabase', e);
+      return { scenarios: localRemaining, syncStatus: 'local_fallback' };
     }
   }
 
@@ -2311,7 +2525,7 @@ export class BprService {
    * Aliases para compatibilidade com BprSavedRun
    */
   static async saveBprRunAsync(run: any): Promise<void> {
-    return this.saveScenarioAsync(run);
+    await this.saveScenarioAsync(run);
   }
 
   static loadSavedRuns(): any[] {

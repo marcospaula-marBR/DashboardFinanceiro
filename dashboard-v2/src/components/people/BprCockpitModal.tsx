@@ -140,6 +140,7 @@ export function BprCockpitModal({
   // Cenários Salvos & Comparador
   const [savedScenarios, setSavedScenarios] = useState<BprSavedScenario[]>([]);
   const [isSaveScenarioModalOpen, setIsSaveScenarioModalOpen] = useState(false);
+  const [isSavingScenario, setIsSavingScenario] = useState(false);
   const [isSavedScenariosModalOpen, setIsSavedScenariosModalOpen] = useState(false);
   const [isCompareModalOpen, setIsCompareModalOpen] = useState(false);
 
@@ -690,16 +691,35 @@ export function BprCockpitModal({
   const formatMultiplePtBr = (val?: number) =>
     `${(val || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}x`;
 
-  // Atualização de Ciclo
+  // Atualização de Ciclo (alinhada aos períodos oficiais dos botões: Ciclo 1 = 01/07..31/12 Março; Ciclo 2 = 01/01..30/06 Setembro)
   const handleCycleChange = (cycle: BprCycle) => {
-    const newConf = BprService.getDefaultConfig(cycle, config.year);
-    setConfig(prev => ({
-      ...prev,
-      cycle: newConf.cycle,
-      periodStartDate: newConf.periodStartDate,
-      periodEndDate: newConf.periodEndDate,
-      paymentDate: newConf.paymentDate
-    }));
+    const year = config.year;
+    if (cycle === 'ciclo_1') {
+      setConfig(prev => ({
+        ...prev,
+        cycle: 'ciclo_1',
+        periodStartDate: `${year}-07-01`,
+        periodEndDate: `${year}-12-31`,
+        paymentDate: `${year + 1}-03-31`,
+      }));
+    } else if (cycle === 'ciclo_2') {
+      setConfig(prev => ({
+        ...prev,
+        cycle: 'ciclo_2',
+        periodStartDate: `${year}-01-01`,
+        periodEndDate: `${year}-06-30`,
+        paymentDate: `${year}-09-30`,
+      }));
+    } else {
+      const newConf = BprService.getDefaultConfig('custom', year);
+      setConfig(prev => ({
+        ...prev,
+        cycle: 'custom',
+        periodStartDate: newConf.periodStartDate,
+        periodEndDate: newConf.periodEndDate,
+        paymentDate: newConf.paymentDate,
+      }));
+    }
   };
 
   // Toggle de Empresas na Seleção Múltipla
@@ -943,7 +963,7 @@ export function BprCockpitModal({
   const handleApplyGroupsAndSaveScenario = () => {
     setIsDedicatedGroupsModalOpen(false);
     const activeNames = (summary.dedicatedGroupSummaries || []).map(g => g.name).filter(Boolean);
-    const cycleLabel = config.cycle === 'ciclo_1' ? '1º Sem' : config.cycle === 'ciclo_2' ? '2º Sem' : 'Estudo';
+    const cycleLabel = BprService.resolveReferenceSemesterLabel(config, 'short');
     const suffix = activeNames.length > 0 ? ` — ${activeNames.slice(0, 2).join(' + ')}` : '';
     setScenarioNameInput(`Cenário BPR ${cycleLabel} ${config.year}${suffix}`);
     setStudyDateInput(new Date().toISOString().slice(0, 10));
@@ -953,7 +973,7 @@ export function BprCockpitModal({
 
   // Resumo Dinâmico dos Critérios Ativos
   const generateCurrentCriteriaSummary = () => {
-    const cycleLabel = config.cycle === 'ciclo_1' ? '1º Semestre' : config.cycle === 'ciclo_2' ? '2º Semestre' : 'Custom';
+    const cycleLabel = BprService.resolveReferenceSemesterLabel(config, 'long');
     const splitDesc = config.splitMode === 'amount' && config.tierAmounts
       ? `Rateio por Valor R$: Estratégico R$ ${config.tierAmounts.E.toLocaleString('pt-BR')}, Tático R$ ${config.tierAmounts.T.toLocaleString('pt-BR')}, Operacional R$ ${config.tierAmounts.O.toLocaleString('pt-BR')}`
       : `Rateio Percentual: Estratégico ${formatSplitPct(config.tierSplits.E)}, Tático ${formatSplitPct(config.tierSplits.T)}, Operacional ${formatSplitPct(config.tierSplits.O)}`;
@@ -978,33 +998,20 @@ export function BprCockpitModal({
 
   // Abrir Modal de Salvar Cenário
   const handleOpenSaveScenarioModal = () => {
-    const defaultName = `Cenário BPR ${config.cycle === 'ciclo_1' ? '1º Sem' : config.cycle === 'ciclo_2' ? '2º Sem' : 'Estudo'} ${config.year} - ${new Date().toLocaleDateString('pt-BR')}`;
+    const cycleLabel = BprService.resolveReferenceSemesterLabel(config, 'short');
+    const defaultName = `Cenário BPR ${cycleLabel} ${config.year} - ${new Date().toLocaleDateString('pt-BR')}`;
     setScenarioNameInput(defaultName);
     setStudyDateInput(new Date().toISOString().slice(0, 10));
     setCriteriaDescriptionInput(generateCurrentCriteriaSummary());
     setIsSaveScenarioModalOpen(true);
   };
 
-  // Confirmar e Salvar Cenário
+  // Confirmar e Salvar Cenário (com atualização otimista instantânea e compactação para Supabase/LocalStorage)
   const handleConfirmSaveScenario = async () => {
-    if (!scenarioNameInput.trim()) return;
+    if (isSavingScenario || !scenarioNameInput.trim()) return;
+    setIsSavingScenario(true);
 
-    // Salva e sincroniza preferências ativas por perfil no Supabase
-    const syncRes = await BprService.savePreferencesAsync({
-      config,
-      targetMultiples,
-      role: scopePolicy?.role,
-      scopePolicy,
-    });
-    setPrefSyncStatus(syncRes.syncStatus);
-    if (syncRes.preferences?.updatedAt) {
-      setPrefLastSyncedAt(syncRes.preferences.updatedAt);
-    }
-    if (syncRes.syncStatus === 'synced') {
-      lastSyncedSignatureRef.current = JSON.stringify({ config, targetMultiples });
-    }
-
-    const newScenario: BprSavedScenario = {
+    const newScenario: BprSavedScenario = BprService.compactScenarioForStorage({
       id: `bpr-scen-${Date.now()}`,
       name: scenarioNameInput.trim(),
       studyDate: studyDateInput || new Date().toISOString().slice(0, 10),
@@ -1036,24 +1043,59 @@ export function BprCockpitModal({
         layers: summary.layers
       },
       candidatesSnapshot: summary.candidates
-    };
+    });
 
-    await BprService.saveScenarioAsync(newScenario);
-    setSavedScenarios(BprService.loadSavedScenarios());
+    // Atualiza imediatamente em tela e fecha o modal para resposta instantânea
+    setSavedScenarios(prev => [newScenario, ...prev.filter(s => s.id !== newScenario.id)].slice(0, 50));
     setIsSaveScenarioModalOpen(false);
-    setSaveSuccessToast(`Cenário "${newScenario.name}" salvo com sucesso!`);
-    setTimeout(() => setSaveSuccessToast(null), 3500);
+    setSaveSuccessToast(`Cenário "${newScenario.name}" salvo! Sincronizando na nuvem...`);
+
+    try {
+      const [syncRes, saveRes] = await Promise.all([
+        BprService.savePreferencesAsync({
+          config,
+          targetMultiples,
+          role: scopePolicy?.role,
+          scopePolicy,
+        }),
+        BprService.saveScenarioAsync(newScenario),
+      ]);
+
+      setSavedScenarios(saveRes.scenarios);
+      setPrefSyncStatus(syncRes.syncStatus);
+      if (syncRes.preferences?.updatedAt) {
+        setPrefLastSyncedAt(syncRes.preferences.updatedAt);
+      }
+      if (syncRes.syncStatus === 'synced') {
+        lastSyncedSignatureRef.current = JSON.stringify({ config, targetMultiples });
+      }
+
+      if (saveRes.syncStatus === 'synced') {
+        setSaveSuccessToast(`Cenário "${newScenario.name}" salvo na nuvem com sucesso!`);
+      } else {
+        setSaveSuccessToast(`Cenário "${newScenario.name}" salvo localmente (nuvem indisponível).`);
+      }
+    } catch {
+      setSaveSuccessToast(`Cenário "${newScenario.name}" salvo no cache local.`);
+    } finally {
+      setIsSavingScenario(false);
+      setTimeout(() => setSaveSuccessToast(null), 4000);
+    }
   };
 
-  // Excluir Cenário Salvo
+  // Excluir Cenário Salvo definitivamente (LocalStorage + tombstone + Supabase)
   const handleDeleteScenario = async (id: string) => {
     if (!confirm('Deseja realmente excluir este cenário salvo?')) return;
-    await BprService.deleteScenarioAsync(id);
-    const updated = BprService.loadSavedScenarios();
-    setSavedScenarios(updated);
+    setSavedScenarios(prev => prev.filter(s => s.id !== id));
     setSelectedScenarioIdsForCompare(prev => prev.filter(scId => scId !== id));
-    setSaveSuccessToast('Cenário excluído com sucesso.');
-    setTimeout(() => setSaveSuccessToast(null), 3000);
+    const delRes = await BprService.deleteScenarioAsync(id);
+    setSavedScenarios(delRes.scenarios);
+    setSaveSuccessToast(
+      delRes.syncStatus === 'synced'
+        ? 'Cenário excluído definitivamente na nuvem e neste navegador.'
+        : 'Cenário removido localmente (tombstone registrado).'
+    );
+    setTimeout(() => setSaveSuccessToast(null), 3500);
   };
 
   // Restaurar / Carregar Cenário no Cockpit Ativo
@@ -1118,7 +1160,7 @@ export function BprCockpitModal({
       tierAmounts: cloneTierAmounts
     };
 
-    const clonedScenario = BprService.createClonedScenario(
+    const clonedScenario = BprService.compactScenarioForStorage(BprService.createClonedScenario(
       cloneTargetScenario,
       {
         name: cloneNameInput.trim(),
@@ -1128,13 +1170,19 @@ export function BprCockpitModal({
       },
       employees,
       monthlyCosts
-    );
+    ));
 
-    await BprService.saveScenarioAsync(clonedScenario);
-    const updatedScenarios = BprService.loadSavedScenarios();
-    setSavedScenarios(updatedScenarios);
+    setSavedScenarios(prev => [clonedScenario, ...prev.filter(s => s.id !== clonedScenario.id)].slice(0, 50));
     setIsCloneScenarioModalOpen(false);
-    setSaveSuccessToast(`Variação "${clonedScenario.name}" salva com sucesso na Central de Cenários!`);
+    setSaveSuccessToast(`Variação "${clonedScenario.name}" salva! Sincronizando...`);
+
+    const saveRes = await BprService.saveScenarioAsync(clonedScenario);
+    setSavedScenarios(saveRes.scenarios);
+    setSaveSuccessToast(
+      saveRes.syncStatus === 'synced'
+        ? `Variação "${clonedScenario.name}" salva na nuvem com sucesso!`
+        : `Variação "${clonedScenario.name}" salva no cache local.`
+    );
     setTimeout(() => setSaveSuccessToast(null), 3500);
   };
 
@@ -1168,7 +1216,7 @@ export function BprCockpitModal({
     setExportCustomTargetSummary(customSummary || summary);
     setExportCustomTargetConfig(customConfig || config);
     setExportCustomTargetMeta(meta || {
-      scenarioName: `Apuração BPR ${config.cycle === 'ciclo_1' ? '1º Sem' : config.cycle === 'ciclo_2' ? '2º Sem' : 'Custom'} ${config.year}`,
+      scenarioName: `Apuração BPR ${BprService.resolveReferenceSemesterLabel(config, 'short')} ${config.year}`,
       studyDate: new Date().toISOString().slice(0, 10),
       criteria: generateCurrentCriteriaSummary()
     });
@@ -1502,7 +1550,10 @@ export function BprCockpitModal({
             {/* Central de Cenários Salvos com Badge de Contagem */}
             <button
               type="button"
-              onClick={() => setIsSavedScenariosModalOpen(true)}
+              onClick={() => {
+                setIsSavedScenariosModalOpen(true);
+                void BprService.loadSavedScenariosAsync().then(r => setSavedScenarios(r.scenarios));
+              }}
               className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl text-xs sm:text-sm font-bold transition-all active:scale-95 cursor-pointer relative"
               title="Consultar cenários anteriores, comparar estudos e imprimir a qualquer momento"
             >
@@ -4059,11 +4110,11 @@ export function BprCockpitModal({
               <button
                 type="button"
                 onClick={handleConfirmSaveScenario}
-                disabled={!scenarioNameInput.trim()}
+                disabled={isSavingScenario || !scenarioNameInput.trim()}
                 className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-xl text-sm font-black uppercase tracking-wider flex items-center gap-2 shadow-md shadow-indigo-600/20 transition-all cursor-pointer active:scale-95"
               >
                 <Save size={16} />
-                <span>Salvar Estudo</span>
+                <span>{isSavingScenario ? 'Salvando...' : 'Salvar Estudo'}</span>
               </button>
             </div>
           </div>
@@ -4168,7 +4219,7 @@ export function BprCockpitModal({
               ) : (
                 filteredSavedScenarios.map(scenario => {
                   const isSelectedForCompare = selectedScenarioIdsForCompare.includes(scenario.id);
-                  const cycleName = scenario.config.cycle === 'ciclo_1' ? '1º Semestre' : scenario.config.cycle === 'ciclo_2' ? '2º Semestre' : 'Custom';
+                  const cycleName = BprService.resolveReferenceSemesterLabel(scenario.config, 'long');
 
                   return (
                     <div 
@@ -4190,8 +4241,8 @@ export function BprCockpitModal({
                             <span className="text-[11px] font-bold text-slate-500 uppercase select-none">Comparar</span>
                           </label>
 
-                          <div>
-                            <h4 className="text-base font-black text-slate-900 leading-snug">
+                          <div className="min-w-0 flex-1">
+                            <h4 className="text-base font-black text-slate-900 leading-snug break-words whitespace-normal">
                               {scenario.name}
                             </h4>
                             <div className="flex flex-wrap items-center gap-2 mt-1">
@@ -4279,10 +4330,10 @@ export function BprCockpitModal({
                         </div>
                       </div>
 
-                      {/* Critérios do Cenário */}
+                      {/* Critérios do Cenário (exibição integral com quebra de linha) */}
                       <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3 text-xs text-slate-700 space-y-1">
                         <strong className="text-[11px] font-bold text-slate-900 uppercase block tracking-wider">Critérios e Premissas:</strong>
-                        <p className="line-clamp-2 leading-relaxed text-slate-600 font-medium">
+                        <p className="whitespace-pre-wrap break-words leading-relaxed text-slate-600 font-medium">
                           {scenario.criteriaDescription || 'Sem observações adicionais.'}
                         </p>
                       </div>
@@ -4409,7 +4460,12 @@ export function BprCockpitModal({
                           {sc.studyDate ? sc.studyDate.split('-').reverse().join('/') : '-'}
                         </span>
                       </div>
-                      <h5 className="font-black text-sm text-slate-900 truncate" title={sc.name}>{sc.name}</h5>
+                      <h5 className="font-black text-sm text-slate-900 break-words whitespace-normal leading-snug">{sc.name}</h5>
+                      {sc.criteriaDescription && (
+                        <p className="text-[11px] text-slate-500 whitespace-pre-wrap break-words leading-snug">
+                          {sc.criteriaDescription}
+                        </p>
+                      )}
                       <div className="pt-1.5 border-t border-slate-200/70 grid grid-cols-2 gap-2 text-xs font-mono">
                         <div>
                           <span className="text-[9px] text-slate-400 uppercase block font-sans">Montante</span>
@@ -4417,7 +4473,7 @@ export function BprCockpitModal({
                         </div>
                         <div>
                           <span className="text-[9px] text-slate-400 uppercase block font-sans">Elegíveis</span>
-                          <strong className="text-slate-800">{sc.summary.totalEligible} pessoas</strong>
+                          <strong className="text-slate-800">{sc.summary.totalEligible} favorecidos</strong>
                         </div>
                       </div>
                       {(sc.summary.dedicatedGroupsAllocatedTotal || 0) > 0 && (
@@ -4475,8 +4531,8 @@ export function BprCockpitModal({
                         <tr className="bg-white border-b border-sky-100 text-[10px] font-black uppercase text-slate-500">
                           <th className="py-2 px-3">Camada / Nível</th>
                           {scenariosToCompare.map((sc, idx) => (
-                            <th key={sc.id} className="py-2 px-3 text-right">
-                              #{idx + 1} · {sc.name.length > 22 ? `${sc.name.slice(0, 20)}...` : sc.name}
+                            <th key={sc.id} className="py-2 px-3 text-right whitespace-normal break-words max-w-[220px]">
+                              #{idx + 1} · {sc.name}
                             </th>
                           ))}
                           {scenariosToCompare.length >= 2 && (
@@ -4559,8 +4615,8 @@ export function BprCockpitModal({
                         <tr className="bg-white border-b border-teal-100 text-[10px] font-black uppercase text-slate-500">
                           <th className="py-2 px-3">Grupo Específico</th>
                           {scenariosToCompare.map((sc, idx) => (
-                            <th key={sc.id} className="py-2 px-3 text-right">
-                              #{idx + 1} · {sc.name.length > 22 ? `${sc.name.slice(0, 20)}...` : sc.name}
+                            <th key={sc.id} className="py-2 px-3 text-right whitespace-normal break-words max-w-[220px]">
+                              #{idx + 1} · {sc.name}
                             </th>
                           ))}
                           {scenariosToCompare.length >= 2 && (

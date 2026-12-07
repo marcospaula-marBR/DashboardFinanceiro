@@ -12,6 +12,43 @@ import {
   BprDedicatedGroupSummary
 } from '@/types/bpr';
 
+const resolveCycleSemesterLabel = (
+  config: Pick<BprRuleConfig, 'cycle' | 'periodStartDate' | 'periodEndDate'>,
+  variant: 'badge' | 'short' = 'badge'
+): string => {
+  const parseMonth = (iso?: string): number | null => {
+    if (!iso) return null;
+    const m = String(iso).trim().match(/^\d{4}-(\d{2})-\d{2}/);
+    if (!m) return null;
+    const month = parseInt(m[1], 10);
+    return month >= 1 && month <= 12 ? month : null;
+  };
+
+  const startM = parseMonth(config?.periodStartDate);
+  const endM = parseMonth(config?.periodEndDate);
+  if (startM !== null && endM !== null) {
+    if (startM >= 1 && startM <= 6 && endM >= 1 && endM <= 6) {
+      return variant === 'badge' ? '1º Semestre (C1)' : '1º Semestre';
+    }
+    if (startM >= 7 && startM <= 12 && endM >= 7 && endM <= 12) {
+      return variant === 'badge' ? '2º Semestre (C2)' : '2º Semestre';
+    }
+  }
+
+  if (config?.cycle === 'ciclo_1') return variant === 'badge' ? '1º Semestre (C1)' : '1º Semestre';
+  if (config?.cycle === 'ciclo_2') return variant === 'badge' ? '2º Semestre (C2)' : '2º Semestre';
+  return 'Customizado';
+};
+
+const wrapPdfLinesSafe = (doc: jsPDF, text: string, maxWidthMm: number): string[] => {
+  const docWithSplit = doc as unknown as { splitTextToSize?: (t: string, w: number) => string[] };
+  if (typeof docWithSplit.splitTextToSize === 'function') {
+    const wrapped = docWithSplit.splitTextToSize(text, maxWidthMm);
+    if (Array.isArray(wrapped) && wrapped.length > 0) return wrapped;
+  }
+  return [text];
+};
+
 const formatDedicatedGroupFunding = (src: string): string => {
   const map: Record<string, string> = {
     total_pool: 'Abate do Bolo Geral',
@@ -309,16 +346,12 @@ export class BprPdfService {
       format: 'a4'
     });
 
-    const cycleLabel = config.cycle === 'ciclo_1' 
-      ? '1º Semestre (C1)' 
-      : config.cycle === 'ciclo_2' 
-        ? '2º Semestre (C2)' 
-        : 'Customizado';
+    const cycleLabel = resolveCycleSemesterLabel(config, 'badge');
 
     const scenarioTitle = meta?.scenarioName || `Apuração BPR ${cycleLabel} ${config.year}`;
     const studyDateFormatted = meta?.studyDate ? formatDatePtBr(meta.studyDate) : formatDatePtBr(new Date().toISOString().slice(0, 10));
 
-    // Filtragem dos Colaboradores para o Relatório
+    // Filtragem dos favorecidos para o relatório
     const filteredCandidates = this.filterCandidates(summary.candidates || [], meta);
     const totalFilteredRateio = filteredCandidates.reduce((s, c) => s + (c.isEligible ? (c.rateioAmount ?? c.allocatedAmount) : 0), 0);
     const totalFilteredAdditional = filteredCandidates.reduce((s, c) => s + (c.isEligible ? (c.additionalAmount || 0) : 0), 0);
@@ -338,38 +371,6 @@ export class BprPdfService {
     doc.setTextColor(71, 85, 105); // slate-600
     doc.text('BÔNUS POR PARTICIPAÇÃO NOS RESULTADOS • APURAÇÃO DETERMINÍSTICA PER CAPITA', 14, 21);
 
-    // Box de Metadados do Estudo & Filtros Aplicados
-    doc.setFillColor(248, 250, 252); // slate-50
-    doc.setDrawColor(226, 232, 240); // slate-200
-    doc.roundedRect(14, 24, 269, 23, 2, 2, 'FD');
-
-    doc.setFontSize(8);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    doc.text(`CENÁRIO / ESTUDO:`, 18, 29);
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(30, 41, 59);
-    doc.text(scenarioTitle, 55, 29);
-
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    doc.text(`DATA DO ESTUDO:`, 18, 34);
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(30, 41, 59);
-    doc.text(`${studyDateFormatted}  (Vigência: ${formatDatePtBr(config.periodStartDate)} a ${formatDatePtBr(config.periodEndDate)} · Pgto: ${formatDatePtBr(config.paymentDate)})`, 55, 34);
-
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    doc.text(`CRITÉRIOS / PREMISSAS:`, 18, 39);
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(71, 85, 105);
-    const criteriaText = meta?.criteria 
-      ? meta.criteria 
-      : `Modo: ${config.splitMode === 'amount' ? 'Valor Fixo R$' : 'Percentual'} | Splits: E (${formatSplitPctPtBr(config.tierSplits.E)}), T (${formatSplitPctPtBr(config.tierSplits.T)}), O (${formatSplitPctPtBr(config.tierSplits.O)})`;
-    const truncatedCriteria = criteriaText.length > 130 ? criteriaText.slice(0, 127) + '...' : criteriaText;
-    doc.text(truncatedCriteria, 58, 39);
-
-    // Descrição do Recorte Filtrado no PDF
     const eligLabel = meta?.eligibilityFilter === 'all' 
       ? 'Todos (Elegíveis + Inelegíveis)' 
       : meta?.eligibilityFilter === 'ineligible_only' 
@@ -382,17 +383,69 @@ export class BprPdfService {
       : (meta?.selectedDedicatedGroupIds && meta.selectedDedicatedGroupIds.length > 0)
         ? `  •  Grupos: ${meta.selectedDedicatedGroupIds.map(id => id === '__ALL_DEDICATED__' ? 'Somente Grupos Específicos' : id === '__STANDARD_LAYERS__' ? 'Somente Camadas' : id).join(', ')}`
         : '';
-    const nameLabel = meta?.nameQuery?.trim() ? `  •  Nome: "${meta.nameQuery.trim()}"` : '';
+    const nameLabel = meta?.nameQuery?.trim() ? `  •  Favorecido: "${meta.nameQuery.trim()}"` : '';
+
+    const criteriaText = meta?.criteria 
+      ? meta.criteria 
+      : `Modo: ${config.splitMode === 'amount' ? 'Valor Fixo R$' : 'Percentual'} | Splits: E (${formatSplitPctPtBr(config.tierSplits.E)}), T (${formatSplitPctPtBr(config.tierSplits.T)}), O (${formatSplitPctPtBr(config.tierSplits.O)})`;
+    const recorteLine = `${eligLabel}  •  Camadas: ${camadasLabel}  •  Empresas: ${compsLabel}${groupsFilterLabel}${nameLabel}  •  Total no Recorte: ${filteredCandidates.length}`;
+
+    doc.setFontSize(8);
+    doc.setFont('helvetica', 'normal');
+    const titleLines = wrapPdfLinesSafe(doc, scenarioTitle, 222);
+    const studyDateText = `${studyDateFormatted}  (Vigência: ${formatDatePtBr(config.periodStartDate)} a ${formatDatePtBr(config.periodEndDate)} · Pgto: ${formatDatePtBr(config.paymentDate)})`;
+    const criteriaLines = wrapPdfLinesSafe(doc, criteriaText, 218);
+    const recorteLines = wrapPdfLinesSafe(doc, recorteLine, 212);
+
+    const lineH = 3.8;
+    const gap = 1.4;
+    const metaBoxY = 24;
+    const metaBoxH =
+      4.5 +
+      titleLines.length * lineH + gap +
+      lineH + gap +
+      criteriaLines.length * lineH + gap +
+      recorteLines.length * lineH + 3.5;
+
+    // Box de Metadados do Estudo & Filtros Aplicados (altura dinâmica sem truncar descrição ou título)
+    doc.setFillColor(248, 250, 252); // slate-50
+    doc.setDrawColor(226, 232, 240); // slate-200
+    doc.roundedRect(14, metaBoxY, 269, metaBoxH, 2, 2, 'FD');
+
+    let cursorY = metaBoxY + 5;
+    doc.setFontSize(8);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text('CENÁRIO / ESTUDO:', 18, cursorY);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(30, 41, 59);
+    doc.text(titleLines, 55, cursorY);
+    cursorY += titleLines.length * lineH + gap;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text('DATA DO ESTUDO:', 18, cursorY);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(30, 41, 59);
+    doc.text(studyDateText, 55, cursorY);
+    cursorY += lineH + gap;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text('CRITÉRIOS / PREMISSAS:', 18, cursorY);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(71, 85, 105);
+    doc.text(criteriaLines, 58, cursorY);
+    cursorY += criteriaLines.length * lineH + gap;
 
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(5, 150, 105);
-    doc.text(`RECORTE DESTE RELATÓRIO:`, 18, 44);
+    doc.text('RECORTE DESTE RELATÓRIO:', 18, cursorY);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(30, 41, 59);
-    const recorteLine = `${eligLabel}  •  Camadas: ${camadasLabel}  •  Empresas: ${compsLabel}${groupsFilterLabel}${nameLabel}  •  Total no Recorte: ${filteredCandidates.length}`;
-    doc.text(recorteLine.length > 135 ? `${recorteLine.slice(0, 132)}...` : recorteLine, 65, 44);
+    doc.text(recorteLines, 65, cursorY);
 
-    let nextY = 50;
+    let nextY = metaBoxY + metaBoxH + 4;
 
     // Bloco Opcional: Explicação das Alterações informada pelo usuário ao exportar PDF
     const changeNotesClean = String(meta?.changeNotes || '').trim();
@@ -510,7 +563,7 @@ export class BprPdfService {
 
       autoTable(doc, {
         startY: nextY,
-        head: [['Camada / Perfil', 'Rateio (%)', 'Montante Bruto', '(-) Abatimentos', 'Montante Líquido', 'Elegíveis Globais', 'Valor Base / Pessoa', 'Peso BPR / Média Mensal']],
+        head: [['Camada / Perfil', 'Rateio (%)', 'Montante Bruto', '(-) Abatimentos', 'Montante Líquido', 'Elegíveis Globais', 'Valor Base / Favorecido', 'Peso BPR / Média Mensal']],
         body: layerRows,
         theme: 'grid',
         headStyles: {
@@ -538,14 +591,16 @@ export class BprPdfService {
           .map(k => `${k}: -${formatCurrency(summary.layers[k].additionalDeductedFromLayer || 0)}`);
         const originLine = `Origem dos Adicionais (${formatCurrency(summary.totalAdditionalAmount || 0)}): ${originLabel}${layerDeductParts.length > 0 ? `  |  Abatimentos por nível: ${layerDeductParts.join(' · ')}` : ''}`;
 
-        doc.setFillColor(255, 251, 235);
-        doc.setDrawColor(253, 230, 138);
-        doc.roundedRect(14, nextY, 269, 7.5, 1.5, 1.5, 'FD');
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(7.5);
+        const originLines = wrapPdfLinesSafe(doc, originLine, 261);
+        const originBoxH = 4 + originLines.length * 3.8;
+        doc.setFillColor(255, 251, 235);
+        doc.setDrawColor(253, 230, 138);
+        doc.roundedRect(14, nextY, 269, originBoxH, 1.5, 1.5, 'FD');
         doc.setTextColor(146, 64, 14);
-        doc.text(originLine.length > 165 ? `${originLine.slice(0, 162)}...` : originLine, 17, nextY + 5);
-        nextY += 10.5;
+        doc.text(originLines, 17, nextY + 4.8);
+        nextY += originBoxH + 3;
       }
 
       // Tabela 1B: Grupos de Montante Específico (Rateio Exclusivo — filtrada pelo recorte se aplicável)
@@ -748,11 +803,7 @@ export class BprPdfService {
       return;
     }
 
-    const cycleLabel = config.cycle === 'ciclo_1' 
-      ? '1º Semestre (C1)' 
-      : config.cycle === 'ciclo_2' 
-        ? '2º Semestre (C2)' 
-        : 'Customizado';
+    const cycleLabel = resolveCycleSemesterLabel(config, 'badge');
 
     const scenarioTitle = meta?.scenarioName || `Apuração BPR ${cycleLabel} ${config.year}`;
     const studyDateFormatted = meta?.studyDate ? formatDatePtBr(meta.studyDate) : formatDatePtBr(new Date().toISOString().slice(0, 10));
@@ -986,10 +1037,10 @@ export class BprPdfService {
 
         <div class="header-box">
           <div>
-            <h1 class="title">${scenarioTitle}</h1>
+            <h1 class="title" style="word-break: break-word; overflow-wrap: anywhere; white-space: pre-wrap;">${escapeHtml(scenarioTitle)}</h1>
             <div class="subtitle">Bônus por Participação nos Resultados • Grupo Mar Brasil</div>
           </div>
-          <div style="text-align: right;">
+          <div style="text-align: right; flex-shrink: 0;">
             <div style="font-weight: 900; font-size: 12px; color: #d97706;">${cycleLabel} / ${config.year}</div>
             <div style="font-size: 9px; color: #64748b;">Emitido em: ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR')}</div>
           </div>
@@ -998,8 +1049,8 @@ export class BprPdfService {
         <div class="meta-box">
           <div>
             <div class="meta-item"><strong>Premissas &amp; Critérios:</strong></div>
-            <div style="font-size: 10px; color: #475569; margin-top: 2px;">
-              ${meta?.criteria || `Modo: ${config.splitMode === 'amount' ? 'Valor R$ Fixo' : 'Percentual'} | Splits: E (${formatSplitPctPtBr(config.tierSplits.E)}), T (${formatSplitPctPtBr(config.tierSplits.T)}), O (${formatSplitPctPtBr(config.tierSplits.O)}) | Glosas: ${config.allowGlosados ? 'Permitidas' : 'Excluídas'} | Inativos: ${config.allowInativos ? 'Permitidos' : 'Excluídos'}`}
+            <div style="font-size: 10px; color: #475569; margin-top: 2px; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;">
+              ${escapeHtml(meta?.criteria || `Modo: ${config.splitMode === 'amount' ? 'Valor R$ Fixo' : 'Percentual'} | Splits: E (${formatSplitPctPtBr(config.tierSplits.E)}), T (${formatSplitPctPtBr(config.tierSplits.T)}), O (${formatSplitPctPtBr(config.tierSplits.O)}) | Glosas: ${config.allowGlosados ? 'Permitidas' : 'Excluídas'} | Inativos: ${config.allowInativos ? 'Permitidos' : 'Excluídos'}`)}
             </div>
           </div>
           <div>
@@ -1013,8 +1064,8 @@ export class BprPdfService {
 
         <!-- Escopo do Recorte Selecionado -->
         <div class="scope-banner">
-          <div>
-            <strong>RECORTE DO RELATÓRIO:</strong> ${eligLabel} • Camadas: ${camadasLabel} • Empresas: ${compsLabel}${groupsFilterHtml}${meta?.nameQuery?.trim() ? ` • Nome: "${escapeHtml(meta.nameQuery.trim())}"` : ''}
+          <div style="word-break: break-word; overflow-wrap: anywhere;">
+            <strong>RECORTE DO RELATÓRIO:</strong> ${eligLabel} • Camadas: ${camadasLabel} • Empresas: ${compsLabel}${groupsFilterHtml}${meta?.nameQuery?.trim() ? ` • Favorecido: "${escapeHtml(meta.nameQuery.trim())}"` : ''}
           </div>
           <div style="font-weight: 800;">
             ${filteredCandidates.length} favorecido(s) listado(s)
@@ -1062,7 +1113,7 @@ export class BprPdfService {
                 <th style="text-align: right;">(-) Abatimentos</th>
                 <th style="text-align: right;">Montante Líquido</th>
                 <th style="text-align: center;">Elegíveis Globais</th>
-                <th style="text-align: right;">Valor Base por Pessoa</th>
+                <th style="text-align: right;">Valor Base por Favorecido</th>
                 <th style="text-align: right;">Peso BPR / Média Mensal</th>
               </tr>
             </thead>
@@ -1441,12 +1492,12 @@ export class BprPdfService {
 
     // Tabela 1: Resumo dos Cenários
     const scSummaryRows = scenarios.map((s, idx) => [
-      `#${idx + 1} - ${s.name}`,
+      s.criteriaDescription ? `#${idx + 1} - ${s.name}\n${s.criteriaDescription}` : `#${idx + 1} - ${s.name}`,
       formatDatePtBr(s.studyDate),
-      s.config.cycle === 'ciclo_1' ? '1º Semestre' : s.config.cycle === 'ciclo_2' ? '2º Semestre' : 'Custom',
+      resolveCycleSemesterLabel(s.config, 'short'),
       formatCurrency(s.summary.totalPoolAmount),
       formatCurrency(s.summary.totalDistributedAmount),
-      `${s.summary.totalEligible} pessoas`,
+      `${s.summary.totalEligible} favorecidos`,
       `E: ${formatCurrency(s.summary.amountPerE)} | T: ${formatCurrency(s.summary.amountPerT)} | O: ${formatCurrency(s.summary.amountPerO)}`,
       formatScenarioWeightLine(s, weightsByScenarioId?.[s.id])
     ]);
@@ -1472,7 +1523,7 @@ export class BprPdfService {
     if (groupCompRows.length > 0) {
       const grpHeaders = [
         'Grupo de Montante Específico (Exclusivo)',
-        ...scenarios.map((s, idx) => `#${idx + 1} · ${s.name.length > 18 ? `${s.name.slice(0, 16)}...` : s.name}`),
+        ...scenarios.map((s, idx) => `#${idx + 1} · ${s.name}`),
         ...(scenarios.length >= 2 ? ['Delta (#2 vs #1)'] : [])
       ];
       const grpBody = groupCompRows.map(gr => {
@@ -1527,13 +1578,13 @@ export class BprPdfService {
       nextY = docWithLast.lastAutoTable?.finalY ? docWithLast.lastAutoTable.finalY + 6 : nextY + 25;
     }
 
-    // Cabeçalhos dinâmicos da tabela analítica
+    // Cabeçalhos dinâmicos da tabela analítica (sem truncar nomes dos cenários)
     const tableHeaders = [
       'Favorecido',
       'Empresa',
       'Atuação',
       'Camada',
-      ...scenarios.map(s => s.name.length > 20 ? s.name.slice(0, 18) + '...' : s.name),
+      ...scenarios.map(s => s.name),
       ...(scenarios.length >= 2 ? ['Diferença (Delta)'] : [])
     ];
 
@@ -1696,9 +1747,12 @@ export class BprPdfService {
           <tbody>
             ${scenarios.map(s => `
               <tr>
-                <td><strong>${escapeHtml(s.name)}</strong></td>
+                <td style="white-space: normal; word-break: break-word; overflow-wrap: anywhere;">
+                  <strong>${escapeHtml(s.name)}</strong>
+                  ${s.criteriaDescription ? `<div style="font-size: 9px; color: #475569; margin-top: 3px; white-space: pre-wrap;">${escapeHtml(s.criteriaDescription)}</div>` : ''}
+                </td>
                 <td>${formatDatePtBr(s.studyDate)}</td>
-                <td>${escapeHtml(s.config.cycle)} / ${s.config.year}</td>
+                <td>${escapeHtml(resolveCycleSemesterLabel(s.config, 'short'))} / ${s.config.year}</td>
                 <td class="amount">${formatCurrency(s.summary.totalPoolAmount)}</td>
                 <td class="amount" style="color: #047857;">${formatCurrency(s.summary.totalDistributedAmount)}</td>
                 <td style="text-align: center;">${s.summary.totalEligible}</td>

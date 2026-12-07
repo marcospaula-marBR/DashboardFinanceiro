@@ -2875,6 +2875,173 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.ok(!pdfServiceSrc.includes("header: 'Cargo'") && !pdfServiceSrc.includes("'Cargo'"));
 
   console.log('   ✅ Ordenação canônica por Camada (E -> T -> O-PJ -> O-CLT) e nomenclatura neutra validadas!');
+
+  // 29. Salvamento múltiplo sem quota, Exclusão definitiva (Tombstone), 1º Semestre e Quebra de Linha Completa
+  console.log('\n29. Testando salvamento/exclusão definitiva de cenários, semestre por vigência e textos integrais...');
+
+  // 29A. resolveReferenceSemesterLabel priorizando vigência real (01/01..30/06 = 1º Semestre)
+  assert.strictEqual(
+    RealBprService.resolveReferenceSemesterLabel({
+      cycle: 'ciclo_2',
+      periodStartDate: '2026-01-01',
+      periodEndDate: '2026-06-30',
+    }, 'long'),
+    '1º Semestre'
+  );
+  assert.strictEqual(
+    RealBprService.resolveReferenceSemesterLabel({
+      cycle: 'ciclo_2',
+      periodStartDate: '2026-01-01',
+      periodEndDate: '2026-06-30',
+    }, 'short'),
+    '1º Sem'
+  );
+  assert.strictEqual(
+    RealBprService.resolveReferenceSemesterLabel({
+      cycle: 'ciclo_1',
+      periodStartDate: '2026-07-01',
+      periodEndDate: '2026-12-31',
+    }, 'long'),
+    '2º Semestre'
+  );
+
+  // 29B. compactScenarioForStorage remove photoUrl base64 mantendo 100% dos valores financeiros
+  const heavyScenario29 = {
+    ...scOrderedA,
+    id: 'scen-heavy-29',
+    candidatesSnapshot: shuffledCandidates28.map(c => ({
+      ...c,
+      photoUrl: 'data:image/jpeg;base64,' + 'A'.repeat(2048),
+    })),
+  };
+  const compacted29 = RealBprService.compactScenarioForStorage(heavyScenario29);
+  assert.strictEqual(compacted29.candidatesSnapshot.length, shuffledCandidates28.length);
+  assert.strictEqual(compacted29.candidatesSnapshot[0].photoUrl, undefined);
+  assert.strictEqual(
+    compacted29.candidatesSnapshot.find(c => c.employeeId === 'e-alice').allocatedAmount,
+    heavyScenario29.candidatesSnapshot.find(c => c.employeeId === 'e-alice').allocatedAmount
+  );
+
+  // 29C. Fluxo completo: salvar 4 cenários sequenciais, limpar bpr_runs legado, excluir 1 e impedir ressurreição após F5
+  shouldFailSupabase = false;
+  mockLocalStorage.clear();
+  globalRow = {
+    full_name: '__SYSTEM_GLOBAL_CONFIG__',
+    metadata: {
+      clara_integration: { active: true },
+      bpr_scenarios: [],
+      bpr_runs: [],
+    },
+  };
+
+  for (let i = 1; i <= 4; i++) {
+    const scItem = {
+      ...heavyScenario29,
+      id: `scen-seq-${i}`,
+      name: `Estudo Sequencial #${i} - 1º Semestre`,
+      createdAt: `2026-12-07T18:0${i}:00Z`,
+    };
+    const resSave = await SyncBprService.saveScenarioAsync(scItem);
+    assert.strictEqual(resSave.syncStatus, 'synced');
+    assert.strictEqual(resSave.scenarios.length, i);
+  }
+  assert.strictEqual(globalRow.metadata.bpr_scenarios.length, 4);
+  assert.strictEqual(globalRow.metadata.bpr_runs.length, 0, 'Espelho duplicado bpr_runs deve ser zerado');
+  assert.strictEqual(globalRow.metadata.bpr_scenarios[0].candidatesSnapshot[0].photoUrl, undefined);
+
+  // Excluir #2 e validar tombstone persistente mesmo se cache local ainda tiver o item obsoleto
+  const resDel = await SyncBprService.deleteScenarioAsync('scen-seq-2');
+  assert.strictEqual(resDel.syncStatus, 'synced');
+  assert.strictEqual(resDel.scenarios.length, 3);
+  assert.ok(!resDel.scenarios.some(s => s.id === 'scen-seq-2'));
+  assert.ok(globalRow.metadata.bpr_deleted_scenario_ids.includes('scen-seq-2'));
+
+  // Simula cache local desatualizado trazendo o excluído de volta; loadSavedScenariosAsync deve filtrá-lo via tombstone
+  mockLocalStorage.setItem(
+    'marbrasil_bpr_scenarios_v2',
+    JSON.stringify([{ id: 'scen-seq-2', name: 'Zumbi Local', createdAt: '2026-12-07T18:02:00Z' }])
+  );
+  const resAfterReload = await SyncBprService.loadSavedScenariosAsync();
+  assert.strictEqual(resAfterReload.scenarios.length, 3);
+  assert.ok(!resAfterReload.scenarios.some(s => s.id === 'scen-seq-2'), 'Cenário excluído não pode ressuscitar após F5');
+
+  // 29D. Quebra de linha sem truncamento + semestre 1º Semestre para vigência 01/01..30/06 + zero Pessoa nos PDFs/HTMLs
+  const longName29 = 'Cenário Estratégico Completo Para Validação Integral Sem Truncamento do Título';
+  const longCriteria29 =
+    'Ciclo 1º Semestre 2026 | Montante R$ 100.000,00 | Rateio Percentual: Estratégico 30%, Tático 40%, Operacional 30% | Direcionamento específico de R$ 5.000,00 para atuação de Oficiais no contrato Rancho da Praia preservando 100% da regra BPR e premissas executivas integrais.';
+  const cfgFirstSem = {
+    ...decCfg27,
+    cycle: 'ciclo_2',
+    periodStartDate: '2026-01-01',
+    periodEndDate: '2026-06-30',
+  };
+  const capturedPdfTexts = [];
+  const PdfSpyService = (() => {
+    const fsMod = require('fs');
+    const pathMod = require('path');
+    const vmMod = require('vm');
+    const tsMod = require('typescript');
+    const src = fsMod.readFileSync(pathMod.resolve(__dirname, '../src/services/bpr-pdf.service.ts'), 'utf8');
+    const transpiled = tsMod.transpileModule(src, {
+      compilerOptions: { module: tsMod.ModuleKind.CommonJS, target: tsMod.ScriptTarget.ES2020, esModuleInterop: true },
+    }).outputText;
+    const mod = { exports: {} };
+    const noopAutoTable = Object.assign(() => {}, { __esModule: true, default: () => {} });
+    function MockJsPdf29() {
+      this.setFont = () => {};
+      this.setFontSize = () => {};
+      this.setTextColor = () => {};
+      this.setFillColor = () => {};
+      this.setDrawColor = () => {};
+      this.roundedRect = () => {};
+      this.line = () => {};
+      this.getNumberOfPages = () => 1;
+      this.setPage = () => {};
+      this.addPage = () => {};
+      this.splitTextToSize = (txt) => [String(txt)];
+      this.text = (txt) => {
+        if (Array.isArray(txt)) capturedPdfTexts.push(...txt);
+        else capturedPdfTexts.push(String(txt));
+      };
+      this.save = () => {};
+      this.internal = { pageSize: { getWidth: () => 297, getHeight: () => 210 } };
+    }
+    vmMod.runInNewContext(transpiled, {
+      module: mod,
+      exports: mod.exports,
+      require: (req) => (req === 'jspdf' ? { jsPDF: MockJsPdf29 } : req === 'jspdf-autotable' ? noopAutoTable : require(req)),
+      console,
+      Intl,
+    });
+    return mod.exports.BprPdfService;
+  })();
+
+  PdfSpyService.exportBprPdf(summ28, cfgFirstSem, {
+    scenarioName: longName29,
+    studyDate: '2026-12-07',
+    criteria: longCriteria29,
+  });
+  const pdfJoined29 = capturedPdfTexts.join('\n');
+  assert.ok(pdfJoined29.includes(longName29), 'PDF não deve truncar o nome completo do cenário');
+  assert.ok(pdfJoined29.includes(longCriteria29), 'PDF não deve truncar a descrição completa do cenário');
+
+  orderedPrintHtml = '';
+  OrderedPrintService.openPrintableReport(summ28, cfgFirstSem, {
+    scenarioName: longName29,
+    studyDate: '2026-12-07',
+    criteria: longCriteria29,
+  });
+  assert.ok(orderedPrintHtml.includes('1º Semestre (C1)'), 'Vigência 01/01..30/06 deve exibir 1º Semestre (C1) na impressão');
+  assert.ok(orderedPrintHtml.includes(longCriteria29), 'Impressão BPR deve manter descrição integral');
+  assert.ok(!orderedPrintHtml.includes('Valor Base por Pessoa'));
+
+  orderedPrintHtml = '';
+  const scLong29 = { ...scOrderedA, name: longName29, criteriaDescription: longCriteria29, config: cfgFirstSem };
+  OrderedPrintService.openPrintableComparison([scLong29], compRows28);
+  assert.ok(orderedPrintHtml.includes('1º Semestre / 2026'), 'Comparativo deve exibir 1º Semestre / 2026 pela vigência');
+  assert.ok(orderedPrintHtml.includes(longCriteria29), 'Comparativo HTML deve incluir descrição completa do cenário');
+
+  console.log('   ✅ Bloco 29 (Persistência, Tombstones, 1º Semestre, Nomenclatura Neutra e Quebra de Linha) aprovado!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);
