@@ -24,6 +24,7 @@ import { BprPdfService, ScenarioComparisonItem, BprPdfMeta } from "@/services/bp
 import { formatCurrency } from "@/services/loans.service";
 import type { PeopleScopePolicy } from "@/services/people-access-scope.service";
 import { isPjContractProfile } from "@/services/people-profile-pdf.service";
+import { normalizeSearchText } from "@/lib/text-search";
 import { 
   Award, X, CheckCircle2, AlertTriangle,
   DollarSign, FileText, Printer, Download, Save, FileUp, Sparkles, 
@@ -722,13 +723,7 @@ export function BprCockpitModal({
     });
   };
 
-  // Normalização sem acentos para busca precisa por nome
-  const normalizeSearchText = (str?: string) =>
-    String(str || '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .trim();
+  // Normalização sem acentos compartilhada via @/lib/text-search
 
   // Projeção Reativa do Simulador de Meta por Múltiplo Salarial (x)
   const targetMultipleSimulation = useMemo(() => {
@@ -762,25 +757,40 @@ export function BprCockpitModal({
     }));
   };
 
-  // Listas de Cargos e Departamentos disponíveis para filtro rápido na grade
+  // Listas de Atuações e Departamentos disponíveis para filtro rápido na grade (deduplicadas sem diferenciar caixa/acentos)
   const availableJobRoles = useMemo(() => {
-    const set = new Set<string>();
+    const byNorm = new Map<string, string>();
     summary.candidates.forEach(c => {
-      if (c.jobRole && c.jobRole.trim()) set.add(c.jobRole.trim());
+      const raw = (c.jobRole || '').trim();
+      if (!raw) return;
+      const norm = normalizeSearchText(raw);
+      const existing = byNorm.get(norm);
+      // Prefere exibição em capitalização mista quando houver variação toda em CAIXA ALTA
+      if (!existing || (existing === existing.toUpperCase() && raw !== raw.toUpperCase())) {
+        byNorm.set(norm, raw);
+      }
     });
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    return Array.from(byNorm.values()).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [summary.candidates]);
 
   const availableDepartments = useMemo(() => {
-    const set = new Set<string>();
+    const byNorm = new Map<string, string>();
     summary.candidates.forEach(c => {
-      if (c.department && c.department.trim()) set.add(c.department.trim());
+      const raw = (c.department || '').trim();
+      if (!raw) return;
+      const norm = normalizeSearchText(raw);
+      const existing = byNorm.get(norm);
+      if (!existing || (existing === existing.toUpperCase() && raw !== raw.toUpperCase())) {
+        byNorm.set(norm, raw);
+      }
     });
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    return Array.from(byNorm.values()).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [summary.candidates]);
 
   // Lista alfabética de nomes disponíveis para o dropdown "Filtrar por Nome"
   const availableCandidateNames = useMemo(() => {
+    const targetRoleNorm = jobRoleFilter ? normalizeSearchText(jobRoleFilter) : '';
+    const targetDeptNorm = departmentFilter ? normalizeSearchText(departmentFilter) : '';
     return summary.candidates
       .filter(c => {
         if (statusFilter === 'eligible' && !c.isEligible) return false;
@@ -792,8 +802,8 @@ export function BprCockpitModal({
             (selectedCamadaFilters.includes('dedicated') && Boolean(c.dedicatedGroupId));
           if (!matchesLayer) return false;
         }
-        if (jobRoleFilter && c.jobRole !== jobRoleFilter) return false;
-        if (departmentFilter && c.department !== departmentFilter) return false;
+        if (targetRoleNorm && normalizeSearchText(c.jobRole) !== targetRoleNorm) return false;
+        if (targetDeptNorm && normalizeSearchText(c.department) !== targetDeptNorm) return false;
         return true;
       })
       .map(c => {
@@ -808,6 +818,8 @@ export function BprCockpitModal({
   // Filtragem da Lista para Exibição (sempre ordenada por Camada: E -> T -> O-PJ -> O-CLT)
   const displayedCandidates = useMemo(() => {
     const q = normalizeSearchText(searchQuery);
+    const targetRoleNorm = jobRoleFilter ? normalizeSearchText(jobRoleFilter) : '';
+    const targetDeptNorm = departmentFilter ? normalizeSearchText(departmentFilter) : '';
     return summary.candidates
       .filter(c => {
         if (statusFilter === 'eligible' && !c.isEligible) return false;
@@ -819,8 +831,8 @@ export function BprCockpitModal({
             (selectedCamadaFilters.includes('dedicated') && Boolean(c.dedicatedGroupId));
           if (!matchesLayer) return false;
         }
-        if (jobRoleFilter && c.jobRole !== jobRoleFilter) return false;
-        if (departmentFilter && c.department !== departmentFilter) return false;
+        if (targetRoleNorm && normalizeSearchText(c.jobRole) !== targetRoleNorm) return false;
+        if (targetDeptNorm && normalizeSearchText(c.department) !== targetDeptNorm) return false;
         if (selectedEmployeeIdFilter && c.employeeId !== selectedEmployeeIdFilter) return false;
 
         if (q) {
@@ -1348,9 +1360,9 @@ export function BprCockpitModal({
         if (Math.abs(r.delta || 0) < 0.01) return false;
       }
       if (compareSearchQuery.trim()) {
-        const q = compareSearchQuery.toLowerCase();
-        const matchesName = r.name.toLowerCase().includes(q) || (r.corporateName || '').toLowerCase().includes(q);
-        const matchesRole = (r.jobRole || '').toLowerCase().includes(q) || (r.department || '').toLowerCase().includes(q);
+        const q = normalizeSearchText(compareSearchQuery);
+        const matchesName = normalizeSearchText(`${r.name} ${r.corporateName || ''}`).includes(q);
+        const matchesRole = normalizeSearchText(`${r.jobRole || ''} ${r.department || ''}`).includes(q);
         if (!matchesName && !matchesRole) return false;
       }
       return true;
@@ -1472,7 +1484,7 @@ export function BprCockpitModal({
                 type="button"
                 onClick={() => handleOpenExportOptionsModal()}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-black uppercase tracking-wider transition-all active:scale-95 shadow-sm cursor-pointer"
-                title="Personalizar quais colaboradores, níveis e empresas constarão no PDF"
+                title="Personalizar quais favorecidos, níveis e empresas constarão no PDF"
               >
                 <Download size={14} />
                 <span>Exportar PDF</span>
@@ -2159,7 +2171,7 @@ export function BprCockpitModal({
                   >
                     <option value="total_pool">Total Rateado (Padrão — Desconta dos 3 Níveis)</option>
                     <option value="selected_layers">Níveis Específicos (Selecionar 1 ou mais camadas)</option>
-                    <option value="own_layer">Própria Camada do Colaborador</option>
+                    <option value="own_layer">Própria Camada do Favorecido</option>
                     <option value="extra_bonus">Não descontar — Acréscimo de Bônus ao Total</option>
                   </select>
                 </div>
@@ -2808,7 +2820,7 @@ export function BprCockpitModal({
                       </div>
                     ) : (
                       <p className="text-xs text-slate-600">
-                        Modo seleção ativo: marque os colaboradores diretamente na grade abaixo (ex.: filtre por Cargo &quot;Técnico&quot;) ou clique em <strong>Gerenciar Grupos</strong> para montar um grupo e destinar um montante específico.
+                        Modo seleção ativo: marque os favorecidos diretamente na grade abaixo (ex.: filtre por Atuação &quot;Técnico&quot;) ou clique em <strong>Gerenciar Grupos</strong> para montar um grupo e destinar um montante específico.
                       </p>
                     )}
                   </div>
@@ -2939,17 +2951,17 @@ export function BprCockpitModal({
               )}
             </div>
 
-            {/* Segunda Linha de Filtros: Cargo, Departamento, Nome, Busca Textual e Ação Rápida p/ Grupo */}
+            {/* Segunda Linha de Filtros: Atuação, Departamento, Nome, Busca Textual e Ação Rápida p/ Grupo */}
             <div className="flex flex-wrap items-center gap-2">
-              {/* Filtro por Cargo */}
+              {/* Filtro por Atuação */}
               <div className="min-w-[160px] flex-1 sm:flex-initial sm:w-48">
                 <select
-                  aria-label="Filtrar por cargo do colaborador"
+                  aria-label="Filtrar por atuação do favorecido"
                   value={jobRoleFilter}
                   onChange={e => setJobRoleFilter(e.target.value)}
                   className="w-full min-h-[40px] bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs sm:text-sm font-bold text-slate-700 outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-500/10 shadow-sm cursor-pointer"
                 >
-                  <option value="">Todos os Cargos ({availableJobRoles.length})</option>
+                  <option value="">Todas as Atuações ({availableJobRoles.length})</option>
                   {availableJobRoles.map(role => (
                     <option key={role} value={role}>
                       {role}
@@ -2978,7 +2990,7 @@ export function BprCockpitModal({
               {/* Dropdown Alfabético: Filtrar por Nome */}
               <div className="flex items-center gap-1 min-w-[190px] flex-1 sm:flex-initial sm:w-56">
                 <select
-                  aria-label="Filtrar por nome do colaborador"
+                  aria-label="Filtrar por nome do favorecido"
                   value={selectedEmployeeIdFilter}
                   onChange={e => setSelectedEmployeeIdFilter(e.target.value)}
                   className="w-full min-h-[40px] bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs sm:text-sm font-bold text-slate-700 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/10 shadow-sm cursor-pointer"
@@ -3002,14 +3014,14 @@ export function BprCockpitModal({
                 )}
               </div>
 
-              {/* Busca Textual por Nome / Razão Social / Responsável / Cargo */}
+              {/* Busca Textual por Nome / Responsável / Atuação */}
               <div className="relative flex-1 min-w-[210px]">
                 <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
-                  placeholder="Buscar por nome, razão social, responsável ou cargo..."
+                  placeholder="Buscar por nome, responsável ou atuação..."
                   className="w-full min-h-[40px] bg-white border border-slate-200 rounded-xl pl-9 pr-8 py-2 text-sm text-slate-800 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/10 shadow-sm"
                 />
                 {searchQuery && (
@@ -3030,7 +3042,7 @@ export function BprCockpitModal({
                   type="button"
                   onClick={() => setConfig(prev => ({ ...prev, allowDedicatedGroups: true }))}
                   className="min-h-[40px] px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-black shadow-sm transition-all cursor-pointer flex items-center gap-1.5 shrink-0 active:scale-95"
-                  title="Ativar caixas de seleção na grade para destinar montante específico a um grupo de colaboradores"
+                  title="Ativar caixas de seleção na grade para destinar montante específico a um grupo de favorecidos"
                 >
                   <Users size={15} />
                   <span>Selecionar p/ Grupo</span>
@@ -3041,7 +3053,7 @@ export function BprCockpitModal({
                   onClick={handleToggleSelectAllVisibleForNewGroup}
                   disabled={selectableDisplayedIds.length === 0}
                   className="min-h-[40px] px-3.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 disabled:opacity-40 text-teal-800 border border-teal-300 text-xs sm:text-sm font-black transition-all cursor-pointer flex items-center gap-1.5 shrink-0"
-                  title="Marcar ou desmarcar todos os colaboradores filtrados visíveis para criar um grupo"
+                  title="Marcar ou desmarcar todos os favorecidos filtrados visíveis para criar um grupo"
                 >
                   <Check size={14} />
                   <span>
@@ -3062,7 +3074,7 @@ export function BprCockpitModal({
                   </div>
                   <div className="min-w-0">
                     <strong className="text-sm font-black text-teal-950 block">
-                      {selectedCandidatesSummary.count} colaborador(es) selecionado(s) na grade
+                      {selectedCandidatesSummary.count} favorecido(s) selecionado(s) na grade
                     </strong>
                     <span className="text-xs font-semibold text-teal-800 block">
                       {selectedCandidatesSummary.eligibleInSelection} elegível(is) no ciclo · Origem sugerida: Camada {selectedCandidatesSummary.predominantCamada}
@@ -3111,7 +3123,7 @@ export function BprCockpitModal({
                       />
                     </th>
                   )}
-                  <th className="py-3.5 px-5">Contratado</th>
+                  <th className="py-3.5 px-5">Favorecido</th>
                   <th className="py-3.5 px-4">Empresa / Regime</th>
                   <th className="py-3.5 px-4">Camada</th>
                   <th className="py-3.5 px-4">Início Contrato ➔ Desligamento</th>
@@ -3132,7 +3144,7 @@ export function BprCockpitModal({
                         <div className="inline-flex flex-col items-center gap-2 text-slate-600">
                           <RefreshCw size={22} className="animate-spin text-amber-500" />
                           <strong className="text-sm font-black">
-                            Carregando base de colaboradores do Supabase...
+                            Carregando base de favorecidos do Supabase...
                           </strong>
                         </div>
                       ) : loadError && employees.length === 0 ? (
@@ -3142,7 +3154,7 @@ export function BprCockpitModal({
                             <span>Falha ao conectar com o banco de dados (Supabase)</span>
                           </div>
                           <p className="text-xs text-rose-800 leading-relaxed">
-                            Nenhum colaborador pôde ser carregado no momento ({loadError}). Verifique a disponibilidade da instância Supabase e clique abaixo para recarregar.
+                            Nenhum favorecido pôde ser carregado no momento ({loadError}). Verifique a disponibilidade da instância Supabase e clique abaixo para recarregar.
                           </p>
                           {onRetryLoad && (
                             <button
@@ -3157,7 +3169,7 @@ export function BprCockpitModal({
                         </div>
                       ) : (
                         <span className="text-slate-400 font-bold text-base">
-                          Nenhum contratado encontrado com os filtros selecionados.
+                          Nenhum favorecido encontrado com os filtros selecionados.
                         </span>
                       )}
                     </td>
@@ -3195,14 +3207,14 @@ export function BprCockpitModal({
                                 c.dedicatedGroupId
                                   ? `Já alocado em: ${c.dedicatedGroupName}`
                                   : isExcluded
-                                    ? 'Colaborador excluído manualmente'
+                                    ? 'Favorecido excluído manualmente'
                                     : 'Selecionar para criar grupo de montante específico'
                               }
                               className="w-4 h-4 rounded text-teal-600 border-slate-300 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                             />
                           </td>
                         )}
-                        {/* Colaborador */}
+                        {/* Favorecido */}
                         <td className="py-3.5 px-5">
                           <div className="flex items-center gap-3">
                             <div className="w-9 h-9 rounded-full bg-slate-200 border border-slate-300 overflow-hidden shrink-0 flex items-center justify-center text-sm font-black text-slate-600">
@@ -3386,7 +3398,7 @@ export function BprCockpitModal({
                                   type="button"
                                   onClick={() => handleAdditionalAmountChange(c.employeeId, '0')}
                                   className="p-1.5 text-slate-400 hover:text-rose-600 rounded-md hover:bg-rose-50 transition-colors cursor-pointer"
-                                  title="Zerar adicional e observação deste colaborador"
+                                  title="Zerar adicional e observação deste favorecido"
                                 >
                                   <X size={13} />
                                 </button>
@@ -3617,7 +3629,7 @@ export function BprCockpitModal({
                 type="button"
                 onClick={() => handleOpenExportOptionsModal()}
                 className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-black transition-all cursor-pointer flex items-center gap-2 text-sm shadow-sm active:scale-95"
-                title="Personalizar quais colaboradores, níveis e empresas constarão no PDF"
+                title="Personalizar quais favorecidos, níveis e empresas constarão no PDF"
               >
                 <Download size={16} />
                 <span>Exportar PDF</span>
@@ -4287,7 +4299,7 @@ export function BprCockpitModal({
                         </div>
                         <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-100">
                           <span className="text-[10px] font-bold text-slate-400 uppercase block">Elegíveis</span>
-                          <strong className="text-sm font-black text-slate-800">{scenario.summary.totalEligible} colaboradores</strong>
+                          <strong className="text-sm font-black text-slate-800">{scenario.summary.totalEligible} favorecidos</strong>
                         </div>
                         <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-100">
                           <span className="text-[10px] font-bold text-slate-400 uppercase block">Valor Base E / T / O</span>
@@ -4307,7 +4319,7 @@ export function BprCockpitModal({
               <span className="text-xs text-slate-500 font-bold">
                 {selectedScenarioIdsForCompare.length > 0 
                   ? `${selectedScenarioIdsForCompare.length} de ${savedScenarios.length} estudos selecionados para comparação`
-                  : 'Marque a caixa "Comparar" em 2 ou mais cenários para analisar as variações por colaborador'}
+                  : 'Marque a caixa "Comparar" em 2 ou mais cenários para analisar as variações por favorecido'}
               </span>
 
               <div className="flex items-center gap-2">
@@ -4349,7 +4361,7 @@ export function BprCockpitModal({
                     Comparativo Executivo de Cenários BPR
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Comparativo direto exibindo apenas colaboradores considerados (elegíveis ou com valor) nos estudos selecionados
+                    Comparativo direto exibindo apenas favorecidos considerados (elegíveis ou com valor) nos estudos selecionados
                   </p>
                 </div>
               </div>
@@ -4640,7 +4652,7 @@ export function BprCockpitModal({
                   type="text"
                   value={compareSearchQuery}
                   onChange={e => setCompareSearchQuery(e.target.value)}
-                  placeholder="Filtrar colaborador no comparativo..."
+                  placeholder="Filtrar favorecido no comparativo..."
                   className="w-full pl-9 pr-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-800 outline-none focus:border-indigo-500"
                 />
               </div>
@@ -4653,12 +4665,12 @@ export function BprCockpitModal({
                     onChange={e => setCompareOnlyDiffs(e.target.checked)}
                     className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300 cursor-pointer"
                   />
-                  <span>Exibir apenas colaboradores com variação de valor</span>
+                  <span>Exibir apenas favorecidos com variação de valor</span>
                 </label>
               )}
 
               <span className="text-xs font-bold text-slate-500">
-                {comparisonRows.length} colaborador(es) considerados nos cenários
+                {comparisonRows.length} favorecido(s) considerados nos cenários
               </span>
             </div>
 
@@ -4667,9 +4679,9 @@ export function BprCockpitModal({
               <table className="w-full border-collapse text-left text-xs font-sans">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 uppercase text-[10px] font-black tracking-wider sticky top-0">
-                    <th className="py-2.5 px-3">Colaborador / Razão Social</th>
+                    <th className="py-2.5 px-3">Favorecido</th>
                     <th className="py-2.5 px-3">Empresa</th>
-                    <th className="py-2.5 px-3">Cargo</th>
+                    <th className="py-2.5 px-3">Atuação</th>
                     <th className="py-2.5 px-3 text-center">Camada</th>
                     {scenariosToCompare.map(sc => (
                       <th key={sc.id} className="py-2.5 px-3 text-right">
@@ -4685,7 +4697,7 @@ export function BprCockpitModal({
                   {comparisonRows.length === 0 ? (
                     <tr>
                       <td colSpan={5 + scenariosToCompare.length} className="py-12 text-center text-slate-400">
-                        Nenhum colaborador encontrado com os filtros selecionados.
+                        Nenhum favorecido encontrado com os filtros selecionados.
                       </td>
                     </tr>
                   ) : (
@@ -5219,7 +5231,7 @@ export function BprCockpitModal({
                     }`}
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-black text-xs">Todos os Colaboradores</span>
+                      <span className="font-black text-xs">Todos os Favorecidos</span>
                       {exportEligibility === 'all' && <Check size={14} className="text-slate-800" />}
                     </div>
                     <span className="text-[11px] text-slate-500 font-medium">Elegíveis + Inelegíveis / Glosados</span>
@@ -5505,7 +5517,7 @@ export function BprCockpitModal({
                 <div>
                   <span className="text-[10px] text-slate-400 font-sans font-bold uppercase block">Recorte Selecionado</span>
                   <strong className="text-sm text-slate-900 font-black font-sans">
-                    {exportPreviewCandidates.length} colaborador(es) no relatório
+                    {exportPreviewCandidates.length} favorecido(s) no relatório
                   </strong>
                 </div>
                 <div>
@@ -5566,7 +5578,7 @@ export function BprCockpitModal({
                     Grupos de Montante Específico (Rateio Exclusivo)
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Destine um montante específico para os colaboradores selecionados, escolhendo a camada de origem e seguindo as regras do ciclo (elegibilidade e fator % com redistribuição) ou exceções.
+                    Destine um montante específico para os favorecidos selecionados, escolhendo a camada de origem e seguindo as regras do ciclo (elegibilidade e fator % com redistribuição) ou exceções.
                   </p>
                 </div>
               </div>
@@ -5603,7 +5615,7 @@ export function BprCockpitModal({
                       Nenhum grupo de montante específico criado ainda
                     </h4>
                     <p className="text-xs sm:text-sm text-slate-500">
-                      Você pode selecionar colaboradores diretamente na grade principal (ou criar um grupo aqui), destinar um montante específico (ex.: R$ 5.000,00 retirados do Operacional para os Técnicos) e aplicar as regras do BPR com prévia Antes × Depois.
+                      Você pode selecionar favorecidos diretamente na grade principal (ou criar um grupo aqui), destinar um montante específico (ex.: R$ 5.000,00 retirados do Operacional para os Técnicos) e aplicar as regras do BPR com prévia Antes × Depois.
                     </p>
                   </div>
                   <button
@@ -5651,9 +5663,10 @@ export function BprCockpitModal({
                   const camadaPickFilter = dedicatedCamadaFilterByGroup[group.id] || '';
                   const normSearch = normalizeSearchText(searchTerm);
 
+                  const targetRoleFilterNorm = roleFilter ? normalizeSearchText(roleFilter) : '';
                   const filteredCandidatesForGroup = summary.candidates
                     .filter(c => {
-                      if (roleFilter && c.jobRole !== roleFilter) return false;
+                      if (targetRoleFilterNorm && normalizeSearchText(c.jobRole) !== targetRoleFilterNorm) return false;
                       if (camadaPickFilter && BprService.resolveCandidateVisualCamada(c) !== camadaPickFilter) return false;
                       if (!normSearch) return true;
                       const hay = normalizeSearchText(
@@ -5781,7 +5794,7 @@ export function BprCockpitModal({
                           </div>
                           {group.distributionMode === 'amount' && (
                             <span className="text-[10px] text-teal-700 font-semibold block mt-0.5">
-                              Soma automática dos valores por colaborador
+                              Soma automática dos valores por favorecido
                             </span>
                           )}
                         </div>
@@ -5800,8 +5813,8 @@ export function BprCockpitModal({
                             className="w-full min-h-[42px] bg-white border border-slate-300 focus:border-teal-500 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 outline-none"
                           >
                             <option value="equal">Igualitário entre selecionados</option>
-                            <option value="percentage">Percentual (%) por colaborador</option>
-                            <option value="amount">Valor Absoluto (R$) por colaborador</option>
+                            <option value="percentage">Percentual (%) por favorecido</option>
+                            <option value="amount">Valor Absoluto (R$) por favorecido</option>
                           </select>
                         </div>
 
@@ -6038,7 +6051,7 @@ export function BprCockpitModal({
                                 </div>
                               ) : (
                                 <span className="text-slate-400 italic block">
-                                  Selecione ao menos 1 colaborador para calcular o impacto.
+                                  Selecione ao menos 1 favorecido para calcular o impacto.
                                 </span>
                               )}
                             </div>
@@ -6093,7 +6106,7 @@ export function BprCockpitModal({
 
                         {group.members.length === 0 ? (
                           <p className="text-xs text-slate-500 italic">
-                            Selecione colaboradores na lista abaixo (ou diretamente na grade principal) para incluí-los neste grupo.
+                            Selecione favorecidos na lista abaixo (ou diretamente na grade principal) para incluí-los neste grupo.
                           </p>
                         ) : (
                           <div className="space-y-2">
@@ -6239,7 +6252,7 @@ export function BprCockpitModal({
                                       </div>
                                     )}
 
-                                    {/* Campo editável de Meta / Fator % do colaborador dentro do grupo (regra 100% / 75% / 0%) */}
+                                    {/* Campo editável de Meta / Fator % do favorecido dentro do grupo (regra 100% / 75% / 0%) */}
                                     <div
                                       className="flex items-center gap-1 flex-wrap"
                                       title="Fator/Meta (%) informada: 100% = 100% de direito; 90%-99% = fator reduzido (padrão 75%); <90% = 0% (sem direito)"
@@ -6314,7 +6327,7 @@ export function BprCockpitModal({
                         )}
                       </div>
 
-                      {/* Seletor de Colaboradores para o Grupo com Seleção em Lote */}
+                      {/* Seletor de Favorecidos para o Grupo com Seleção em Lote */}
                       <div className="space-y-2">
                         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                           <div className="relative sm:col-span-6">
@@ -6325,7 +6338,7 @@ export function BprCockpitModal({
                               onChange={e =>
                                 setDedicatedMemberSearchByGroup(prev => ({ ...prev, [group.id]: e.target.value }))
                               }
-                              placeholder="Buscar por nome, razão social, cargo ou empresa..."
+                              placeholder="Buscar por nome, atuação ou empresa..."
                               className="w-full min-h-[40px] bg-white border border-slate-200 focus:border-teal-500 rounded-xl pl-9 pr-8 py-1.5 text-xs text-slate-800 outline-none"
                             />
                             {searchTerm && (
@@ -6343,14 +6356,14 @@ export function BprCockpitModal({
 
                           <div className="sm:col-span-3">
                             <select
-                              aria-label={`Filtrar cargo para adicionar ao grupo ${group.name}`}
+                              aria-label={`Filtrar atuação para adicionar ao grupo ${group.name}`}
                               value={roleFilter}
                               onChange={e =>
                                 setDedicatedRoleFilterByGroup(prev => ({ ...prev, [group.id]: e.target.value }))
                               }
                               className="w-full min-h-[40px] bg-white border border-slate-200 focus:border-teal-500 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-700 outline-none cursor-pointer"
                             >
-                              <option value="">Todos os Cargos</option>
+                              <option value="">Todas as Atuações</option>
                               {availableJobRoles.map(r => (
                                 <option key={r} value={r}>
                                   {r}
@@ -6380,7 +6393,7 @@ export function BprCockpitModal({
                         {/* Atalhos de Seleção em Lote */}
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                           <span className="text-[11px] font-bold text-slate-500">
-                            {filteredCandidatesForGroup.length} colaborador(es) exibido(s) no filtro
+                            {filteredCandidatesForGroup.length} favorecido(s) exibido(s) no filtro
                           </span>
                           <div className="flex flex-wrap items-center gap-2">
                             <button
@@ -6406,7 +6419,7 @@ export function BprCockpitModal({
                         <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl bg-white">
                           {filteredCandidatesForGroup.length === 0 ? (
                             <div className="py-6 text-center text-xs text-slate-400">
-                              Nenhum colaborador encontrado para essa busca.
+                              Nenhum favorecido encontrado para essa busca.
                             </div>
                           ) : (
                             filteredCandidatesForGroup.map(c => {
@@ -6479,7 +6492,7 @@ export function BprCockpitModal({
             <div className="px-4 sm:px-6 py-4 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3 shrink-0">
               <div className="text-xs font-mono space-y-0.5">
                 <span className="font-sans text-[11px] font-bold text-slate-500 block">
-                  {summary.dedicatedGroupsCount || 0} grupo(s) ativo(s) · {summary.dedicatedMembersCount || 0} colaborador(es) elegível(is)
+                  {summary.dedicatedGroupsCount || 0} grupo(s) ativo(s) · {summary.dedicatedMembersCount || 0} favorecido(s) elegível(is)
                 </span>
                 <strong className="text-sm font-black text-teal-800 block">
                   Total Alocado nos Grupos: {formatCurrency(summary.dedicatedGroupsAllocatedTotal || 0)}

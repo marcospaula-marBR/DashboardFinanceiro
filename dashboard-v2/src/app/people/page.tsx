@@ -24,7 +24,9 @@ import { buildCompactExecutiveContext } from "@/services/people-costs-analytics.
 import { PeopleService } from "@/services/people.service";
 import { PjAdditiveService } from "@/services/pj-additive.service";
 import { BprService } from "@/services/bpr.service";
-import { Employee, EmploymentContract, MonthlyCost, AuditIssue, LoanStats, normalizeCompanyName } from "@/types/loans";
+import { normalizeCompanyName } from "@/types/loans";
+import type { Employee, EmploymentContract, MonthlyCost, AuditIssue, LoanStats } from "@/types/loans";
+import { normalizeSearchText } from "@/lib/text-search";
 import { useDataMode } from "@/contexts/DataModeContext";
 import { VersionBadge } from "@/components/layout/VersionBadge";
 import { LoansService, formatCurrency } from "@/services/loans.service";
@@ -604,15 +606,18 @@ export default function PeoplePage() {
     }
 
     if (filterSearch) {
-      const t = filterSearch.toLowerCase();
-      result = result.filter(e =>
-        e.name.toLowerCase().includes(t) ||
-        (e.corporate_name || '').toLowerCase().includes(t) ||
-        (e.document_id || '').toLowerCase().includes(t) ||
-        (e.responsible_cpf || '').toLowerCase().includes(t) ||
-        (e.pj_type || '').toLowerCase().includes(t) ||
-        (e.job_role || '').toLowerCase().includes(t)
-      );
+      const t = normalizeSearchText(filterSearch);
+      if (t) {
+        result = result.filter(e =>
+          normalizeSearchText(e.name).includes(t) ||
+          normalizeSearchText(e.corporate_name).includes(t) ||
+          normalizeSearchText(e.responsible_name).includes(t) ||
+          normalizeSearchText(e.document_id).includes(t) ||
+          normalizeSearchText(e.responsible_cpf).includes(t) ||
+          normalizeSearchText(e.pj_type).includes(t) ||
+          normalizeSearchText(e.job_role).includes(t)
+        );
+      }
     }
     if (filterEmpresa.length > 0) {
       const normFilters = filterEmpresa.map(f => normalizeCompanyName(f));
@@ -708,9 +713,9 @@ export default function PeoplePage() {
     }
 
     if (filterSetor.length > 0) {
-      const lowerFilterSetor = filterSetor.map(s => s.toLowerCase());
+      const lowerFilterSetor = filterSetor.map(s => normalizeSearchText(s));
       result = result.filter(e => {
-         const dept = (e.department || '').trim().toLowerCase();
+         const dept = normalizeSearchText(e.department);
          return lowerFilterSetor.includes(dept) || filterSetor.includes(e.department || '');
       });
     }
@@ -720,7 +725,11 @@ export default function PeoplePage() {
       result = result.filter(e => filterTerceirizado.includes(e.is_outsourced ? 'true' : 'false'));
     }
     if (filterLocalPrestacao.length > 0) {
-      result = result.filter(e => filterLocalPrestacao.includes(e.service_location || ''));
+      const normLocations = filterLocalPrestacao.map(l => normalizeSearchText(l));
+      result = result.filter(e =>
+        normLocations.includes(normalizeSearchText(e.service_location)) ||
+        filterLocalPrestacao.includes(e.service_location || '')
+      );
     }
     if (filterRegimeTributario.length > 0) {
       result = result.filter(e => filterRegimeTributario.includes(e.tax_regime || ''));

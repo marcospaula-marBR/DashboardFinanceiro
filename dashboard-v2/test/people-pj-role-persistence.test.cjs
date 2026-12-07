@@ -246,7 +246,54 @@ const { PeopleService } = peopleServiceMod;
   assert.ok(tableSrc.slice(tblExtStart, tblExtEnd).includes('emp.job_role'), 'Tabela PJ deve exibir emp.job_role');
   console.log('   OK!');
 
-  console.log('\n✅ TODOS OS 5 BLOCOS DE PERSISTÊNCIA DE CARGO & CARD PJ PASSARAM COM SUCESSO!');
+  // 6. Normalização de filtro por atuação/cargo (case/acentos) & nomenclatura neutra no Cockpit BPR
+  console.log('6. Validando normalização de busca (case/acentos) e nomenclatura Favorecido/Atuação no Cockpit BPR...');
+  const textSearchMod = loadTsModule('../src/lib/text-search.ts');
+  const { normalizeSearchText, matchesNormalizedQuery } = textSearchMod;
+
+  assert.strictEqual(
+    normalizeSearchText('Oficial de Serviços Gerais'),
+    normalizeSearchText('OFICIAL DE SERVICOS GERAIS')
+  );
+  assert.strictEqual(
+    normalizeSearchText('Auxiliar de Serviços Gerais'),
+    normalizeSearchText('AUXILIAR DE SERVIÇOS GERAIS')
+  );
+  assert.strictEqual(
+    normalizeSearchText('Terceirizado   Prestador de Serviços   Administrativos'),
+    normalizeSearchText('terceirizado prestador de servicos administrativos')
+  );
+  assert.strictEqual(normalizeSearchText('ESTAGIÁRIO'), normalizeSearchText('Estagiário'));
+  assert.strictEqual(normalizeSearchText(''), '');
+  assert.strictEqual(normalizeSearchText(null), '');
+
+  assert.strictEqual(matchesNormalizedQuery('OFICIAL DE SERVICOS GERAIS', 'Oficial de Serviços Gerais'), true);
+  assert.strictEqual(matchesNormalizedQuery('Oficial de Serviços Gerais', 'oficial de servicos gerais'), true);
+  assert.strictEqual(matchesNormalizedQuery('Terceirizado Técnico', 'tecnico'), true);
+  assert.strictEqual(matchesNormalizedQuery('Analista Financeiro', ''), true);
+  assert.strictEqual(matchesNormalizedQuery(null, 'oficial'), false);
+
+  const peoplePageSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/app/people/page.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    peoplePageSrc.includes('normalizeSearchText(e.job_role).includes(t)'),
+    'people/page.tsx deve usar normalizeSearchText ao filtrar por cargo/busca'
+  );
+
+  const bprCockpitSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/components/people/BprCockpitModal.tsx'),
+    'utf8'
+  );
+  assert.ok(bprCockpitSrc.includes('<th className="py-2.5 px-3">Favorecido</th>'));
+  assert.ok(bprCockpitSrc.includes('<th className="py-2.5 px-3">Atuação</th>'));
+  assert.ok(bprCockpitSrc.includes('<option value="">Todas as Atuações'));
+  assert.ok(!bprCockpitSrc.includes('<th className="py-2.5 px-3">Colaborador / Razão Social</th>'));
+  assert.ok(!bprCockpitSrc.includes('<th className="py-2.5 px-3">Cargo</th>'));
+  console.log('   OK!');
+
+  console.log('\n✅ TODOS OS 6 BLOCOS DE PERSISTÊNCIA DE CARGO, FILTRO NORMALIZADO & BPR NEUTRO PASSARAM COM SUCESSO!');
 })().catch((err) => {
   console.error('❌ FALHA NO TESTE:', err);
   process.exit(1);
