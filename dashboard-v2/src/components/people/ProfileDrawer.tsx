@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { X, UserRound, MapPin, GraduationCap, Loader2, Save, Upload, PenBox, CheckCircle2, Files, FileText, Trash2, ExternalLink, Briefcase, Coins, AlertCircle, Phone, Home, Building2, Search, Plus, Copy, Database, ArrowUpRight, ArrowDownRight, ArrowLeftRight, Network, Edit3, Filter, Download, BarChart3, Link as LinkIcon, KeyRound, ShieldAlert, CheckSquare, Square, Shield, Users, LayoutGrid, List, SlidersHorizontal, Sparkles, Clock } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { BarChart, Bar, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList, CartesianGrid } from 'recharts';
-import { Employee, EmploymentContract, MonthlyCost, getRemunerationLabel, AuditIssue, RelationshipNature, EmployeeSystemAccess, SystemItem, inferEntityType } from "@/types/loans";
+import { Employee, EmploymentContract, MonthlyCost, getRemunerationLabel, AuditIssue, RelationshipNature, EmployeeSystemAccess, SystemItem, inferEntityType, resolveIsPjEmployment } from "@/types/loans";
 import { PeopleService } from "@/services/people.service";
 import { PeopleHRService, calculateRowFinancials } from "@/services/people-hr.service";
 import {
@@ -111,7 +111,7 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
   const isTestMode = propIsTestMode ?? contextIsTestMode;
   
   const [profile, setProfile] = useState<Partial<Employee>>({});
-  const isPJ = profile.linkType?.toUpperCase() === 'PJ' || Boolean(profile.pj_type) || Boolean(profile.corporate_name);
+  const isPJ = resolveIsPjEmployment(profile) || isExternalEntity(inferEntityType(profile));
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -353,7 +353,7 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
       .replace(/\bSalário\b/g, 'Valor Contrato')
       .replace(/\bsalário\b/g, 'valor contrato');
 
-    const isPjContract = profile.linkType === 'PJ' || profile.linkType === 'MEI' || !!profile.pj_type;
+    const isPjContract = resolveIsPjEmployment(profile);
     if (isPjContract) {
       res = res.replace(/'([^']+)'/g, (match, p1) => {
         const t = p1.trim();
@@ -742,9 +742,14 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
         }
       }
 
-      // Se era criação (sem id), vamos definir o ID agora
-      if (!profile.id && saved.id) {
-        setProfile(prev => ({ ...prev, id: saved.id }));
+      // Sincroniza estado local do drawer com o cargo/regime efetivamente salvo
+      if (saved?.id) {
+        setProfile(prev => ({
+          ...prev,
+          id: saved.id || prev.id,
+          job_role: saved.job_role ?? prev.job_role,
+          pj_type: isPJ ? (saved.pj_type ?? prev.pj_type) : undefined,
+        }));
       }
       
       setIsEditMode(false);

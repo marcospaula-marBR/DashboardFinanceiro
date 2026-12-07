@@ -337,6 +337,18 @@ export function PeopleMobileCard({
                   CNPJ: {employee.pj_type}
                 </p>
               )}
+              {employee.job_role && (
+                <p
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onFilterSelect?.('job_role', employee.job_role || '');
+                  }}
+                  className="text-[10px] text-slate-500 font-medium truncate hover:underline cursor-pointer"
+                  title={`Filtrar por este cargo/escopo: ${employee.job_role}`}
+                >
+                  {employee.job_role}
+                </p>
+              )}
             </div>
           ) : (
             <div className="mt-0.5">

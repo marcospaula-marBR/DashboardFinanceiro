@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { supabase } from '@/lib/supabase';
 import { buildAvatarCleanupPaths, extractStoragePathFromUrl, optimizeAvatarImageFile } from '@/lib/storage-hygiene';
-import { Employee, PeopleMetadata, EntityType, RelationshipNature, PeopleAIAgent, PeopleTemporaryDelegation, PeopleRelationship, mergePeopleMetadata, inferEntityType, normalizeCompanyName, formatPjRole } from '@/types/loans';
+import { Employee, PeopleMetadata, EntityType, RelationshipNature, PeopleAIAgent, PeopleTemporaryDelegation, PeopleRelationship, mergePeopleMetadata, inferEntityType, normalizeCompanyName, formatPjRole, resolveIsPjEmployment } from '@/types/loans';
 import {
   hydrateHistoryRowFromDb,
   mapHistoryInputToDbRow,
@@ -137,7 +137,7 @@ export class PeopleService {
         // Resolução resiliente para colisão de CPF em múltiplos vínculos (employees_document_id_key)
         if (error && error.message?.includes('employees_document_id_key')) {
           console.warn('[PeopleService] Conflito em employees_document_id_key detectado. Aplicando fallback de unicidade para PJ...');
-          const isPJ = (payload.linkType === 'PJ' || payload.linkType === 'MEI' || !!payload.pj_type);
+          const isPJ = resolveIsPjEmployment(payload);
           if (isPJ) {
             const fallbackDoc = payload.pj_type || `${(payload.document_id || payload.responsible_cpf || '').replace(/\D/g, '')}-PJ`;
             const retryPayload = { ...updateData, document_id: fallbackDoc };
@@ -166,7 +166,7 @@ export class PeopleService {
         
         if (error && error.message?.includes('employees_document_id_key')) {
           console.warn('[PeopleService] Conflito em employees_document_id_key no insert. Aplicando fallback de unicidade para PJ...');
-          const isPJ = (payload.linkType === 'PJ' || payload.linkType === 'MEI' || !!payload.pj_type);
+          const isPJ = resolveIsPjEmployment(payload);
           if (isPJ) {
             const fallbackDoc = payload.pj_type || `${(payload.document_id || payload.responsible_cpf || '').replace(/\D/g, '')}-PJ`;
             const retryPayload = { ...dbPayload, document_id: fallbackDoc };
@@ -195,7 +195,7 @@ export class PeopleService {
       
       if (error && error.message?.includes('employees_document_id_key')) {
         console.warn('[PeopleService] Conflito em employees_document_id_key no insert automatico. Aplicando fallback de unicidade para PJ...');
-        const isPJ = (payload.linkType === 'PJ' || payload.linkType === 'MEI' || !!payload.pj_type);
+        const isPJ = resolveIsPjEmployment(payload);
         if (isPJ) {
           const fallbackDoc = payload.pj_type || `${(payload.document_id || payload.responsible_cpf || '').replace(/\D/g, '')}-PJ`;
           const retryPayload = { ...updateData, document_id: fallbackDoc };
@@ -451,7 +451,7 @@ export class PeopleService {
       return data;
     };
 
-    const isPJ = ((raw.employment_type || raw.link_type) === 'PJ' || (raw.employment_type || raw.link_type) === 'MEI' || !!raw.pj_type);
+    const isPJ = resolveIsPjEmployment(raw);
     const cleanDoc = (raw.document_id || '').replace(/\D/g, '');
     const cleanResp = (raw.responsible_cpf || '').replace(/\D/g, '');
 
@@ -474,7 +474,7 @@ export class PeopleService {
       // Para PJ: o CPF exibido e editado na UI deve ser o CPF pessoal do prestador (11 dígitos), nunca o CNPJ
       document_id: isPJ ? (legitCpf || (cleanDoc.length === 11 ? raw.document_id : '')) : raw.document_id,
       document_rg: raw.document_rg,
-      pj_type: legitCnpj || raw.pj_type,
+      pj_type: isPJ ? (legitCnpj || raw.pj_type) : undefined,
       linkType: (() => {
         const t = (raw.employment_type || raw.link_type || 'CLT') as string;
         if (t.toLowerCase().includes('estag') || t.toLowerCase().includes('estág')) return 'Estagiário';
@@ -495,11 +495,7 @@ export class PeopleService {
       created_at: raw.created_at,
       
       // Novos campos RH
-      job_role: (() => {
-        if (!raw.job_role) return raw.job_role;
-        const isPJ = ((raw.employment_type || raw.link_type) === 'PJ' || (raw.employment_type || raw.link_type) === 'MEI' || !!raw.pj_type);
-        return isPJ ? formatPjRole(raw.job_role) : raw.job_role;
-      })(),
+      job_role: !raw.job_role ? raw.job_role : (isPJ ? formatPjRole(raw.job_role) : raw.job_role),
       department: raw.department,
       department_start_date: raw.department_start_date || '',
       commission_plan: raw.commission_plan || '',
@@ -575,7 +571,7 @@ export class PeopleService {
   }
 
   private static mapProfileToRaw(profile: Partial<Employee>): any {
-    const isPJ = profile.linkType === 'PJ' || profile.linkType === 'MEI' || !!profile.pj_type;
+    const isPJ = resolveIsPjEmployment(profile);
     const cleanDoc = (profile.document_id || '').replace(/\D/g, '');
     const cleanResp = (profile.responsible_cpf || '').replace(/\D/g, '');
     const cleanCnpj = (profile.pj_type || '').replace(/\D/g, '');
@@ -604,7 +600,7 @@ export class PeopleService {
       responsible_rg: profile.responsible_rg,
       document_id: resolvedDbDocumentId,
       document_rg: profile.document_rg,
-      pj_type: corporateCnpj || profile.pj_type,
+      pj_type: isPJ ? (corporateCnpj || profile.pj_type) : null,
       employment_type: profile.linkType,
       company: normalizeCompanyName(profile.company),
       remuneration: (profile.remuneration_fixed || 0) + (profile.remuneration_bonus || 0) + (profile.remuneration_commission || 0) + (profile.remuneration_connectivity || 0) + (profile.remuneration_incentives || 0),
@@ -614,11 +610,7 @@ export class PeopleService {
       status: profile.status,
       
       // Novos campos RH
-      job_role: (() => {
-        if (!profile.job_role) return profile.job_role;
-        const isPJ = (profile.linkType === 'PJ' || profile.linkType === 'MEI' || !!profile.pj_type);
-        return isPJ ? formatPjRole(profile.job_role) : profile.job_role;
-      })(),
+      job_role: !profile.job_role ? profile.job_role : (isPJ ? formatPjRole(profile.job_role) : profile.job_role.trim()),
       department: profile.department,
       nivel: profile.nivel || profile.camada || '',
       department_start_date: profile.department_start_date && profile.department_start_date.trim() !== '' ? profile.department_start_date : null,

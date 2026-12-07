@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase';
-import { Employee, EmploymentContract, ContractAllocation, EmployeeEvent, MonthlyCost, AuditIssue, normalizeCompanyName, formatPjRole } from '@/types/loans';
+import { Employee, EmploymentContract, ContractAllocation, EmployeeEvent, MonthlyCost, AuditIssue, normalizeCompanyName, formatPjRole, resolveIsPjEmployment } from '@/types/loans';
 import { LoansService } from './loans.service';
 
 interface RawEmployeeDb {
@@ -518,10 +518,10 @@ export const PeopleHRService = {
         monthInstallment: l ? l.monthInstallment : 0,
         contractsCount: l ? l.contractsCount : 0,
         status: emp.status || 'Ativo',
-        pj_type: emp.pj_type || ((emp.document_id && emp.document_id.replace(/\D/g, '').length === 14) ? emp.document_id : undefined),
+        pj_type: resolveIsPjEmployment(emp) ? (emp.pj_type || ((emp.document_id && emp.document_id.replace(/\D/g, '').length === 14) ? emp.document_id : undefined)) : undefined,
         corporate_name: emp.corporate_name,
         document_id: (() => {
-          const isPj = emp.employment_type === 'PJ' || emp.employment_type === 'MEI' || !!emp.pj_type;
+          const isPj = resolveIsPjEmployment(emp);
           const cleanDoc = (emp.document_id || '').replace(/\D/g, '');
           const cleanResp = (emp.responsible_cpf || '').replace(/\D/g, '');
           if (isPj) {
@@ -545,7 +545,7 @@ export const PeopleHRService = {
         department: emp.department,
         job_role: (() => {
           if (!emp.job_role) return emp.job_role;
-          const isPj = emp.employment_type === 'PJ' || emp.employment_type === 'MEI' || !!emp.pj_type;
+          const isPj = resolveIsPjEmployment(emp);
           return isPj ? formatPjRole(emp.job_role) : emp.job_role;
         })(),
         start_date: emp.start_date,

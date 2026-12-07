@@ -378,11 +378,18 @@ export function PeopleTable({
                               </button>
                             )}
                             {isExternal ? (
-                              emp.responsible_name && (
-                                <span className="text-[10px] font-semibold text-slate-400 truncate max-w-[150px] flex items-center gap-0.5">
-                                  <UserRound size={8} /> RL: {emp.responsible_name.toUpperCase()}
-                                </span>
-                              )
+                              <>
+                                {emp.responsible_name && (
+                                  <span className="text-[10px] font-semibold text-slate-400 truncate max-w-[150px] flex items-center gap-0.5">
+                                    <UserRound size={8} /> RL: {emp.responsible_name.toUpperCase()}
+                                  </span>
+                                )}
+                                {emp.job_role && (
+                                  <span className="text-[10px] font-medium text-slate-500 truncate max-w-[170px]" title={emp.job_role}>
+                                    {emp.job_role}
+                                  </span>
+                                )}
+                              </>
                             ) : (
                               emp.job_role && (
                                 <span className="text-[10px] font-semibold text-slate-400 truncate max-w-[150px]">

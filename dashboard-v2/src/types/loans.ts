@@ -548,9 +548,34 @@ export function mergePeopleMetadata(currentMetadata: any, patch: Partial<PeopleM
   };
 }
 
+export function isExplicitNonPjLink(linkType?: string | null): boolean {
+  const normalized = (linkType || '').trim().toLowerCase();
+  if (!normalized) return false;
+  return (
+    normalized === 'clt' ||
+    normalized.startsWith('clt ') ||
+    normalized.startsWith('clt-') ||
+    normalized.includes('estag') ||
+    normalized.includes('estág')
+  );
+}
+
+export function resolveIsPjEmployment(params: {
+  linkType?: string | null;
+  employment_type?: string | null;
+  link_type?: string | null;
+  pj_type?: string | null;
+}): boolean {
+  const link = (params.linkType || params.employment_type || params.link_type || '').trim();
+  if (isExplicitNonPjLink(link)) return false;
+  const upper = link.toUpperCase();
+  if (upper === 'PJ' || upper === 'MEI') return true;
+  return Boolean((params.pj_type || '').trim());
+}
+
 export function inferEntityType(employee: Partial<Employee>): EntityType {
-  const linkType = (employee.linkType || '').trim().toLowerCase();
-  if (linkType === 'clt' || linkType.includes('estag') || linkType.includes('estág')) {
+  const linkType = (employee.linkType || employee.employment_type || '').trim().toLowerCase();
+  if (isExplicitNonPjLink(linkType)) {
     return "internal_person";
   }
 
