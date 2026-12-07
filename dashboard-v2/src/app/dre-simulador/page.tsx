@@ -44,7 +44,7 @@ import {
 } from 'recharts';
 import { DreRow, DreMetadata, DreFilters } from '@/types/dre';
 import { DreLancamentosService } from '@/services/dre-lancamentos.service';
-import { APP_VERSION } from '@/version';
+import { VersionBadge } from '@/components/layout/VersionBadge';
 
 // Componentes modulares de precificação e simulação
 import { PricingProposalSection } from '@/components/dre/pricing/PricingProposalSection';
@@ -616,9 +616,10 @@ ${aiAnalysis || 'Cenário executivo validado matematicamente com preservação d
               <div className="flex items-center gap-2">
                 <h1 className="text-base sm:text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
                   <span>Simulador Executivo DRE</span>
-                  <span className="text-[10px] font-bold uppercase tracking-wider bg-slate-100 px-2 py-0.5 rounded-full text-slate-500">
-                    CFO Suite • {APP_VERSION}
-                  </span>
+                  <VersionBadge
+                    prefix="CFO Suite • "
+                    className="text-[10px] font-bold uppercase tracking-wider bg-slate-100 px-2 py-0.5 rounded-full text-slate-500"
+                  />
                 </h1>
               </div>
               <p className="text-[11px] text-slate-500 font-medium">

@@ -26,7 +26,7 @@ import { PjAdditiveService } from "@/services/pj-additive.service";
 import { BprService } from "@/services/bpr.service";
 import { Employee, EmploymentContract, MonthlyCost, AuditIssue, LoanStats, normalizeCompanyName } from "@/types/loans";
 import { useDataMode } from "@/contexts/DataModeContext";
-import { APP_VERSION } from "@/version";
+import { VersionBadge } from "@/components/layout/VersionBadge";
 import { LoansService, formatCurrency } from "@/services/loans.service";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -1015,7 +1015,7 @@ export default function PeoplePage() {
                 <h2 className="text-sm font-black tracking-wider leading-tight">PeopleBoard</h2>
                 <div className="flex items-center gap-1.5 mt-0.5">
                   <span className="text-[9px] font-bold text-slate-500 uppercase leading-none">Executive Cockpit</span>
-                  <span className="text-[9px] font-mono text-slate-400 bg-slate-800/80 px-1 py-0.5 rounded-sm">{APP_VERSION}</span>
+                  <VersionBadge className="text-[9px] font-mono text-slate-400 bg-slate-800/80 px-1 py-0.5 rounded-sm" />
                 </div>
               </div>
             )}

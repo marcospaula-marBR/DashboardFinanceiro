@@ -15,7 +15,7 @@ import {
   Sparkles,
   ShoppingBag
 } from 'lucide-react';
-import { APP_VERSION } from '@/version';
+import { VersionBadge } from '@/components/layout/VersionBadge';
 
 interface DreCaixaHeaderProps {
   lastUpdate: string | null;
@@ -74,7 +74,7 @@ export function DreCaixaHeader({
                 <Clock size={12} className="text-slate-400" />
                 <span>Atualizado: {lastUpdate || 'Carregando...'}</span>
                 <span className="text-slate-300">•</span>
-                <span className="font-mono text-slate-500 font-semibold">{APP_VERSION}</span>
+                <VersionBadge className="font-mono text-slate-500 font-semibold" />
               </div>
             </div>
           </div>

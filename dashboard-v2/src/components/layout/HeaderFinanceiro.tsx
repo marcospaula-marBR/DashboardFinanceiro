@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { Home, ExternalLink } from "lucide-react";
-import { APP_VERSION } from "@/version";
+import { VersionBadge } from "@/components/layout/VersionBadge";
 
 interface HeaderFinanceiroProps {
   showHomeButton?: boolean;
@@ -35,7 +35,7 @@ export function HeaderFinanceiro({ showHomeButton = true }: HeaderFinanceiroProp
                 className="object-contain h-12 w-auto"
                 priority
               />
-              <span className="text-[10px] font-mono bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded self-start mt-1">{APP_VERSION}</span>
+              <VersionBadge className="text-[10px] font-mono bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded self-start mt-1" />
             </div>
             <span className="text-xs font-medium text-slate-500 ml-0.5">Serviços e Locações</span>
           </div>

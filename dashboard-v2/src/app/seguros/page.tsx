@@ -29,7 +29,7 @@ import {
 } from '@/services/insurance.service';
 
 import { InsurancePolicy, InsurancePolicyInput, InsuranceFilterValues } from '@/types/insurance';
-import { APP_VERSION } from '@/version';
+import { VersionBadge } from '@/components/layout/VersionBadge';
 import styles from '@/components/seguros/seguros.module.css';
 
 const EMPTY_FILTERS: InsuranceFilterValues = {
@@ -433,7 +433,7 @@ export default function SegurosPage() {
                 color: '#94a3b8',
                 fontFamily: 'monospace'
               }}>
-                {APP_VERSION}
+                <VersionBadge />
               </span>
             </div>
             <span className={styles.headerSub}>Apólices do Grupo Mar Brasil</span>
@@ -601,7 +601,7 @@ export default function SegurosPage() {
       <footer className={styles.hudFooter}>
         Mar Brasil · Portal de Gestão Inteligente
       </footer>
-      <div className={styles.hudVersion}>v{APP_VERSION.replace('v', '')}</div>
+      <VersionBadge className={styles.hudVersion} stripLeadingV />
     </div>
   );
 }

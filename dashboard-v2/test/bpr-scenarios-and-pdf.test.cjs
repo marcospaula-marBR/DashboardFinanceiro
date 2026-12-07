@@ -2828,7 +2828,7 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
     scenarioName: 'Relatório Ordenado por Camada',
     studyDate: '2026-12-04',
   });
-  const analiticoPart = orderedPrintHtml.slice(orderedPrintHtml.indexOf('Relação Analítica de Colaboradores'));
+  const analiticoPart = orderedPrintHtml.slice(orderedPrintHtml.indexOf('Relação Analítica de Favorecidos'));
   const idxE = analiticoPart.indexOf('ALICE DIRETORIA LTDA');
   const idxT = analiticoPart.indexOf('Bruno Tático');
   const idxOpjA = analiticoPart.indexOf('AMANDA CONSULTORIA MEI');
@@ -2855,7 +2855,26 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
     'Comparativo de cenários também deve ordenar por E -> T -> O_PJ -> O_CLT'
   );
 
-  console.log('   ✅ Ordenação canônica por Camada (E -> T -> O-PJ -> O-CLT) e seleção múltipla validadas!');
+  // 28E. Nomenclatura neutra nos relatórios BPR (Favorecido / Atuação — sem Cargo, Função, Colaborador, Razão Social)
+  const reportHtml28 = orderedPrintHtml;
+  orderedPrintHtml = '';
+  OrderedPrintService.openPrintableComparison([scOrderedA], compRows28);
+  const compPrintHtml = orderedPrintHtml;
+
+  [reportHtml28, compPrintHtml].forEach((htmlOut) => {
+    assert.ok(htmlOut.includes('Favorecido'), 'Relatório HTML BPR deve usar Favorecido');
+    assert.ok(htmlOut.includes('Atuação'), 'Relatório HTML BPR deve usar Atuação');
+    assert.ok(!/\b(cargo|função|funcao|colaborador|colaboradores|razão social|razao social)\b/i.test(htmlOut), 'Relatório HTML BPR não deve conter Cargo, Função, Colaborador ou Razão Social');
+  });
+
+  const pdfServiceSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/bpr-pdf.service.ts'), 'utf8');
+  assert.ok(pdfServiceSrc.includes("'Favorecido'"), 'jsPDF deve usar cabeçalho Favorecido');
+  assert.ok(pdfServiceSrc.includes("'Atuação'"), 'jsPDF deve usar cabeçalho Atuação');
+  assert.ok(!pdfServiceSrc.includes("'Colaborador / Razão Social'"));
+  assert.ok(!pdfServiceSrc.includes("'Cargo / Escopo'"));
+  assert.ok(!pdfServiceSrc.includes("header: 'Cargo'") && !pdfServiceSrc.includes("'Cargo'"));
+
+  console.log('   ✅ Ordenação canônica por Camada (E -> T -> O-PJ -> O-CLT) e nomenclatura neutra validadas!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);

@@ -13,7 +13,7 @@ import {
   Calendar
 } from 'lucide-react';
 import { RegimeTipo } from '@/types/dre-painel';
-import { APP_VERSION } from '@/version';
+import { VersionBadge } from '@/components/layout/VersionBadge';
 
 interface DrePainelHeaderProps {
   regime: RegimeTipo;
@@ -88,11 +88,8 @@ export function DrePainelHeader({
               <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${badgeInfo.badgeClass}`}>
                 {badgeInfo.badge}
               </span>
-              <span
-                className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200"
-                title="Versão atual do Painel Financeiro Multivisão"
-              >
-                {APP_VERSION}
+              <span title="Versão atual do Painel Financeiro Multivisão">
+                <VersionBadge className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200" />
               </span>
             </div>
             <p className="text-xs text-slate-500 hidden sm:block">

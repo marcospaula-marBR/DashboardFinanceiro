@@ -15,7 +15,7 @@ import { AuditPanel } from "@/components/loans/AuditPanel";
 import { LoansService, formatCurrency } from "@/services/loans.service";
 import { Employee, LoanStats, ProjectionData } from "@/types/loans";
 import { useDataMode } from "@/contexts/DataModeContext";
-import { APP_VERSION } from "@/version";
+import { VersionBadge } from "@/components/layout/VersionBadge";
 import { 
   Receipt, 
   PiggyBank, 
@@ -730,9 +730,10 @@ export default function EmprestimosPage() {
           <p className="text-xs text-slate-400">
             © 2026 Mar Brasil - Empréstimos Cockpit
           </p>
-          <span className="text-[10px] font-bold uppercase tracking-wider bg-slate-100 px-3 py-1 rounded-full text-slate-500">
-            Versão {APP_VERSION}
-          </span>
+          <VersionBadge
+            prefix="Versão "
+            className="text-[10px] font-bold uppercase tracking-wider bg-slate-100 px-3 py-1 rounded-full text-slate-500"
+          />
         </footer>
       </div>
 

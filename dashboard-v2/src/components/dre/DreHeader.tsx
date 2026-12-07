@@ -1,7 +1,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { ChevronLeft, Eye, FileText, SlidersHorizontal, CloudLightning, Loader2, MonitorSmartphone, Filter, Gauge, Sparkles } from 'lucide-react';
-import { APP_VERSION } from '@/version';
+import { VersionBadge } from '@/components/layout/VersionBadge';
 
 interface DreHeaderProps {
   lastUpdate: string | null;
@@ -66,9 +66,7 @@ export function DreHeader({
         <div>
           <div className="flex items-center gap-2 mb-1">
             <h1 className="text-2xl font-black text-slate-900 tracking-tight">Demonstração do Resultado (DRE)</h1>
-            <span className="text-[10px] font-bold uppercase tracking-wider bg-slate-100 px-2.5 py-1 rounded-full text-slate-500">
-              {APP_VERSION}
-            </span>
+            <VersionBadge className="text-[10px] font-bold uppercase tracking-wider bg-slate-100 px-2.5 py-1 rounded-full text-slate-500" />
           </div>
           <p className="text-sm text-slate-500 font-medium">
             {lastUpdate ? `Atualizado em: ${lastUpdate}` : 'Aguardando dados...'}

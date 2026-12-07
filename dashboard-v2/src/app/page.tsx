@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import styles from "./page.module.css";
 import { APP_VERSION } from "@/version";
+import { VersionBadge } from "@/components/layout/VersionBadge";
 import {
   TrendingUp,
   CreditCard,
@@ -115,9 +116,7 @@ export default function LandingPage() {
         Portal de Gestão Inteligente
       </div>
 
-      <div className={styles.hudVersion}>
-        v{APP_VERSION.replace('v', '')}
-      </div>
+      <VersionBadge className={styles.hudVersion} stripLeadingV />
 
     </div>
   );

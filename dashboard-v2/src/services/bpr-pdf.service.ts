@@ -374,7 +374,7 @@ export class BprPdfService {
       ? 'Todos (Elegíveis + Inelegíveis)' 
       : meta?.eligibilityFilter === 'ineligible_only' 
         ? 'Apenas Inelegíveis / Excluídos' 
-        : 'Apenas Colaboradores Elegíveis';
+        : 'Apenas Favorecidos Elegíveis';
     const camadasLabel = (meta?.selectedCamadas || ['E', 'T', 'O_PJ', 'O_CLT']).map(formatCamadaFullLabel).join(', ');
     const compsLabel = (meta?.selectedCompanies && meta.selectedCompanies.length > 0) ? meta.selectedCompanies.join(', ') : 'Todas';
     const groupsFilterLabel = (meta?.selectedDedicatedGroupLabels && meta.selectedDedicatedGroupLabels.length > 0)
@@ -488,8 +488,8 @@ export class BprPdfService {
         const l = summary.layers[key];
         const eligText =
           key === 'O' && l.eligibleCount > 0 && opPjEligCount + opCltEligCount > 0
-            ? `${l.eligibleCount} colab. (${opPjEligCount} PJ · ${opCltEligCount} CLT)`
-            : `${l.eligibleCount} colaborador(es)`;
+            ? `${l.eligibleCount} fav. (${opPjEligCount} PJ · ${opCltEligCount} CLT)`
+            : `${l.eligibleCount} favorecido(s)`;
         return [
           labelOverride || formatCamadaFullLabel(key),
           formatSplitPctPtBr(l.allocatedPercentage),
@@ -617,10 +617,10 @@ export class BprPdfService {
     autoTable(doc, {
       startY: nextY,
       head: [[
-        'Colaborador / Razão Social',
+        'Favorecido',
         'Empresa',
         'Departamento',
-        'Cargo / Escopo',
+        'Atuação',
         'Camada',
         'Regime',
         'Metas',
@@ -772,7 +772,7 @@ export class BprPdfService {
       ? 'Todos (Elegíveis + Inelegíveis)' 
       : meta?.eligibilityFilter === 'ineligible_only' 
         ? 'Apenas Inelegíveis / Excluídos' 
-        : 'Apenas Colaboradores Elegíveis';
+        : 'Apenas Favorecidos Elegíveis';
     const camadasLabel = (meta?.selectedCamadas || ['E', 'T', 'O_PJ', 'O_CLT']).map(formatCamadaFullLabel).join(', ');
     const compsLabel = (meta?.selectedCompanies && meta.selectedCompanies.length > 0) ? meta.selectedCompanies.join(', ') : 'Todas as Empresas';
     const groupsFilterHtml = (meta?.selectedDedicatedGroupLabels && meta.selectedDedicatedGroupLabels.length > 0)
@@ -1017,7 +1017,7 @@ export class BprPdfService {
             <strong>RECORTE DO RELATÓRIO:</strong> ${eligLabel} • Camadas: ${camadasLabel} • Empresas: ${compsLabel}${groupsFilterHtml}${meta?.nameQuery?.trim() ? ` • Nome: "${escapeHtml(meta.nameQuery.trim())}"` : ''}
           </div>
           <div style="font-weight: 800;">
-            ${filteredCandidates.length} colaborador(es) listado(s)
+            ${filteredCandidates.length} favorecido(s) listado(s)
           </div>
         </div>
 
@@ -1073,7 +1073,7 @@ export class BprPdfService {
                 <td class="amount-cell">${formatCurrency(summary.layers.E.grossLayerAmount ?? summary.layers.E.totalLayerAmount)}</td>
                 <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.E.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.E.additionalDeductedFromLayer || 0))}</td>
                 <td class="amount-cell">${formatCurrency(summary.layers.E.totalLayerAmount)}</td>
-                <td style="text-align: center;">${summary.layers.E.eligibleCount} colaborador(es)</td>
+                <td style="text-align: center;">${summary.layers.E.eligibleCount} favorecido(s)</td>
                 <td class="amount-cell" style="color: #1d4ed8;">${formatCurrency(summary.layers.E.amountPerEligible)}</td>
                 <td class="amount-cell" style="color: #0369a1;">${(summary.layers.E.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.E.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.E.bprMultipleOfMonthlyAvg)})` : '—'}</td>
               </tr>
@@ -1083,7 +1083,7 @@ export class BprPdfService {
                 <td class="amount-cell">${formatCurrency(summary.layers.T.grossLayerAmount ?? summary.layers.T.totalLayerAmount)}</td>
                 <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.T.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.T.additionalDeductedFromLayer || 0))}</td>
                 <td class="amount-cell">${formatCurrency(summary.layers.T.totalLayerAmount)}</td>
-                <td style="text-align: center;">${summary.layers.T.eligibleCount} colaborador(es)</td>
+                <td style="text-align: center;">${summary.layers.T.eligibleCount} favorecido(s)</td>
                 <td class="amount-cell" style="color: #4338ca;">${formatCurrency(summary.layers.T.amountPerEligible)}</td>
                 <td class="amount-cell" style="color: #0369a1;">${(summary.layers.T.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.T.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.T.bprMultipleOfMonthlyAvg)})` : '—'}</td>
               </tr>
@@ -1093,7 +1093,7 @@ export class BprPdfService {
                 <td class="amount-cell">${formatCurrency(summary.layers.O.grossLayerAmount ?? summary.layers.O.totalLayerAmount)}</td>
                 <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.O.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.O.additionalDeductedFromLayer || 0))}</td>
                 <td class="amount-cell">${formatCurrency(summary.layers.O.totalLayerAmount)}</td>
-                <td style="text-align: center;">${summary.layers.O.eligibleCount > 0 && opPjHtmlCount + opCltHtmlCount > 0 ? `${summary.layers.O.eligibleCount} colab. (${opPjHtmlCount} PJ · ${opCltHtmlCount} CLT)` : `${summary.layers.O.eligibleCount} colaborador(es)`}</td>
+                <td style="text-align: center;">${summary.layers.O.eligibleCount > 0 && opPjHtmlCount + opCltHtmlCount > 0 ? `${summary.layers.O.eligibleCount} fav. (${opPjHtmlCount} PJ · ${opCltHtmlCount} CLT)` : `${summary.layers.O.eligibleCount} favorecido(s)`}</td>
                 <td class="amount-cell" style="color: #047857;">${formatCurrency(summary.layers.O.amountPerEligible)}</td>
                 <td class="amount-cell" style="color: #0369a1;">${(summary.layers.O.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.O.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.O.bprMultipleOfMonthlyAvg)})` : '—'}</td>
               </tr>
@@ -1137,14 +1137,14 @@ export class BprPdfService {
           ` : ''}
         ` : ''}
 
-        <div class="table-title">Relação Analítica de Colaboradores e Valores Individuais</div>
+        <div class="table-title">Relação Analítica de Favorecidos e Valores Individuais</div>
         <table>
           <thead>
             <tr>
-              <th>Colaborador / Razão Social</th>
+              <th>Favorecido</th>
               <th>Empresa</th>
               <th>Departamento</th>
-              <th>Cargo / Escopo</th>
+              <th>Atuação</th>
               <th>Camada / Grupo</th>
               <th>Regime</th>
               <th style="text-align: center;">Metas</th>
@@ -1160,7 +1160,7 @@ export class BprPdfService {
             ${filteredCandidates.length === 0 ? `
               <tr>
                 <td colspan="13" style="text-align: center; padding: 20px; color: #94a3b8;">
-                  Nenhum colaborador encontrado para os filtros selecionados neste recorte.
+                  Nenhum favorecido encontrado para os filtros selecionados neste recorte.
                 </td>
               </tr>
             ` : filteredCandidates.map(c => {
@@ -1203,7 +1203,7 @@ export class BprPdfService {
           </tbody>
           <tfoot>
             <tr style="background: #f1f5f9; font-weight: 900;">
-              <td colspan="9">TOTAL NO RECORTE (${totalFilteredEligible} COLABORADORES ELEGÍVEIS)</td>
+              <td colspan="9">TOTAL NO RECORTE (${totalFilteredEligible} FAVORECIDOS ELEGÍVEIS)</td>
               <td class="amount-cell" style="color: #334155; font-size: 10px;">
                 ${formatCurrency(totalFilteredRateio)}
               </td>
@@ -1437,7 +1437,7 @@ export class BprPdfService {
     doc.setFontSize(9);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(71, 85, 105);
-    doc.text(`ANÁLISE COMPARATIVA DE VALORES POR COLABORADOR • ${scenarios.length} CENÁRIOS SELECIONADOS`, 14, 21);
+    doc.text(`ANÁLISE COMPARATIVA DE VALORES POR FAVORECIDO • ${scenarios.length} CENÁRIOS SELECIONADOS`, 14, 21);
 
     // Tabela 1: Resumo dos Cenários
     const scSummaryRows = scenarios.map((s, idx) => [
@@ -1529,9 +1529,9 @@ export class BprPdfService {
 
     // Cabeçalhos dinâmicos da tabela analítica
     const tableHeaders = [
-      'Colaborador / Razão Social',
+      'Favorecido',
       'Empresa',
-      'Cargo',
+      'Atuação',
       'Camada',
       ...scenarios.map(s => s.name.length > 20 ? s.name.slice(0, 18) + '...' : s.name),
       ...(scenarios.length >= 2 ? ['Diferença (Delta)'] : [])
@@ -1679,7 +1679,7 @@ export class BprPdfService {
         </div>
 
         <h1 class="title">Comparativo de Cenários BPR</h1>
-        <div class="subtitle">Análise Comparativa de Impacto Financeiro por Colaborador • ${scenarios.length} Cenários</div>
+        <div class="subtitle">Análise Comparativa de Impacto Financeiro por Favorecido • ${scenarios.length} Cenários</div>
 
         <table style="margin-bottom: 20px;">
           <thead>
@@ -1761,9 +1761,9 @@ export class BprPdfService {
         <table>
           <thead>
             <tr>
-              <th>Colaborador</th>
+              <th>Favorecido</th>
               <th>Empresa</th>
-              <th>Cargo</th>
+              <th>Atuação</th>
               <th>Camada</th>
               ${scenarios.map(s => `<th style="text-align: right;">${escapeHtml(s.name)}</th>`).join('')}
               ${scenarios.length >= 2 ? '<th style="text-align: right;">Diferença (Delta)</th>' : ''}

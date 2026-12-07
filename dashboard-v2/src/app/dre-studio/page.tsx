@@ -15,7 +15,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { APP_VERSION } from '@/version';
+import { VersionBadge } from '@/components/layout/VersionBadge';
 import type {
   DreStudioCalcItem,
   DreStudioChartType,
@@ -613,9 +613,7 @@ export default function DreStudioPage() {
                   <h1 className="text-base font-bold tracking-tight text-slate-900 sm:text-lg">
                     DRE Studio
                   </h1>
-                  <span className="hidden rounded border border-stone-200 bg-stone-100 px-1.5 py-0.5 text-[10px] font-semibold text-stone-600 sm:inline">
-                    {APP_VERSION}
-                  </span>
+                  <VersionBadge className="rounded border border-stone-200 bg-stone-100 px-1.5 py-0.5 text-[10px] font-semibold text-stone-600 inline-flex items-center" />
                 </div>
                 <p className="hidden text-[11px] text-stone-500 md:block">
                   Visão unificada Gerencial + Caixa + Previsão com conciliação real Omie

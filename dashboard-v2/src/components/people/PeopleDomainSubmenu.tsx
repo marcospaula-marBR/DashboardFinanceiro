@@ -22,7 +22,7 @@ import {
   type PeopleScopePolicy,
   type PeopleSubmenuCounts,
 } from '@/services/people-access-scope.service';
-import { APP_VERSION } from '@/version';
+import { VersionBadge } from '@/components/layout/VersionBadge';
 
 interface PeopleDomainSubmenuGateProps {
   policy: PeopleScopePolicy;
@@ -84,9 +84,7 @@ export function PeopleDomainSubmenuGate({
             <ShieldCheck size={13} className="text-emerald-600" />
             <span>RBAC: {policy.role.toUpperCase()}</span>
           </span>
-          <span className="text-[10px] font-mono text-slate-500 bg-slate-100 border border-slate-200 px-2 py-1 rounded-lg">
-            {APP_VERSION}
-          </span>
+          <VersionBadge className="text-[10px] font-mono text-slate-500 bg-slate-100 border border-slate-200 px-2 py-1 rounded-lg" />
         </div>
       </header>
 
