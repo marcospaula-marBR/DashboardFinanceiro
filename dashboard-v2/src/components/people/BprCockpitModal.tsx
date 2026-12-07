@@ -20,7 +20,14 @@ import {
   BprPreferencesSyncStatus
 } from "@/types/bpr";
 import { BprService } from "@/services/bpr.service";
-import { BprPdfService, ScenarioComparisonItem, BprPdfMeta } from "@/services/bpr-pdf.service";
+import {
+  BprPdfService,
+  ScenarioComparisonItem,
+  BprPdfMeta,
+  formatInlineCurrencyDiff,
+  formatInlineCountDiff,
+  resolveEffectiveReferenceScenarioId,
+} from "@/services/bpr-pdf.service";
 import { formatCurrency } from "@/services/loans.service";
 import type { PeopleScopePolicy } from "@/services/people-access-scope.service";
 import { isPjContractProfile } from "@/services/people-profile-pdf.service";
@@ -29,7 +36,7 @@ import {
   Award, X, CheckCircle2, AlertTriangle,
   DollarSign, FileText, Printer, Download, Save, FileUp, Sparkles, 
   Search, Calendar, ArrowLeft, FolderArchive, Scale, Trash2, 
-  RotateCcw, Check, Eye, HelpCircle, Copy, Users, Plus,
+  RotateCcw, Check, Eye, HelpCircle, Copy, Users, Plus, Star,
   Cloud, CloudOff, RefreshCw
 } from "lucide-react";
 
@@ -169,6 +176,7 @@ export function BprCockpitModal({
   // Busca e Seleção na Central de Cenários
   const [scenarioSearchQuery, setScenarioSearchQuery] = useState('');
   const [selectedScenarioIdsForCompare, setSelectedScenarioIdsForCompare] = useState<string[]>([]);
+  const [referenceScenarioId, setReferenceScenarioId] = useState<string | null>(null);
   const [compareOnlyDiffs, setCompareOnlyDiffs] = useState(false);
   const [compareSearchQuery, setCompareSearchQuery] = useState('');
 
@@ -1088,6 +1096,7 @@ export function BprCockpitModal({
     if (!confirm('Deseja realmente excluir este cenário salvo?')) return;
     setSavedScenarios(prev => prev.filter(s => s.id !== id));
     setSelectedScenarioIdsForCompare(prev => prev.filter(scId => scId !== id));
+    setReferenceScenarioId(prev => (prev === id ? null : prev));
     const delRes = await BprService.deleteScenarioAsync(id);
     setSavedScenarios(delRes.scenarios);
     setSaveSuccessToast(
@@ -1340,9 +1349,20 @@ export function BprCockpitModal({
 
   // Alternar Seleção de Cenário para Comparação
   const handleToggleSelectScenarioForCompare = (id: string) => {
-    setSelectedScenarioIdsForCompare(prev => 
-      prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
-    );
+    setSelectedScenarioIdsForCompare(prev => {
+      const exists = prev.includes(id);
+      if (exists) {
+        setReferenceScenarioId(curRef => (curRef === id ? null : curRef));
+        return prev.filter(item => item !== id);
+      }
+      return [...prev, id];
+    });
+  };
+
+  // Marcar cenário como referência (selecionando-o automaticamente para comparação se necessário)
+  const handleMarkScenarioAsReference = (scenarioId: string) => {
+    setSelectedScenarioIdsForCompare(prev => (prev.includes(scenarioId) ? prev : [...prev, scenarioId]));
+    setReferenceScenarioId(scenarioId);
   };
 
   // Lista de Cenários Filtrados para a Central de Cenários
@@ -1362,6 +1382,17 @@ export function BprCockpitModal({
   const scenariosToCompare = useMemo(() => {
     return savedScenarios.filter(s => selectedScenarioIdsForCompare.includes(s.id));
   }, [savedScenarios, selectedScenarioIdsForCompare]);
+
+  // Cenário de Referência efetivo (marcado pelo usuário ou o 1º selecionado)
+  const effectiveReferenceScenarioId = useMemo(
+    () => resolveEffectiveReferenceScenarioId(scenariosToCompare, referenceScenarioId),
+    [scenariosToCompare, referenceScenarioId]
+  );
+
+  const referenceScenario = useMemo(
+    () => scenariosToCompare.find(s => s.id === effectiveReferenceScenarioId) || null,
+    [scenariosToCompare, effectiveReferenceScenarioId]
+  );
 
   // Peso Relativo por Camada (E, T, O e Geral) para cada Cenário Comparado (com hidratação para cenários antigos)
   const scenarioWeightsMap = useMemo(() => {
@@ -1395,17 +1426,19 @@ export function BprCockpitModal({
   // Linhas Comparativas Dedicadas para Grupos de Montante Específico entre Cenários
   const dedicatedGroupComparisonRows = useMemo(() => {
     if (scenariosToCompare.length === 0) return [];
-    return BprPdfService.buildDedicatedGroupsComparisonRows(scenariosToCompare);
-  }, [scenariosToCompare]);
+    return BprPdfService.buildDedicatedGroupsComparisonRows(scenariosToCompare, effectiveReferenceScenarioId);
+  }, [scenariosToCompare, effectiveReferenceScenarioId]);
 
   // Linhas Analíticas do Comparador
   const comparisonRows = useMemo(() => {
     if (scenariosToCompare.length === 0) return [];
-    const rows = BprPdfService.buildComparisonRows(scenariosToCompare);
+    const rows = BprPdfService.buildComparisonRows(scenariosToCompare, {
+      referenceScenarioId: effectiveReferenceScenarioId,
+    });
     
     return rows.filter(r => {
       if (compareOnlyDiffs && scenariosToCompare.length >= 2) {
-        if (Math.abs(r.delta || 0) < 0.01) return false;
+        if (!r.hasVariationFromRef) return false;
       }
       if (compareSearchQuery.trim()) {
         const q = normalizeSearchText(compareSearchQuery);
@@ -1415,7 +1448,7 @@ export function BprCockpitModal({
       }
       return true;
     });
-  }, [scenariosToCompare, compareOnlyDiffs, compareSearchQuery]);
+  }, [scenariosToCompare, effectiveReferenceScenarioId, compareOnlyDiffs, compareSearchQuery]);
 
   // Interpretar Texto de Regras e Abrir Modal de Confirmação (Diff)
   const handlePreviewImportedText = () => {
@@ -4190,7 +4223,10 @@ export function BprCockpitModal({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setSelectedScenarioIdsForCompare([])}
+                      onClick={() => {
+                        setSelectedScenarioIdsForCompare([]);
+                        setReferenceScenarioId(null);
+                      }}
                       className="px-3 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl text-xs font-bold transition-all cursor-pointer"
                     >
                       Desmarcar
@@ -4219,27 +4255,48 @@ export function BprCockpitModal({
               ) : (
                 filteredSavedScenarios.map(scenario => {
                   const isSelectedForCompare = selectedScenarioIdsForCompare.includes(scenario.id);
+                  const isRefScenario = isSelectedForCompare && effectiveReferenceScenarioId === scenario.id;
                   const cycleName = BprService.resolveReferenceSemesterLabel(scenario.config, 'long');
 
                   return (
                     <div 
                       key={scenario.id}
                       className={`bg-white border rounded-2xl p-4 sm:p-5 shadow-sm transition-all space-y-3 ${
-                        isSelectedForCompare ? 'border-indigo-400 ring-2 ring-indigo-500/10' : 'border-slate-200 hover:border-slate-300'
+                        isRefScenario
+                          ? 'border-amber-400 ring-2 ring-amber-400/20'
+                          : isSelectedForCompare
+                            ? 'border-indigo-400 ring-2 ring-indigo-500/10'
+                            : 'border-slate-200 hover:border-slate-300'
                       }`}
                     >
                       {/* Linha Superior: Checkbox + Título + Badges */}
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="flex items-start gap-3">
-                          <label className="flex items-center gap-2 cursor-pointer mt-0.5">
-                            <input
-                              type="checkbox"
-                              checked={isSelectedForCompare}
-                              onChange={() => handleToggleSelectScenarioForCompare(scenario.id)}
-                              className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300 cursor-pointer"
-                            />
-                            <span className="text-[11px] font-bold text-slate-500 uppercase select-none">Comparar</span>
-                          </label>
+                          <div className="flex flex-col gap-1.5 mt-0.5 shrink-0">
+                            <label className="flex items-center gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={isSelectedForCompare}
+                                onChange={() => handleToggleSelectScenarioForCompare(scenario.id)}
+                                className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300 cursor-pointer"
+                              />
+                              <span className="text-[11px] font-bold text-slate-500 uppercase select-none">Comparar</span>
+                            </label>
+
+                            <button
+                              type="button"
+                              onClick={() => handleMarkScenarioAsReference(scenario.id)}
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border transition-all cursor-pointer min-h-[28px] ${
+                                isRefScenario
+                                  ? 'bg-amber-100 text-amber-900 border-amber-400 shadow-xs'
+                                  : 'bg-slate-50 hover:bg-amber-50 text-slate-500 hover:text-amber-800 border-slate-200 hover:border-amber-300'
+                              }`}
+                              title="Marcar este cenário como referência base do comparativo"
+                            >
+                              <Star size={11} className={isRefScenario ? 'fill-amber-500 text-amber-600' : 'text-slate-400'} />
+                              <span>{isRefScenario ? 'Referência' : 'Ref.'}</span>
+                            </button>
+                          </div>
 
                           <div className="min-w-0 flex-1">
                             <h4 className="text-base font-black text-slate-900 leading-snug break-words whitespace-normal">
@@ -4402,26 +4459,41 @@ export function BprCockpitModal({
         <div className="fixed inset-0 z-70 flex items-center justify-center p-3 sm:p-6 bg-slate-950/60 backdrop-blur-sm animate-in fade-in">
           <div className="bg-white border border-slate-200 rounded-3xl max-w-6xl w-full max-h-[94vh] flex flex-col overflow-hidden shadow-2xl">
             {/* Header do Comparador */}
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-black shadow-md shadow-indigo-600/20">
+            <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-black shadow-md shadow-indigo-600/20 shrink-0">
                   <Scale size={20} />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-base sm:text-lg font-black text-slate-900 uppercase tracking-tight">
                     Comparativo Executivo de Cenários BPR
                   </h3>
-                  <p className="text-xs text-slate-500">
-                    Comparativo direto exibindo apenas favorecidos considerados (elegíveis ou com valor) nos estudos selecionados
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span>
+                      Diferenças calculadas inline abaixo de cada valor em relação ao cenário marcado como referência
+                    </span>
+                    {scenariosToCompare.length >= 2 && referenceScenario && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black uppercase tracking-wider">
+                        <Star size={11} className="fill-amber-500 text-amber-600" />
+                        Referência: {referenceScenario.name}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
 
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => BprPdfService.exportComparisonPdf(scenariosToCompare, comparisonRows, Object.fromEntries(scenarioWeightsMap))}
-                  className="flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all shadow-sm active:scale-95 cursor-pointer"
+                  onClick={() =>
+                    BprPdfService.exportComparisonPdf(
+                      scenariosToCompare,
+                      comparisonRows,
+                      Object.fromEntries(scenarioWeightsMap),
+                      effectiveReferenceScenarioId
+                    )
+                  }
+                  className="flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all shadow-sm active:scale-95 cursor-pointer min-h-[38px]"
                   title="Baixar comparativo em PDF"
                 >
                   <Download size={14} />
@@ -4429,8 +4501,15 @@ export function BprCockpitModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => BprPdfService.openPrintableComparison(scenariosToCompare, comparisonRows, Object.fromEntries(scenarioWeightsMap))}
-                  className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                  onClick={() =>
+                    BprPdfService.openPrintableComparison(
+                      scenariosToCompare,
+                      comparisonRows,
+                      Object.fromEntries(scenarioWeightsMap),
+                      effectiveReferenceScenarioId
+                    )
+                  }
+                  className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition-all cursor-pointer min-h-[38px]"
                   title="Imprimir relatório comparativo"
                 >
                   <Printer size={15} />
@@ -4439,7 +4518,7 @@ export function BprCockpitModal({
                 <button 
                   type="button"
                   onClick={() => setIsCompareModalOpen(false)} 
-                  className="text-slate-400 hover:text-slate-700 text-2xl font-bold p-1 leading-none cursor-pointer ml-1"
+                  className="text-slate-400 hover:text-slate-700 text-2xl font-bold p-1 leading-none cursor-pointer ml-1 min-w-[36px] min-h-[36px]"
                 >
                   ✕
                 </button>
@@ -4447,15 +4526,57 @@ export function BprCockpitModal({
             </div>
 
             {/* Cards de Resumo Lado a Lado dos Cenários Comparados + Resumo Executivo por Camada */}
-            <div className="p-4 sm:p-5 border-b border-slate-100 bg-white shrink-0 space-y-4 overflow-x-auto">
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 min-w-[500px]">
+            <div className="p-4 sm:p-5 border-b border-slate-100 bg-white shrink-0 space-y-4 overflow-y-auto max-h-[44vh] sm:max-h-[46vh]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {scenariosToCompare.map((sc, idx) => {
                   const scWeights = scenarioWeightsMap.get(sc.id);
                   const hasHist = (scWeights?.overall.eligibleWithHistoryCount || 0) > 0;
+                  const isRef = sc.id === effectiveReferenceScenarioId;
+                  const hasMulti = scenariosToCompare.length >= 2 && Boolean(referenceScenario);
+                  const poolDiff = hasMulti && referenceScenario && !isRef
+                    ? formatInlineCurrencyDiff(sc.summary.totalPoolAmount, referenceScenario.summary.totalPoolAmount)
+                    : null;
+                  const eligDiff = hasMulti && referenceScenario && !isRef
+                    ? formatInlineCountDiff(sc.summary.totalEligible, referenceScenario.summary.totalEligible, 'fav.')
+                    : null;
+                  const showDedicatedRow =
+                    (sc.summary.dedicatedGroupsAllocatedTotal || 0) > 0 ||
+                    (referenceScenario?.summary.dedicatedGroupsAllocatedTotal || 0) > 0;
+                  const dedGroupDiff = hasMulti && referenceScenario && !isRef && showDedicatedRow
+                    ? formatInlineCurrencyDiff(
+                        sc.summary.dedicatedGroupsAllocatedTotal || 0,
+                        referenceScenario.summary.dedicatedGroupsAllocatedTotal || 0
+                      )
+                    : null;
+
                   return (
-                    <div key={sc.id} className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-black uppercase text-blue-700 tracking-wider">Cenário #{idx + 1}</span>
+                    <div
+                      key={sc.id}
+                      className={`rounded-2xl p-3.5 space-y-2 border transition-all ${
+                        isRef
+                          ? 'bg-amber-50/60 border-amber-400 ring-2 ring-amber-400/20'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] font-black uppercase text-blue-700 tracking-wider">
+                            Cenário #{idx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setReferenceScenarioId(sc.id)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider border transition-all cursor-pointer min-h-[30px] ${
+                              isRef
+                                ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
+                                : 'bg-white hover:bg-amber-50 text-slate-600 hover:text-amber-800 border-slate-300 hover:border-amber-400'
+                            }`}
+                            title={isRef ? 'Cenário atualmente definido como referência' : 'Usar este cenário como referência base'}
+                          >
+                            <Star size={11} className={isRef ? 'fill-white text-white' : 'text-amber-500'} />
+                            <span>{isRef ? 'Referência' : 'Marcar Referência'}</span>
+                          </button>
+                        </div>
                         <span className="text-[11px] font-bold text-slate-500">
                           {sc.studyDate ? sc.studyDate.split('-').reverse().join('/') : '-'}
                         </span>
@@ -4469,19 +4590,60 @@ export function BprCockpitModal({
                       <div className="pt-1.5 border-t border-slate-200/70 grid grid-cols-2 gap-2 text-xs font-mono">
                         <div>
                           <span className="text-[9px] text-slate-400 uppercase block font-sans">Montante</span>
-                          <strong className="text-emerald-700">{formatCurrency(sc.summary.totalPoolAmount)}</strong>
+                          <strong className="text-emerald-700 block">{formatCurrency(sc.summary.totalPoolAmount)}</strong>
+                          {poolDiff && (
+                            <span
+                              className={`block text-[10px] font-extrabold mt-0.5 ${
+                                poolDiff.tone === 'positive'
+                                  ? 'text-emerald-700'
+                                  : poolDiff.tone === 'negative'
+                                    ? 'text-rose-600'
+                                    : 'text-slate-400'
+                              }`}
+                            >
+                              {poolDiff.text}
+                            </span>
+                          )}
                         </div>
                         <div>
                           <span className="text-[9px] text-slate-400 uppercase block font-sans">Elegíveis</span>
-                          <strong className="text-slate-800">{sc.summary.totalEligible} favorecidos</strong>
+                          <strong className="text-slate-800 block">{sc.summary.totalEligible} favorecidos</strong>
+                          {eligDiff && (
+                            <span
+                              className={`block text-[10px] font-extrabold mt-0.5 ${
+                                eligDiff.tone === 'positive'
+                                  ? 'text-emerald-700'
+                                  : eligDiff.tone === 'negative'
+                                    ? 'text-rose-600'
+                                    : 'text-slate-400'
+                              }`}
+                            >
+                              {eligDiff.text}
+                            </span>
+                          )}
                         </div>
                       </div>
-                      {(sc.summary.dedicatedGroupsAllocatedTotal || 0) > 0 && (
-                        <div className="pt-1 border-t border-slate-200/70 flex items-center justify-between text-[10px] font-mono">
+                      {showDedicatedRow && (
+                        <div className="pt-1 border-t border-slate-200/70 flex items-start justify-between gap-2 text-[10px] font-mono">
                           <span className="font-sans font-bold text-teal-700 uppercase">Grupos Específicos:</span>
-                          <strong className="text-teal-800 font-black">
-                            {formatCurrency(sc.summary.dedicatedGroupsAllocatedTotal || 0)} ({sc.summary.dedicatedMembersCount || 0}p)
-                          </strong>
+                          <div className="text-right">
+                            <strong className="text-teal-800 font-black block">
+                              {formatCurrency(sc.summary.dedicatedGroupsAllocatedTotal || 0)} ({sc.summary.dedicatedMembersCount || 0}p)
+                            </strong>
+                            {dedGroupDiff && (
+                              <span
+                                className={`block text-[9.5px] font-extrabold ${
+                                  dedGroupDiff.tone === 'positive'
+                                    ? 'text-emerald-700'
+                                    : dedGroupDiff.tone === 'negative'
+                                      ? 'text-rose-600'
+                                      : 'text-slate-400'
+                                }`}
+                              >
+                                {dedGroupDiff.text}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       )}
                       {hasHist && scWeights && (
@@ -4514,7 +4676,7 @@ export function BprCockpitModal({
                 })}
               </div>
 
-              {/* Quadro Executivo Comparativo por Camada (E, T, O e Geral) */}
+              {/* Quadro Executivo Comparativo por Camada (E, T, O e Geral) — sem coluna Delta; diferenças inline */}
               {scenariosToCompare.some(sc => (scenarioWeightsMap.get(sc.id)?.overall.eligibleWithHistoryCount || 0) > 0) && (
                 <div className="rounded-2xl border border-sky-200 bg-sky-50/40 overflow-hidden">
                   <div className="px-3.5 py-2 bg-sky-100/70 border-b border-sky-200 flex flex-wrap items-center justify-between gap-2">
@@ -4522,7 +4684,7 @@ export function BprCockpitModal({
                       Resumo Executivo por Camada — Peso Relativo do BPR sobre Recebimentos Médios Mensais
                     </span>
                     <span className="text-[10px] font-bold text-sky-700">
-                      % da Média Mensal (Múltiplo de Salários / Honorários)
+                      % da Média Mensal (Múltiplo) · Variação em p.p. vs Referência
                     </span>
                   </div>
                   <div className="overflow-x-auto">
@@ -4530,14 +4692,24 @@ export function BprCockpitModal({
                       <thead>
                         <tr className="bg-white border-b border-sky-100 text-[10px] font-black uppercase text-slate-500">
                           <th className="py-2 px-3">Camada / Nível</th>
-                          {scenariosToCompare.map((sc, idx) => (
-                            <th key={sc.id} className="py-2 px-3 text-right whitespace-normal break-words max-w-[220px]">
-                              #{idx + 1} · {sc.name}
-                            </th>
-                          ))}
-                          {scenariosToCompare.length >= 2 && (
-                            <th className="py-2 px-3 text-right">Delta (#2 vs #1)</th>
-                          )}
+                          {scenariosToCompare.map((sc, idx) => {
+                            const isRef = sc.id === effectiveReferenceScenarioId && scenariosToCompare.length >= 2;
+                            return (
+                              <th
+                                key={sc.id}
+                                className={`py-2 px-3 text-right whitespace-normal break-words max-w-[240px] ${
+                                  isRef ? 'bg-amber-50/80 text-amber-900 border-b-2 border-amber-400' : ''
+                                }`}
+                              >
+                                <span>#{idx + 1} · {sc.name}</span>
+                                {isRef && (
+                                  <span className="inline-flex items-center gap-0.5 ml-1.5 px-1.5 py-0.5 rounded-full bg-amber-200/80 text-amber-950 text-[9px] font-black">
+                                    ★ Referência
+                                  </span>
+                                )}
+                              </th>
+                            );
+                          })}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-sky-100/80 bg-white">
@@ -4547,11 +4719,10 @@ export function BprCockpitModal({
                           { key: 'O' as const, label: 'Operacional (O)' },
                           { key: 'overall' as const, label: 'Consolidado Geral' },
                         ]).map(rowDef => {
-                          const w0 = scenarioWeightsMap.get(scenariosToCompare[0]?.id)?.[rowDef.key];
-                          const w1 = scenarioWeightsMap.get(scenariosToCompare[1]?.id)?.[rowDef.key];
-                          const deltaPp = scenariosToCompare.length >= 2 && w0 && w1 && w0.eligibleWithHistoryCount > 0 && w1.eligibleWithHistoryCount > 0
-                            ? Number((w1.bprVsMonthlyAvgPct - w0.bprVsMonthlyAvgPct).toFixed(1))
-                            : null;
+                          const refW = effectiveReferenceScenarioId
+                            ? scenarioWeightsMap.get(effectiveReferenceScenarioId)?.[rowDef.key]
+                            : undefined;
+                          const refValid = Boolean(refW && refW.eligibleWithHistoryCount > 0);
 
                           return (
                             <tr key={rowDef.key} className={rowDef.key === 'overall' ? 'bg-sky-50/50 font-black' : ''}>
@@ -4559,35 +4730,50 @@ export function BprCockpitModal({
                               {scenariosToCompare.map(sc => {
                                 const w = scenarioWeightsMap.get(sc.id)?.[rowDef.key];
                                 const valid = (w?.eligibleWithHistoryCount || 0) > 0;
+                                const isRef = sc.id === effectiveReferenceScenarioId;
+                                const showDiff = scenariosToCompare.length >= 2 && !isRef && valid && refValid && w && refW;
+                                const diffPp = showDiff
+                                  ? Number((w.bprVsMonthlyAvgPct - refW.bprVsMonthlyAvgPct).toFixed(1))
+                                  : null;
+
                                 return (
-                                  <td key={sc.id} className="py-2 px-3 text-right font-mono">
+                                  <td
+                                    key={sc.id}
+                                    className={`py-2 px-3 text-right font-mono align-top ${
+                                      isRef && scenariosToCompare.length >= 2 ? 'bg-amber-50/40' : ''
+                                    }`}
+                                  >
                                     {valid && w ? (
-                                      <span
-                                        className="font-bold text-slate-900"
-                                        title={`Base: ${w.eligibleWithHistoryCount} de ${w.eligibleCount} elegíveis com histórico · ${formatPctPtBr(w.bprVsPeriodTotalPct)} do montante do período`}
-                                      >
-                                        {formatPctPtBr(w.bprVsMonthlyAvgPct)}{' '}
-                                        <span className="text-sky-700 font-black">({formatMultiplePtBr(w.bprMultipleOfMonthlyAvg)})</span>
-                                      </span>
+                                      <>
+                                        <span
+                                          className="font-bold text-slate-900 block"
+                                          title={`Base: ${w.eligibleWithHistoryCount} de ${w.eligibleCount} elegíveis com histórico · ${formatPctPtBr(w.bprVsPeriodTotalPct)} do montante do período`}
+                                        >
+                                          {formatPctPtBr(w.bprVsMonthlyAvgPct)}{' '}
+                                          <span className="text-sky-700 font-black">({formatMultiplePtBr(w.bprMultipleOfMonthlyAvg)})</span>
+                                        </span>
+                                        {diffPp !== null && (
+                                          <span
+                                            className={`block text-[10px] font-extrabold mt-0.5 ${
+                                              diffPp > 0
+                                                ? 'text-emerald-700'
+                                                : diffPp < 0
+                                                  ? 'text-rose-600'
+                                                  : 'text-slate-400'
+                                            }`}
+                                          >
+                                            {Math.abs(diffPp) < 0.05
+                                              ? '= ref.'
+                                              : `${diffPp > 0 ? '+' : ''}${diffPp.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} p.p.`}
+                                          </span>
+                                        )}
+                                      </>
                                     ) : (
                                       <span className="text-slate-400">—</span>
                                     )}
                                   </td>
                                 );
                               })}
-                              {scenariosToCompare.length >= 2 && (
-                                <td className="py-2 px-3 text-right font-mono font-black">
-                                  {deltaPp === null ? (
-                                    <span className="text-slate-400">—</span>
-                                  ) : deltaPp > 0 ? (
-                                    <span className="text-emerald-700">+{deltaPp.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} p.p.</span>
-                                  ) : deltaPp < 0 ? (
-                                    <span className="text-rose-600">{deltaPp.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} p.p.</span>
-                                  ) : (
-                                    <span className="text-slate-400">0,0 p.p.</span>
-                                  )}
-                                </td>
-                              )}
                             </tr>
                           );
                         })}
@@ -4597,7 +4783,7 @@ export function BprCockpitModal({
                 </div>
               )}
 
-              {/* Quadro Comparativo Dedicado: Grupos de Montante Específico (Rateio Exclusivo) */}
+              {/* Quadro Comparativo Dedicado: Grupos de Montante Específico (sem coluna Delta; diferenças inline) */}
               {dedicatedGroupComparisonRows.length > 0 && (
                 <div className="rounded-2xl border border-teal-200 bg-teal-50/40 overflow-hidden">
                   <div className="px-3.5 py-2 bg-teal-100/70 border-b border-teal-200 flex flex-wrap items-center justify-between gap-2">
@@ -4606,7 +4792,7 @@ export function BprCockpitModal({
                       Grupos de Montante Específico — Comparativo por Grupo (Rateio Exclusivo)
                     </span>
                     <span className="text-[10px] font-bold text-teal-700">
-                      Montante Alocado (R$) · Membros · Variação (#2 vs #1)
+                      Montante Alocado (R$) · Membros · Diferença vs Referência
                     </span>
                   </div>
                   <div className="overflow-x-auto">
@@ -4614,83 +4800,130 @@ export function BprCockpitModal({
                       <thead>
                         <tr className="bg-white border-b border-teal-100 text-[10px] font-black uppercase text-slate-500">
                           <th className="py-2 px-3">Grupo Específico</th>
-                          {scenariosToCompare.map((sc, idx) => (
-                            <th key={sc.id} className="py-2 px-3 text-right whitespace-normal break-words max-w-[220px]">
-                              #{idx + 1} · {sc.name}
-                            </th>
-                          ))}
-                          {scenariosToCompare.length >= 2 && (
-                            <th className="py-2 px-3 text-right">Delta (#2 vs #1)</th>
-                          )}
+                          {scenariosToCompare.map((sc, idx) => {
+                            const isRef = sc.id === effectiveReferenceScenarioId && scenariosToCompare.length >= 2;
+                            return (
+                              <th
+                                key={sc.id}
+                                className={`py-2 px-3 text-right whitespace-normal break-words max-w-[240px] ${
+                                  isRef ? 'bg-amber-50/80 text-amber-900 border-b-2 border-amber-400' : ''
+                                }`}
+                              >
+                                <span>#{idx + 1} · {sc.name}</span>
+                                {isRef && (
+                                  <span className="inline-flex items-center gap-0.5 ml-1.5 px-1.5 py-0.5 rounded-full bg-amber-200/80 text-amber-950 text-[9px] font-black">
+                                    ★ Referência
+                                  </span>
+                                )}
+                              </th>
+                            );
+                          })}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-teal-100/80 bg-white">
-                        {dedicatedGroupComparisonRows.map(gr => (
-                          <tr key={gr.groupKey}>
-                            <td className="py-2 px-3 font-black text-teal-900">{gr.groupName}</td>
-                            {scenariosToCompare.map(sc => {
-                              const val = gr.scenarioValues[sc.id];
-                              const hasVal = Boolean(val && (val.allocatedTotal > 0 || val.memberCount > 0));
-                              return (
-                                <td key={sc.id} className="py-2 px-3 text-right font-mono">
-                                  {hasVal && val ? (
-                                    <span className="font-bold text-slate-900">
-                                      {formatCurrency(val.allocatedTotal)}{' '}
-                                      <span className="text-[10px] text-teal-700 font-black">({val.memberCount}p)</span>
-                                    </span>
-                                  ) : (
-                                    <span className="text-slate-400">—</span>
-                                  )}
-                                </td>
-                              );
-                            })}
-                            {scenariosToCompare.length >= 2 && (
-                              <td className="py-2 px-3 text-right font-mono font-black">
-                                <span className={
-                                  (gr.deltaAmount || 0) > 0
-                                    ? 'text-emerald-700'
-                                    : (gr.deltaAmount || 0) < 0
-                                      ? 'text-rose-600'
-                                      : 'text-slate-400'
-                                }>
-                                  {(gr.deltaAmount || 0) > 0 ? '+' : ''}{formatCurrency(gr.deltaAmount || 0)}
-                                </span>
-                                <span className="text-[10px] text-slate-500 ml-1">
-                                  ({(gr.deltaMembers || 0) > 0 ? '+' : ''}{gr.deltaMembers || 0}p)
-                                </span>
-                              </td>
-                            )}
-                          </tr>
-                        ))}
+                        {dedicatedGroupComparisonRows.map(gr => {
+                          const refVal = effectiveReferenceScenarioId ? gr.scenarioValues[effectiveReferenceScenarioId] : undefined;
+                          const refAmt = refVal?.allocatedTotal || 0;
+                          const refMem = refVal?.memberCount || 0;
+
+                          return (
+                            <tr key={gr.groupKey}>
+                              <td className="py-2 px-3 font-black text-teal-900">{gr.groupName}</td>
+                              {scenariosToCompare.map(sc => {
+                                const val = gr.scenarioValues[sc.id];
+                                const curAmt = val?.allocatedTotal || 0;
+                                const curMem = val?.memberCount || 0;
+                                const hasVal = Boolean(val && (curAmt > 0 || curMem > 0));
+                                const isRef = sc.id === effectiveReferenceScenarioId;
+                                const showDiff = scenariosToCompare.length >= 2 && !isRef;
+                                const inlineAmt = showDiff ? formatInlineCurrencyDiff(curAmt, refAmt) : null;
+                                const diffMem = showDiff ? curMem - refMem : 0;
+
+                                return (
+                                  <td
+                                    key={sc.id}
+                                    className={`py-2 px-3 text-right font-mono align-top ${
+                                      isRef && scenariosToCompare.length >= 2 ? 'bg-amber-50/40' : ''
+                                    }`}
+                                  >
+                                    {hasVal && val ? (
+                                      <span className="font-bold text-slate-900 block">
+                                        {formatCurrency(curAmt)}{' '}
+                                        <span className="text-[10px] text-teal-700 font-black">({curMem}p)</span>
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-400 block">—</span>
+                                    )}
+                                    {inlineAmt && (
+                                      <span
+                                        className={`block text-[10px] font-extrabold mt-0.5 ${
+                                          inlineAmt.tone === 'positive' || (inlineAmt.tone === 'neutral' && diffMem > 0)
+                                            ? 'text-emerald-700'
+                                            : inlineAmt.tone === 'negative' || (inlineAmt.tone === 'neutral' && diffMem < 0)
+                                              ? 'text-rose-600'
+                                              : 'text-slate-400'
+                                        }`}
+                                      >
+                                        {inlineAmt.diff.isZeroDiff && diffMem === 0
+                                          ? '= ref.'
+                                          : `${inlineAmt.text}${diffMem !== 0 ? ` · ${diffMem > 0 ? '+' : ''}${diffMem}p` : ''}`}
+                                      </span>
+                                    )}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          );
+                        })}
                       </tbody>
                       <tfoot>
                         <tr className="bg-teal-50/70 border-t border-teal-200 font-black">
                           <td className="py-2 px-3 text-teal-900 uppercase text-[11px]">Total Grupos Específicos</td>
-                          {scenariosToCompare.map(sc => {
-                            const totAmt = dedicatedGroupComparisonRows.reduce((acc, gr) => acc + (gr.scenarioValues[sc.id]?.allocatedTotal || 0), 0);
-                            const totMem = dedicatedGroupComparisonRows.reduce((acc, gr) => acc + (gr.scenarioValues[sc.id]?.memberCount || 0), 0);
-                            return (
-                              <td key={sc.id} className="py-2 px-3 text-right font-mono text-teal-900">
-                                {formatCurrency(totAmt)}{' '}
-                                <span className="text-[10px] text-teal-700">({totMem}p)</span>
-                              </td>
-                            );
-                          })}
-                          {scenariosToCompare.length >= 2 && (() => {
-                            const totDeltaAmt = dedicatedGroupComparisonRows.reduce((acc, gr) => acc + (gr.deltaAmount || 0), 0);
-                            const totDeltaMem = dedicatedGroupComparisonRows.reduce((acc, gr) => acc + (gr.deltaMembers || 0), 0);
-                            return (
-                              <td className="py-2 px-3 text-right font-mono font-black">
-                                <span className={
-                                  totDeltaAmt > 0 ? 'text-emerald-700' : totDeltaAmt < 0 ? 'text-rose-600' : 'text-slate-500'
-                                }>
-                                  {totDeltaAmt > 0 ? '+' : ''}{formatCurrency(totDeltaAmt)}
-                                </span>
-                                <span className="text-[10px] text-slate-600 ml-1">
-                                  ({totDeltaMem > 0 ? '+' : ''}{totDeltaMem}p)
-                                </span>
-                              </td>
-                            );
+                          {(() => {
+                            const refTotAmt = effectiveReferenceScenarioId
+                              ? dedicatedGroupComparisonRows.reduce((acc, gr) => acc + (gr.scenarioValues[effectiveReferenceScenarioId]?.allocatedTotal || 0), 0)
+                              : 0;
+                            const refTotMem = effectiveReferenceScenarioId
+                              ? dedicatedGroupComparisonRows.reduce((acc, gr) => acc + (gr.scenarioValues[effectiveReferenceScenarioId]?.memberCount || 0), 0)
+                              : 0;
+
+                            return scenariosToCompare.map(sc => {
+                              const totAmt = dedicatedGroupComparisonRows.reduce((acc, gr) => acc + (gr.scenarioValues[sc.id]?.allocatedTotal || 0), 0);
+                              const totMem = dedicatedGroupComparisonRows.reduce((acc, gr) => acc + (gr.scenarioValues[sc.id]?.memberCount || 0), 0);
+                              const isRef = sc.id === effectiveReferenceScenarioId;
+                              const showDiff = scenariosToCompare.length >= 2 && !isRef;
+                              const inlineAmt = showDiff ? formatInlineCurrencyDiff(totAmt, refTotAmt) : null;
+                              const diffMem = showDiff ? totMem - refTotMem : 0;
+
+                              return (
+                                <td
+                                  key={sc.id}
+                                  className={`py-2 px-3 text-right font-mono text-teal-900 align-top ${
+                                    isRef && scenariosToCompare.length >= 2 ? 'bg-amber-100/50' : ''
+                                  }`}
+                                >
+                                  <span className="block">
+                                    {formatCurrency(totAmt)}{' '}
+                                    <span className="text-[10px] text-teal-700">({totMem}p)</span>
+                                  </span>
+                                  {inlineAmt && (
+                                    <span
+                                      className={`block text-[10px] font-extrabold mt-0.5 ${
+                                        inlineAmt.tone === 'positive' || (inlineAmt.tone === 'neutral' && diffMem > 0)
+                                          ? 'text-emerald-700'
+                                          : inlineAmt.tone === 'negative' || (inlineAmt.tone === 'neutral' && diffMem < 0)
+                                            ? 'text-rose-600'
+                                            : 'text-slate-500'
+                                      }`}
+                                    >
+                                      {inlineAmt.diff.isZeroDiff && diffMem === 0
+                                        ? '= ref.'
+                                        : `${inlineAmt.text}${diffMem !== 0 ? ` · ${diffMem > 0 ? '+' : ''}${diffMem}p` : ''}`}
+                                    </span>
+                                  )}
+                                </td>
+                              );
+                            });
                           })()}
                         </tr>
                       </tfoot>
@@ -4701,7 +4934,7 @@ export function BprCockpitModal({
             </div>
 
             {/* Barra de Filtros da Tabela Comparativa */}
-            <div className="px-6 py-3 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <div className="px-4 sm:px-6 py-3 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
               <div className="relative w-full sm:w-80">
                 <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
@@ -4721,7 +4954,7 @@ export function BprCockpitModal({
                     onChange={e => setCompareOnlyDiffs(e.target.checked)}
                     className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300 cursor-pointer"
                   />
-                  <span>Exibir apenas favorecidos com variação de valor</span>
+                  <span>Exibir apenas favorecidos com variação frente à referência</span>
                 </label>
               )}
 
@@ -4730,76 +4963,118 @@ export function BprCockpitModal({
               </span>
             </div>
 
-            {/* Tabela Analítica de Comparação */}
+            {/* Tabela Analítica de Comparação (sem coluna Delta; diferenças inline abaixo de cada valor) */}
             <div className="flex-1 overflow-auto p-4 sm:p-6 bg-white">
               <table className="w-full border-collapse text-left text-xs font-sans">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 uppercase text-[10px] font-black tracking-wider sticky top-0">
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 uppercase text-[10px] font-black tracking-wider sticky top-0 z-10">
                     <th className="py-2.5 px-3">Favorecido</th>
                     <th className="py-2.5 px-3">Empresa</th>
                     <th className="py-2.5 px-3">Atuação</th>
                     <th className="py-2.5 px-3 text-center">Camada</th>
-                    {scenariosToCompare.map(sc => (
-                      <th key={sc.id} className="py-2.5 px-3 text-right">
-                        {sc.name}
-                      </th>
-                    ))}
-                    {scenariosToCompare.length >= 2 && (
-                      <th className="py-2.5 px-3 text-right">Diferença (Delta)</th>
-                    )}
+                    {scenariosToCompare.map(sc => {
+                      const isRef = sc.id === effectiveReferenceScenarioId && scenariosToCompare.length >= 2;
+                      return (
+                        <th
+                          key={sc.id}
+                          className={`py-2.5 px-3 text-right align-top ${
+                            isRef ? 'bg-amber-50 text-amber-900 border-b-2 border-amber-400' : ''
+                          }`}
+                        >
+                          <div className="flex flex-col items-end gap-1">
+                            <span className="whitespace-normal break-words">{sc.name}</span>
+                            {scenariosToCompare.length >= 2 && (
+                              isRef ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-200/90 text-amber-950 text-[9px] font-black">
+                                  <Star size={10} className="fill-amber-600 text-amber-700" />
+                                  Referência
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setReferenceScenarioId(sc.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white hover:bg-amber-50 text-slate-500 hover:text-amber-800 border border-slate-200 hover:border-amber-300 text-[9px] font-bold transition-colors cursor-pointer"
+                                  title="Marcar este cenário como referência"
+                                >
+                                  <Star size={10} className="text-amber-500" />
+                                  <span>Definir ref.</span>
+                                </button>
+                              )
+                            )}
+                          </div>
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {comparisonRows.length === 0 ? (
                     <tr>
-                      <td colSpan={5 + scenariosToCompare.length} className="py-12 text-center text-slate-400">
+                      <td colSpan={4 + scenariosToCompare.length} className="py-12 text-center text-slate-400">
                         Nenhum favorecido encontrado com os filtros selecionados.
                       </td>
                     </tr>
                   ) : (
-                    comparisonRows.map(row => (
-                      <tr key={row.employeeId} className="hover:bg-slate-50 transition-colors">
-                        <td className="py-2.5 px-3 font-bold text-slate-900">
-                          {row.corporateName || row.name}
-                        </td>
-                        <td className="py-2.5 px-3 text-slate-600">{row.company}</td>
-                        <td className="py-2.5 px-3 text-slate-600">{row.jobRole}</td>
-                        <td className="py-2.5 px-3 text-center">
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-slate-100 text-slate-700">
-                            {row.camadaLabel}
-                          </span>
-                        </td>
-                        {scenariosToCompare.map(sc => {
-                          const item = row.scenarioValues[sc.id];
-                          const amt = item && item.isEligible ? item.amount : 0;
-                          return (
-                            <td key={sc.id} className="py-2.5 px-3 text-right font-mono font-bold">
-                              {amt > 0 ? (
-                                <span className="text-slate-900 block">{formatCurrency(amt)}</span>
-                              ) : (
-                                <span className="text-slate-300 block">R$ 0,00</span>
-                              )}
-                              {item?.dedicatedGroupName && (
-                                <span className="inline-block mt-0.5 text-[9px] font-sans font-black px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200">
-                                  Grupo: {item.dedicatedGroupName}
-                                </span>
-                              )}
-                            </td>
-                          );
-                        })}
-                        {scenariosToCompare.length >= 2 && (
-                          <td className="py-2.5 px-3 text-right font-mono font-black">
-                            {(row.delta || 0) > 0 ? (
-                              <span className="text-emerald-600">+{formatCurrency(row.delta || 0)}</span>
-                            ) : (row.delta || 0) < 0 ? (
-                              <span className="text-rose-600">{formatCurrency(row.delta || 0)}</span>
-                            ) : (
-                              <span className="text-slate-400">R$ 0,00</span>
-                            )}
+                    comparisonRows.map(row => {
+                      const refItem = effectiveReferenceScenarioId ? row.scenarioValues[effectiveReferenceScenarioId] : undefined;
+                      const refAmt = refItem && refItem.isEligible ? refItem.amount : 0;
+
+                      return (
+                        <tr key={row.employeeId} className="hover:bg-slate-50 transition-colors">
+                          <td className="py-2.5 px-3 font-bold text-slate-900">
+                            {row.corporateName || row.name}
                           </td>
-                        )}
-                      </tr>
-                    ))
+                          <td className="py-2.5 px-3 text-slate-600">{row.company}</td>
+                          <td className="py-2.5 px-3 text-slate-600">{row.jobRole}</td>
+                          <td className="py-2.5 px-3 text-center">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-slate-100 text-slate-700">
+                              {row.camadaLabel}
+                            </span>
+                          </td>
+                          {scenariosToCompare.map(sc => {
+                            const item = row.scenarioValues[sc.id];
+                            const amt = item && item.isEligible ? item.amount : 0;
+                            const isRef = sc.id === effectiveReferenceScenarioId;
+                            const inlineDiff = scenariosToCompare.length >= 2 && !isRef
+                              ? formatInlineCurrencyDiff(amt, refAmt)
+                              : null;
+
+                            return (
+                              <td
+                                key={sc.id}
+                                className={`py-2.5 px-3 text-right font-mono font-bold align-top ${
+                                  isRef && scenariosToCompare.length >= 2 ? 'bg-amber-50/40' : ''
+                                }`}
+                              >
+                                {amt > 0 ? (
+                                  <span className="text-slate-900 block">{formatCurrency(amt)}</span>
+                                ) : (
+                                  <span className="text-slate-300 block">R$ 0,00</span>
+                                )}
+                                {inlineDiff && (
+                                  <span
+                                    className={`block text-[10px] font-extrabold mt-0.5 ${
+                                      inlineDiff.tone === 'positive'
+                                        ? 'text-emerald-700'
+                                        : inlineDiff.tone === 'negative'
+                                          ? 'text-rose-600'
+                                          : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {inlineDiff.text}
+                                  </span>
+                                )}
+                                {item?.dedicatedGroupName && (
+                                  <span className="inline-block mt-0.5 text-[9px] font-sans font-black px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200">
+                                    Grupo: {item.dedicatedGroupName}
+                                  </span>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

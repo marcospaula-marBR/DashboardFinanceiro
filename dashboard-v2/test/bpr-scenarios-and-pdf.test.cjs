@@ -3042,6 +3042,215 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.ok(orderedPrintHtml.includes(longCriteria29), 'Comparativo HTML deve incluir descrição completa do cenário');
 
   console.log('   ✅ Bloco 29 (Persistência, Tombstones, 1º Semestre, Nomenclatura Neutra e Quebra de Linha) aprovado!');
+
+  // =========================================================================
+  // Bloco 30: Cenário de Referência no Comparador BPR + Diffs Inline + Zero Coluna Delta
+  // =========================================================================
+  console.log('\n30. Testando Cenário de Referência no Comparador BPR, diferenças inline e remoção da coluna Delta...');
+  let compHtml30 = '';
+  const capturedAutoTables30 = [];
+  const pdfMod30 = (() => {
+    const fsMod = require('fs');
+    const pathMod = require('path');
+    const vmMod = require('vm');
+    const tsMod = require('typescript');
+    const src = fsMod.readFileSync(pathMod.resolve(__dirname, '../src/services/bpr-pdf.service.ts'), 'utf8');
+    const transpiled = tsMod.transpileModule(src, {
+      compilerOptions: { module: tsMod.ModuleKind.CommonJS, target: tsMod.ScriptTarget.ES2020, esModuleInterop: true },
+    }).outputText;
+    const mod = { exports: {} };
+    const captureAutoTable = Object.assign(
+      (_doc, cfg) => {
+        capturedAutoTables30.push(cfg);
+      },
+      {
+        __esModule: true,
+        default: (_doc, cfg) => {
+          capturedAutoTables30.push(cfg);
+        },
+      }
+    );
+    function MockJsPdf30() {
+      this.setFont = () => {};
+      this.setFontSize = () => {};
+      this.setTextColor = () => {};
+      this.setFillColor = () => {};
+      this.setDrawColor = () => {};
+      this.setLineWidth = () => {};
+      this.roundedRect = () => {};
+      this.line = () => {};
+      this.getNumberOfPages = () => 1;
+      this.setPage = () => {};
+      this.addPage = () => {};
+      this.splitTextToSize = (txt) => [String(txt)];
+      this.text = () => {};
+      this.save = () => {};
+      this.internal = { pageSize: { getWidth: () => 297, getHeight: () => 210 } };
+      this.lastAutoTable = { finalY: 95 };
+    }
+    vmMod.runInNewContext(transpiled, {
+      module: mod,
+      exports: mod.exports,
+      require: (req) => (req === 'jspdf' ? { jsPDF: MockJsPdf30 } : req === 'jspdf-autotable' ? captureAutoTable : require(req)),
+      console,
+      Intl,
+      window: {
+        open: () => ({
+          document: {
+            open: () => {},
+            write: (html) => { compHtml30 = html; },
+            close: () => {},
+          },
+          focus: () => {},
+        }),
+      },
+    });
+    return mod.exports;
+  })();
+
+  const normSpace = (s) => String(s || '').replace(/\u00a0/g, ' ');
+
+  // 30A. Helpers puros computeComparisonDiff / formatInlineCurrencyDiff / formatInlineCountDiff
+  const posDiff = pdfMod30.formatInlineCurrencyDiff(12000, 10000);
+  assert.strictEqual(posDiff.diff.diffAmount, 2000);
+  assert.strictEqual(posDiff.diff.diffPct, 20);
+  assert.strictEqual(posDiff.tone, 'positive');
+  assert.ok(normSpace(posDiff.text).includes('+R$ 2.000,00 (+20,0%)'), posDiff.text);
+
+  const negDiff = pdfMod30.formatInlineCurrencyDiff(8000, 10000);
+  assert.strictEqual(negDiff.diff.diffAmount, -2000);
+  assert.strictEqual(negDiff.diff.diffPct, -20);
+  assert.strictEqual(negDiff.tone, 'negative');
+  assert.ok(normSpace(negDiff.text).includes('-R$ 2.000,00 (-20,0%)'), negDiff.text);
+
+  const zeroDiff = pdfMod30.formatInlineCurrencyDiff(10000, 10000);
+  assert.strictEqual(zeroDiff.diff.isZeroDiff, true);
+  assert.strictEqual(zeroDiff.tone, 'neutral');
+  assert.strictEqual(zeroDiff.text, '= ref.');
+
+  const newFromZero = pdfMod30.formatInlineCurrencyDiff(5000, 0);
+  assert.strictEqual(newFromZero.diff.isNewFromZero, true);
+  assert.strictEqual(newFromZero.tone, 'positive');
+  assert.ok(normSpace(newFromZero.text).includes('+R$ 5.000,00 (Novo)'), newFromZero.text);
+
+  const zeroFromPos = pdfMod30.formatInlineCurrencyDiff(0, 5000);
+  assert.strictEqual(zeroFromPos.diff.diffPct, -100);
+  assert.strictEqual(zeroFromPos.tone, 'negative');
+  assert.ok(normSpace(zeroFromPos.text).includes('-R$ 5.000,00 (-100,0%)'), zeroFromPos.text);
+
+  const bothZero = pdfMod30.formatInlineCurrencyDiff(0, 0);
+  assert.strictEqual(bothZero.text, '= ref.');
+
+  const cntDiff = pdfMod30.formatInlineCountDiff(12, 10, 'fav.');
+  assert.strictEqual(cntDiff.tone, 'positive');
+  assert.ok(cntDiff.text.includes('+2 fav. (+20,0%)'), cntDiff.text);
+
+  // 30B. buildComparisonRows com 3 cenários marcando o 2º cenário (B) como referência
+  const makeSc30 = (id, name, pool, candidates, grpSum) => ({
+    id,
+    name,
+    studyDate: '2026-12-07',
+    criteriaDescription: `Premissas ${name}`,
+    createdAt: '2026-12-07T12:00:00Z',
+    config: cfgFirstSem,
+    summary: {
+      totalPoolAmount: pool,
+      totalDistributedAmount: pool,
+      residualAmount: 0,
+      totalCandidates: candidates.length,
+      totalEligible: candidates.filter(c => c.isEligible).length,
+      totalIneligible: candidates.filter(c => !c.isEligible).length,
+      amountPerE: 10000,
+      amountPerT: 8000,
+      amountPerO: 5000,
+      layers: summ28.layers,
+      dedicatedGroupSummaries: grpSum,
+      dedicatedGroupsAllocatedTotal: grpSum.reduce((a, g) => a + g.allocatedTotal, 0),
+      dedicatedMembersCount: grpSum.reduce((a, g) => a + g.memberCount, 0),
+    },
+    candidatesSnapshot: candidates,
+  });
+
+  const sc30A = makeSc30(
+    'sc30-a',
+    'Cenário Base Antigo',
+    100000,
+    [
+      { employeeId: 'e1', name: 'Alice', corporateName: 'ALICE LTDA', company: 'MarBR', department: 'Dir', jobRole: 'Diretora', camada: 'E', camadaLabel: 'Estratégico', isEligible: true, allocatedAmount: 10000 },
+      { employeeId: 'e2', name: 'Bruno', company: 'DZM', department: 'Ops', jobRole: 'Analista', camada: 'O', camadaLabel: 'Operacional', isEligible: true, allocatedAmount: 5000 },
+    ],
+    [{ groupId: 'g1', name: 'Grupo Comercial', memberCount: 2, poolAmount: 20000, allocatedTotal: 20000 }]
+  );
+  const sc30B = makeSc30(
+    'sc30-b',
+    'Cenário Conservador (Ref)',
+    120000,
+    [
+      { employeeId: 'e1', name: 'Alice', corporateName: 'ALICE LTDA', company: 'MarBR', department: 'Dir', jobRole: 'Diretora', camada: 'E', camadaLabel: 'Estratégico', isEligible: true, allocatedAmount: 10000 },
+      { employeeId: 'e2', name: 'Bruno', company: 'DZM', department: 'Ops', jobRole: 'Analista', camada: 'O', camadaLabel: 'Operacional', isEligible: true, allocatedAmount: 8000 },
+    ],
+    [{ groupId: 'g1', name: 'Grupo Comercial', memberCount: 3, poolAmount: 30000, allocatedTotal: 30000 }]
+  );
+  const sc30C = makeSc30(
+    'sc30-c',
+    'Cenário Arrojado',
+    150000,
+    [
+      { employeeId: 'e1', name: 'Alice', corporateName: 'ALICE LTDA', company: 'MarBR', department: 'Dir', jobRole: 'Diretora', camada: 'E', camadaLabel: 'Estratégico', isEligible: true, allocatedAmount: 12000 },
+      { employeeId: 'e2', name: 'Bruno', company: 'DZM', department: 'Ops', jobRole: 'Analista', camada: 'O', camadaLabel: 'Operacional', isEligible: true, allocatedAmount: 8000 },
+    ],
+    [{ groupId: 'g1', name: 'Grupo Comercial', memberCount: 4, poolAmount: 45000, allocatedTotal: 45000 }]
+  );
+
+  const BprPdf30 = pdfMod30.BprPdfService;
+  const rows30 = BprPdf30.buildComparisonRows([sc30A, sc30B, sc30C], { referenceScenarioId: 'sc30-b' });
+  assert.strictEqual(rows30.length, 2);
+
+  const rowAlice30 = rows30.find(r => r.employeeId === 'e1');
+  assert.ok(rowAlice30);
+  assert.strictEqual(rowAlice30.referenceScenarioId, 'sc30-b');
+  assert.strictEqual(rowAlice30.scenarioValues['sc30-b'].isReference, true);
+  assert.strictEqual(rowAlice30.scenarioValues['sc30-a'].diffFromRef, 0);
+  assert.strictEqual(rowAlice30.scenarioValues['sc30-c'].diffFromRef, 2000);
+  assert.strictEqual(rowAlice30.scenarioValues['sc30-c'].diffPctFromRef, 20);
+  // Mesmo com sc30A == sc30B para Alice, sc30C varia -> hasVariationFromRef = true!
+  assert.strictEqual(rowAlice30.hasVariationFromRef, true);
+
+  // 30C. buildDedicatedGroupsComparisonRows com referência no cenário B
+  const grpRows30 = BprPdf30.buildDedicatedGroupsComparisonRows([sc30A, sc30B, sc30C], 'sc30-b');
+  assert.strictEqual(grpRows30.length, 1);
+  assert.strictEqual(grpRows30[0].referenceScenarioId, 'sc30-b');
+  assert.strictEqual(grpRows30[0].scenarioValues['sc30-b'].isReference, true);
+  assert.strictEqual(grpRows30[0].scenarioValues['sc30-a'].diffAmountFromRef, -10000);
+  assert.strictEqual(grpRows30[0].scenarioValues['sc30-a'].diffMembersFromRef, -1);
+  assert.strictEqual(grpRows30[0].scenarioValues['sc30-c'].diffAmountFromRef, 15000);
+  assert.strictEqual(grpRows30[0].scenarioValues['sc30-c'].diffPctFromRef, 50);
+  assert.strictEqual(grpRows30[0].scenarioValues['sc30-c'].diffMembersFromRef, 1);
+
+  // 30D. openPrintableComparison: marca Referência, exibe diffs inline e remove coluna Delta
+  compHtml30 = '';
+  BprPdf30.openPrintableComparison([sc30A, sc30B, sc30C], rows30, undefined, 'sc30-b');
+  assert.ok(compHtml30.includes('Referência'), 'Impressão comparativa deve indicar o cenário de referência');
+  assert.ok(compHtml30.includes('Cenário Conservador (Ref)'), 'Impressão deve mostrar nome do cenário de referência');
+  assert.ok(normSpace(compHtml30).includes('+R$ 2.000,00 (+20,0%)'), 'Impressão deve mostrar diff inline de Alice em C vs B');
+  assert.ok(normSpace(compHtml30).includes('-R$ 3.000,00 (-37,5%)'), 'Impressão deve mostrar diff inline de Bruno em A vs B');
+  assert.ok(!compHtml30.includes('Diferença (Delta)'), 'Impressão comparativa NÃO deve mais possuir coluna Diferença (Delta)');
+  assert.ok(!compHtml30.includes('Delta (#2 vs #1)'), 'Impressão comparativa NÃO deve mais possuir coluna Delta (#2 vs #1)');
+
+  // 30E. exportComparisonPdf: sem colunas Delta no jsPDF autoTable, com [REFERÊNCIA] e diffs inline
+  capturedAutoTables30.length = 0;
+  BprPdf30.exportComparisonPdf([sc30A, sc30B, sc30C], rows30, undefined, 'sc30-b');
+  assert.strictEqual(capturedAutoTables30.length, 3, 'Deve gerar Tabela 1 (Resumo), Tabela 1B (Grupos) e Tabela 2 (Analítica)');
+  const allHeadersJoined30 = capturedAutoTables30.flatMap(t => t.head.flat()).join(' | ');
+  assert.ok(!allHeadersJoined30.includes('Diferença (Delta)'), 'PDF não deve ter coluna Diferença (Delta)');
+  assert.ok(!allHeadersJoined30.includes('Delta (#2 vs #1)'), 'PDF não deve ter coluna Delta (#2 vs #1)');
+  assert.ok(allHeadersJoined30.includes('[REFERÊNCIA]'), 'PDF deve identificar a coluna/cenário de referência');
+
+  const analyticalBody30 = capturedAutoTables30[2].body.flat().map(normSpace).join('\n');
+  assert.ok(analyticalBody30.includes('+R$ 2.000,00 (+20,0%)'), 'PDF analítico deve conter diff inline positivo vs referência');
+  assert.ok(analyticalBody30.includes('-R$ 3.000,00 (-37,5%)'), 'PDF analítico deve conter diff inline negativo vs referência');
+
+  console.log('   ✅ Bloco 30 (Cenário de Referência, Diferenças Inline e Remoção da Coluna Delta) aprovado!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);

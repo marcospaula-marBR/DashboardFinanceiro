@@ -176,6 +176,100 @@ const formatCandidateFactorCell = (c: BprCandidateResult): string => {
 const formatCurrency = (val: number) => 
   new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val || 0);
 
+export interface BprComparisonDiff {
+  diffAmount: number;
+  diffPct: number | null;
+  isZeroDiff: boolean;
+  isNewFromZero: boolean;
+}
+
+export interface BprInlineDiffDisplay {
+  text: string;
+  tone: 'positive' | 'negative' | 'neutral';
+  diff: BprComparisonDiff;
+}
+
+export const resolveEffectiveReferenceScenarioId = (
+  scenarios: BprSavedScenario[],
+  referenceScenarioId?: string | null
+): string | undefined => {
+  if (referenceScenarioId && scenarios.some(s => s.id === referenceScenarioId)) {
+    return referenceScenarioId;
+  }
+  return scenarios[0]?.id;
+};
+
+export const computeComparisonDiff = (
+  currentValue: number,
+  referenceValue: number
+): BprComparisonDiff => {
+  const cur = Number.isFinite(currentValue) ? currentValue : 0;
+  const ref = Number.isFinite(referenceValue) ? referenceValue : 0;
+  const rawDiff = Number((cur - ref).toFixed(2));
+  const isZeroDiff = Math.abs(rawDiff) < 0.01;
+  const isNewFromZero = !isZeroDiff && Math.abs(ref) < 0.01 && cur > 0;
+  const diffPct = Math.abs(ref) >= 0.01
+    ? Number(((rawDiff / Math.abs(ref)) * 100).toFixed(1))
+    : null;
+
+  return {
+    diffAmount: isZeroDiff ? 0 : rawDiff,
+    diffPct: isZeroDiff ? 0 : diffPct,
+    isZeroDiff,
+    isNewFromZero,
+  };
+};
+
+export const formatInlineCurrencyDiff = (
+  currentValue: number,
+  referenceValue: number
+): BprInlineDiffDisplay => {
+  const diff = computeComparisonDiff(currentValue, referenceValue);
+  if (diff.isZeroDiff) {
+    return { text: '= ref.', tone: 'neutral', diff };
+  }
+
+  const sign = diff.diffAmount > 0 ? '+' : '-';
+  const absFormatted = formatCurrency(Math.abs(diff.diffAmount));
+  const pctSuffix = diff.isNewFromZero
+    ? ' (Novo)'
+    : diff.diffPct !== null
+      ? ` (${sign}${Math.abs(diff.diffPct).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%)`
+      : '';
+
+  return {
+    text: `${sign}${absFormatted}${pctSuffix}`,
+    tone: diff.diffAmount > 0 ? 'positive' : 'negative',
+    diff,
+  };
+};
+
+export const formatInlineCountDiff = (
+  currentCount: number,
+  referenceCount: number,
+  unitSuffix = 'fav.'
+): { text: string; tone: 'positive' | 'negative' | 'neutral'; diffCount: number } => {
+  const cur = Number.isFinite(currentCount) ? currentCount : 0;
+  const ref = Number.isFinite(referenceCount) ? referenceCount : 0;
+  const diffCount = cur - ref;
+  if (diffCount === 0) {
+    return { text: '= ref.', tone: 'neutral', diffCount: 0 };
+  }
+  const sign = diffCount > 0 ? '+' : '-';
+  const absCount = Math.abs(diffCount);
+  const pct = ref > 0
+    ? ` (${sign}${Math.abs(Number(((diffCount / ref) * 100).toFixed(1))).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%)`
+    : ref === 0 && cur > 0
+      ? ' (Novo)'
+      : '';
+  const unitPart = unitSuffix ? ` ${unitSuffix}` : '';
+  return {
+    text: `${sign}${absCount}${unitPart}${pct}`,
+    tone: diffCount > 0 ? 'positive' : 'negative',
+    diffCount,
+  };
+};
+
 const formatPctPtBr = (val?: number) =>
   `${(val || 0).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
 
@@ -253,8 +347,17 @@ export interface ScenarioComparisonItem {
   jobRole: string;
   camadaLabel: string;
   camadaVisualKey?: BprCamadaVisual;
-  scenarioValues: Record<string, { amount: number; isEligible: boolean; dedicatedGroupName?: string }>;
+  scenarioValues: Record<string, {
+    amount: number;
+    isEligible: boolean;
+    dedicatedGroupName?: string;
+    diffFromRef?: number;
+    diffPctFromRef?: number | null;
+    isReference?: boolean;
+  }>;
   delta?: number;
+  referenceScenarioId?: string;
+  hasVariationFromRef?: boolean;
 }
 
 export interface DedicatedGroupComparisonRow {
@@ -266,9 +369,14 @@ export interface DedicatedGroupComparisonRow {
     memberCount: number;
     distributionMode?: string;
     fundingSource?: string;
+    diffAmountFromRef?: number;
+    diffPctFromRef?: number | null;
+    diffMembersFromRef?: number;
+    isReference?: boolean;
   }>;
   deltaAmount?: number;
   deltaMembers?: number;
+  referenceScenarioId?: string;
 }
 
 export class BprPdfService {
@@ -1333,9 +1441,10 @@ export class BprPdfService {
    */
   static buildComparisonRows(
     scenarios: BprSavedScenario[],
-    options?: { includeIneligible?: boolean }
+    options?: { includeIneligible?: boolean; referenceScenarioId?: string }
   ): ScenarioComparisonItem[] {
     const map = new Map<string, ScenarioComparisonItem>();
+    const effectiveRefId = resolveEffectiveReferenceScenarioId(scenarios, options?.referenceScenarioId);
 
     scenarios.forEach(sc => {
       const candidates = sc.candidatesSnapshot || [];
@@ -1350,7 +1459,8 @@ export class BprPdfService {
             jobRole: c.jobRole,
             camadaLabel: c.camadaLabel,
             camadaVisualKey: resolveCandidateVisualKey(c),
-            scenarioValues: {}
+            scenarioValues: {},
+            referenceScenarioId: effectiveRefId
           });
         }
         const item = map.get(c.employeeId)!;
@@ -1372,16 +1482,39 @@ export class BprPdfService {
           })
         );
 
-    // Se houver pelo menos 2 cenários, calcula o delta entre o 2º e o 1º
-    if (scenarios.length >= 2) {
-      const id1 = scenarios[0].id;
-      const id2 = scenarios[1].id;
-      rows.forEach(r => {
+    const id1 = scenarios[0]?.id;
+    const id2 = scenarios[1]?.id;
+
+    rows.forEach(r => {
+      r.referenceScenarioId = effectiveRefId;
+      // Mantém delta legado (#2 vs #1) para retrocompatibilidade interna
+      if (scenarios.length >= 2 && id1 && id2) {
         const val1 = r.scenarioValues[id1]?.amount || 0;
         const val2 = r.scenarioValues[id2]?.amount || 0;
         r.delta = Number((val2 - val1).toFixed(2));
+      }
+
+      const refEntry = effectiveRefId ? r.scenarioValues[effectiveRefId] : undefined;
+      const refAmt = refEntry && refEntry.isEligible ? refEntry.amount : 0;
+      let hasVariation = false;
+
+      scenarios.forEach(sc => {
+        const curEntry = r.scenarioValues[sc.id];
+        const curAmt = curEntry && curEntry.isEligible ? curEntry.amount : 0;
+        const isRef = Boolean(effectiveRefId && sc.id === effectiveRefId);
+        const diff = computeComparisonDiff(curAmt, refAmt);
+        if (!isRef && !diff.isZeroDiff) {
+          hasVariation = true;
+        }
+        if (curEntry) {
+          curEntry.isReference = isRef;
+          curEntry.diffFromRef = isRef ? 0 : diff.diffAmount;
+          curEntry.diffPctFromRef = isRef ? 0 : diff.diffPct;
+        }
       });
-    }
+
+      r.hasVariationFromRef = hasVariation;
+    });
 
     return rows.sort((a, b) => {
       const orderDiff =
@@ -1398,8 +1531,12 @@ export class BprPdfService {
    * Constrói linhas comparativas dedicadas para os Grupos de Montante Específico entre cenários
    * (com fallback de reconstrução via candidatesSnapshot para máxima resiliência).
    */
-  static buildDedicatedGroupsComparisonRows(scenarios: BprSavedScenario[]): DedicatedGroupComparisonRow[] {
+  static buildDedicatedGroupsComparisonRows(
+    scenarios: BprSavedScenario[],
+    referenceScenarioId?: string
+  ): DedicatedGroupComparisonRow[] {
     const map = new Map<string, DedicatedGroupComparisonRow>();
+    const effectiveRefId = resolveEffectiveReferenceScenarioId(scenarios, referenceScenarioId);
 
     scenarios.forEach(sc => {
       const summaries = sc.summary?.dedicatedGroupSummaries;
@@ -1412,6 +1549,7 @@ export class BprPdfService {
               groupKey: key,
               groupName: cleanName,
               scenarioValues: {},
+              referenceScenarioId: effectiveRefId,
             });
           }
           const entry = map.get(key)!;
@@ -1438,7 +1576,7 @@ export class BprPdfService {
         });
         fallbackGroups.forEach((fg, key) => {
           if (!map.has(key)) {
-            map.set(key, { groupKey: key, groupName: fg.name, scenarioValues: {} });
+            map.set(key, { groupKey: key, groupName: fg.name, scenarioValues: {}, referenceScenarioId: effectiveRefId });
           }
           map.get(key)!.scenarioValues[sc.id] = {
             allocatedTotal: fg.allocated,
@@ -1450,16 +1588,32 @@ export class BprPdfService {
     });
 
     const rows = Array.from(map.values());
-    if (scenarios.length >= 2) {
-      const id1 = scenarios[0].id;
-      const id2 = scenarios[1].id;
-      rows.forEach(r => {
+    const id1 = scenarios[0]?.id;
+    const id2 = scenarios[1]?.id;
+
+    rows.forEach(r => {
+      r.referenceScenarioId = effectiveRefId;
+      if (scenarios.length >= 2 && id1 && id2) {
         const v1 = r.scenarioValues[id1];
         const v2 = r.scenarioValues[id2];
         r.deltaAmount = Number(((v2?.allocatedTotal || 0) - (v1?.allocatedTotal || 0)).toFixed(2));
         r.deltaMembers = (v2?.memberCount || 0) - (v1?.memberCount || 0);
+      }
+
+      const refVal = effectiveRefId ? r.scenarioValues[effectiveRefId] : undefined;
+      const refAmt = refVal?.allocatedTotal || 0;
+      const refMem = refVal?.memberCount || 0;
+      scenarios.forEach(sc => {
+        const curVal = r.scenarioValues[sc.id];
+        if (!curVal) return;
+        const isRef = Boolean(effectiveRefId && sc.id === effectiveRefId);
+        const diff = computeComparisonDiff(curVal.allocatedTotal || 0, refAmt);
+        curVal.isReference = isRef;
+        curVal.diffAmountFromRef = isRef ? 0 : diff.diffAmount;
+        curVal.diffPctFromRef = isRef ? 0 : diff.diffPct;
+        curVal.diffMembersFromRef = isRef ? 0 : (curVal.memberCount || 0) - refMem;
       });
-    }
+    });
 
     return rows.sort((a, b) => a.groupName.localeCompare(b.groupName, 'pt-BR'));
   }
@@ -1470,7 +1624,8 @@ export class BprPdfService {
   static exportComparisonPdf(
     scenarios: BprSavedScenario[],
     rows: ScenarioComparisonItem[],
-    weightsByScenarioId?: Record<string, ScenarioRelativeWeightsBundle>
+    weightsByScenarioId?: Record<string, ScenarioRelativeWeightsBundle>,
+    referenceScenarioId?: string
   ): void {
     const doc = new jsPDF({
       orientation: 'landscape',
@@ -1478,6 +1633,9 @@ export class BprPdfService {
       format: 'a4'
     });
     const docWithLast = doc as jsPDF & { lastAutoTable?: { finalY?: number } };
+    const effectiveRefId = resolveEffectiveReferenceScenarioId(scenarios, referenceScenarioId);
+    const refScenario = scenarios.find(s => s.id === effectiveRefId);
+    const hasMultiScenarios = scenarios.length >= 2 && Boolean(refScenario);
 
     // Cabeçalho
     doc.setFont('helvetica', 'bold');
@@ -1488,19 +1646,38 @@ export class BprPdfService {
     doc.setFontSize(9);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(71, 85, 105);
-    doc.text(`ANÁLISE COMPARATIVA DE VALORES POR FAVORECIDO • ${scenarios.length} CENÁRIOS SELECIONADOS`, 14, 21);
+    const subtitleParts = [`ANÁLISE COMPARATIVA DE VALORES POR FAVORECIDO • ${scenarios.length} CENÁRIOS SELECIONADOS`];
+    if (hasMultiScenarios && refScenario) {
+      subtitleParts.push(`REFERÊNCIA: ${refScenario.name.toUpperCase()}`);
+    }
+    doc.text(subtitleParts.join(' • '), 14, 21);
 
-    // Tabela 1: Resumo dos Cenários
-    const scSummaryRows = scenarios.map((s, idx) => [
-      s.criteriaDescription ? `#${idx + 1} - ${s.name}\n${s.criteriaDescription}` : `#${idx + 1} - ${s.name}`,
-      formatDatePtBr(s.studyDate),
-      resolveCycleSemesterLabel(s.config, 'short'),
-      formatCurrency(s.summary.totalPoolAmount),
-      formatCurrency(s.summary.totalDistributedAmount),
-      `${s.summary.totalEligible} favorecidos`,
-      `E: ${formatCurrency(s.summary.amountPerE)} | T: ${formatCurrency(s.summary.amountPerT)} | O: ${formatCurrency(s.summary.amountPerO)}`,
-      formatScenarioWeightLine(s, weightsByScenarioId?.[s.id])
-    ]);
+    // Tabela 1: Resumo dos Cenários (diferenças inline em relação à referência)
+    const scSummaryRows = scenarios.map((s, idx) => {
+      const isRef = s.id === effectiveRefId;
+      const baseTitle = `#${idx + 1} - ${s.name}${isRef && hasMultiScenarios ? ' [REFERÊNCIA]' : ''}`;
+      const titleCell = s.criteriaDescription ? `${baseTitle}\n${s.criteriaDescription}` : baseTitle;
+
+      let poolCell = formatCurrency(s.summary.totalPoolAmount);
+      let distCell = formatCurrency(s.summary.totalDistributedAmount);
+      let eligCell = `${s.summary.totalEligible} favorecidos`;
+      if (hasMultiScenarios && refScenario && !isRef) {
+        poolCell += `\n${formatInlineCurrencyDiff(s.summary.totalPoolAmount, refScenario.summary.totalPoolAmount).text}`;
+        distCell += `\n${formatInlineCurrencyDiff(s.summary.totalDistributedAmount, refScenario.summary.totalDistributedAmount).text}`;
+        eligCell += `\n${formatInlineCountDiff(s.summary.totalEligible, refScenario.summary.totalEligible, 'fav.').text}`;
+      }
+
+      return [
+        titleCell,
+        formatDatePtBr(s.studyDate),
+        resolveCycleSemesterLabel(s.config, 'short'),
+        poolCell,
+        distCell,
+        eligCell,
+        `E: ${formatCurrency(s.summary.amountPerE)} | T: ${formatCurrency(s.summary.amountPerT)} | O: ${formatCurrency(s.summary.amountPerO)}`,
+        formatScenarioWeightLine(s, weightsByScenarioId?.[s.id])
+      ];
+    });
 
     autoTable(doc, {
       startY: 25,
@@ -1513,42 +1690,80 @@ export class BprPdfService {
         fontStyle: 'bold',
         fontSize: 7.5
       },
-      bodyStyles: { fontSize: 7 }
+      bodyStyles: { fontSize: 7 },
+      didParseCell: (data) => {
+        if (data.section === 'body' && hasMultiScenarios) {
+          const rowScenario = scenarios[data.row.index];
+          if (rowScenario?.id === effectiveRefId) {
+            data.cell.styles.fillColor = [255, 251, 235]; // amber-50
+          }
+        }
+      }
     });
 
     let nextY = docWithLast.lastAutoTable?.finalY ? docWithLast.lastAutoTable.finalY + 5 : 60;
 
-    // Tabela 1B: Comparativo Dedicado de Grupos de Montante Específico (quando presentes)
-    const groupCompRows = this.buildDedicatedGroupsComparisonRows(scenarios);
+    // Tabela 1B: Comparativo Dedicado de Grupos de Montante Específico (sem coluna Delta; diferenças inline abaixo do valor)
+    const groupCompRows = this.buildDedicatedGroupsComparisonRows(scenarios, effectiveRefId);
     if (groupCompRows.length > 0) {
       const grpHeaders = [
         'Grupo de Montante Específico (Exclusivo)',
-        ...scenarios.map((s, idx) => `#${idx + 1} · ${s.name}`),
-        ...(scenarios.length >= 2 ? ['Delta (#2 vs #1)'] : [])
+        ...scenarios.map((s, idx) =>
+          s.id === effectiveRefId && hasMultiScenarios
+            ? `#${idx + 1} · ${s.name}\n[REFERÊNCIA]`
+            : `#${idx + 1} · ${s.name}`
+        ),
       ];
       const grpBody = groupCompRows.map(gr => {
+        const refVal = effectiveRefId ? gr.scenarioValues[effectiveRefId] : undefined;
+        const refAmt = refVal?.allocatedTotal || 0;
+        const refMem = refVal?.memberCount || 0;
+
         const scCols = scenarios.map(s => {
           const val = gr.scenarioValues[s.id];
-          if (!val || (val.allocatedTotal === 0 && val.memberCount === 0)) return '—';
-          return `${formatCurrency(val.allocatedTotal)} (${val.memberCount}p)`;
+          const curAmt = val?.allocatedTotal || 0;
+          const curMem = val?.memberCount || 0;
+          const mainText = val && (curAmt > 0 || curMem > 0)
+            ? `${formatCurrency(curAmt)} (${curMem}p)`
+            : '—';
+
+          if (!hasMultiScenarios || s.id === effectiveRefId) {
+            return mainText;
+          }
+
+          const inlineAmt = formatInlineCurrencyDiff(curAmt, refAmt);
+          const diffMem = curMem - refMem;
+          const memPart = diffMem !== 0 ? ` · ${diffMem > 0 ? '+' : ''}${diffMem}p` : '';
+          const diffLine = inlineAmt.diff.isZeroDiff && diffMem === 0
+            ? '= ref.'
+            : `${inlineAmt.text}${memPart}`;
+          return `${mainText}\n${diffLine}`;
         });
-        const deltaCol = scenarios.length >= 2
-          ? `${(gr.deltaAmount || 0) > 0 ? '+' : ''}${formatCurrency(gr.deltaAmount || 0)} (${(gr.deltaMembers || 0) > 0 ? '+' : ''}${gr.deltaMembers || 0}p)`
-          : null;
-        return [gr.groupName, ...scCols, ...(deltaCol ? [deltaCol] : [])];
+        return [gr.groupName, ...scCols];
       });
+
+      const refTotAmt = effectiveRefId
+        ? groupCompRows.reduce((acc, gr) => acc + (gr.scenarioValues[effectiveRefId]?.allocatedTotal || 0), 0)
+        : 0;
+      const refTotMem = effectiveRefId
+        ? groupCompRows.reduce((acc, gr) => acc + (gr.scenarioValues[effectiveRefId]?.memberCount || 0), 0)
+        : 0;
 
       const grpFootTotals = scenarios.map(s => {
         const totAmt = groupCompRows.reduce((acc, gr) => acc + (gr.scenarioValues[s.id]?.allocatedTotal || 0), 0);
         const totMem = groupCompRows.reduce((acc, gr) => acc + (gr.scenarioValues[s.id]?.memberCount || 0), 0);
-        return `${formatCurrency(totAmt)} (${totMem}p)`;
+        const mainText = `${formatCurrency(totAmt)} (${totMem}p)`;
+        if (!hasMultiScenarios || s.id === effectiveRefId) {
+          return mainText;
+        }
+        const inlineAmt = formatInlineCurrencyDiff(totAmt, refTotAmt);
+        const diffMem = totMem - refTotMem;
+        const memPart = diffMem !== 0 ? ` · ${diffMem > 0 ? '+' : ''}${diffMem}p` : '';
+        const diffLine = inlineAmt.diff.isZeroDiff && diffMem === 0
+          ? '= ref.'
+          : `${inlineAmt.text}${memPart}`;
+        return `${mainText}\n${diffLine}`;
       });
-      const totDeltaAmt = scenarios.length >= 2
-        ? groupCompRows.reduce((acc, gr) => acc + (gr.deltaAmount || 0), 0)
-        : 0;
-      const totDeltaMem = scenarios.length >= 2
-        ? groupCompRows.reduce((acc, gr) => acc + (gr.deltaMembers || 0), 0)
-        : 0;
 
       autoTable(doc, {
         startY: nextY,
@@ -1557,7 +1772,6 @@ export class BprPdfService {
         foot: [[
           'TOTAL GRUPOS ESPECÍFICOS',
           ...grpFootTotals,
-          ...(scenarios.length >= 2 ? [`${totDeltaAmt > 0 ? '+' : ''}${formatCurrency(totDeltaAmt)} (${totDeltaMem > 0 ? '+' : ''}${totDeltaMem}p)`] : [])
         ]],
         theme: 'grid',
         headStyles: {
@@ -1572,34 +1786,54 @@ export class BprPdfService {
           textColor: [15, 118, 110],
           fontStyle: 'bold',
           fontSize: 7
+        },
+        didParseCell: (data) => {
+          if (data.column.index >= 1 && hasMultiScenarios) {
+            const sc = scenarios[data.column.index - 1];
+            if (sc?.id === effectiveRefId) {
+              if (data.section === 'head') {
+                data.cell.styles.fillColor = [180, 83, 9];
+              } else if (data.section === 'body') {
+                data.cell.styles.fillColor = [255, 251, 235];
+              }
+            }
+          }
         }
       });
 
       nextY = docWithLast.lastAutoTable?.finalY ? docWithLast.lastAutoTable.finalY + 6 : nextY + 25;
     }
 
-    // Cabeçalhos dinâmicos da tabela analítica (sem truncar nomes dos cenários)
+    // Cabeçalhos dinâmicos da tabela analítica (sem coluna Delta; referência destacada e diferenças inline)
     const tableHeaders = [
       'Favorecido',
       'Empresa',
       'Atuação',
       'Camada',
-      ...scenarios.map(s => s.name),
-      ...(scenarios.length >= 2 ? ['Diferença (Delta)'] : [])
+      ...scenarios.map(s =>
+        s.id === effectiveRefId && hasMultiScenarios
+          ? `${s.name}\n[REFERÊNCIA]`
+          : s.name
+      ),
     ];
 
     const bodyRows = rows.map(r => {
+      const refItem = effectiveRefId ? r.scenarioValues[effectiveRefId] : undefined;
+      const refAmt = refItem && refItem.isEligible ? refItem.amount : 0;
+
       const scenarioCols = scenarios.map(s => {
         const item = r.scenarioValues[s.id];
-        if (!item || !item.isEligible) return 'R$ 0,00';
-        return item.dedicatedGroupName
-          ? `${formatCurrency(item.amount)}\n[Grupo: ${item.dedicatedGroupName}]`
-          : formatCurrency(item.amount);
-      });
+        const curAmt = item && item.isEligible ? item.amount : 0;
+        const lines: string[] = [formatCurrency(curAmt)];
 
-      const deltaCol = scenarios.length >= 2
-        ? (r.delta !== undefined ? (r.delta > 0 ? `+${formatCurrency(r.delta)}` : formatCurrency(r.delta)) : '-')
-        : null;
+        if (hasMultiScenarios && s.id !== effectiveRefId) {
+          lines.push(formatInlineCurrencyDiff(curAmt, refAmt).text);
+        }
+        if (item?.dedicatedGroupName) {
+          lines.push(`[Grupo: ${item.dedicatedGroupName}]`);
+        }
+        return lines.join('\n');
+      });
 
       return [
         r.corporateName || r.name,
@@ -1607,7 +1841,6 @@ export class BprPdfService {
         r.jobRole,
         r.camadaLabel,
         ...scenarioCols,
-        ...(deltaCol ? [deltaCol] : [])
       ];
     });
 
@@ -1624,13 +1857,28 @@ export class BprPdfService {
       },
       bodyStyles: { fontSize: 7 },
       didParseCell: (data) => {
-        if (data.section === 'body' && scenarios.length >= 2 && data.column.index === tableHeaders.length - 1) {
-          const rawVal = data.cell.raw as string;
-          if (rawVal && rawVal.startsWith('+')) {
+        if (!hasMultiScenarios || data.column.index < 4) return;
+        const sc = scenarios[data.column.index - 4];
+        if (!sc) return;
+
+        if (sc.id === effectiveRefId) {
+          if (data.section === 'head') {
+            data.cell.styles.fillColor = [180, 83, 9]; // amber-700
+          } else if (data.section === 'body') {
+            data.cell.styles.fillColor = [255, 251, 235]; // amber-50
+            data.cell.styles.fontStyle = 'bold';
+          }
+          return;
+        }
+
+        if (data.section === 'body') {
+          const rawVal = String(data.cell.raw || '');
+          const diffLine = rawVal.split('\n')[1] || '';
+          if (diffLine.startsWith('+')) {
             data.cell.styles.textColor = [4, 120, 87]; // emerald-700
             data.cell.styles.fillColor = [236, 253, 245]; // emerald-50
             data.cell.styles.fontStyle = 'bold';
-          } else if (rawVal && rawVal.startsWith('-')) {
+          } else if (diffLine.startsWith('-')) {
             data.cell.styles.textColor = [190, 18, 60]; // rose-700
             data.cell.styles.fillColor = [254, 242, 242]; // rose-50
             data.cell.styles.fontStyle = 'bold';
@@ -1682,7 +1930,8 @@ export class BprPdfService {
   static openPrintableComparison(
     scenarios: BprSavedScenario[],
     rows: ScenarioComparisonItem[],
-    weightsByScenarioId?: Record<string, ScenarioRelativeWeightsBundle>
+    weightsByScenarioId?: Record<string, ScenarioRelativeWeightsBundle>,
+    referenceScenarioId?: string
   ): void {
     if (typeof window === 'undefined') return;
 
@@ -1692,12 +1941,19 @@ export class BprPdfService {
       return;
     }
 
-    const groupCompRows = this.buildDedicatedGroupsComparisonRows(scenarios);
-    const totalGrpDeltaAmt = scenarios.length >= 2
-      ? groupCompRows.reduce((acc, gr) => acc + (gr.deltaAmount || 0), 0)
+    const effectiveRefId = resolveEffectiveReferenceScenarioId(scenarios, referenceScenarioId);
+    const refScenario = scenarios.find(s => s.id === effectiveRefId);
+    const hasMultiScenarios = scenarios.length >= 2 && Boolean(refScenario);
+    const groupCompRows = this.buildDedicatedGroupsComparisonRows(scenarios, effectiveRefId);
+
+    const toneColor = (tone: 'positive' | 'negative' | 'neutral') =>
+      tone === 'positive' ? '#047857' : tone === 'negative' ? '#be123c' : '#64748b';
+
+    const refTotGrpAmt = effectiveRefId
+      ? groupCompRows.reduce((acc, gr) => acc + (gr.scenarioValues[effectiveRefId]?.allocatedTotal || 0), 0)
       : 0;
-    const totalGrpDeltaMem = scenarios.length >= 2
-      ? groupCompRows.reduce((acc, gr) => acc + (gr.deltaMembers || 0), 0)
+    const refTotGrpMem = effectiveRefId
+      ? groupCompRows.reduce((acc, gr) => acc + (gr.scenarioValues[effectiveRefId]?.memberCount || 0), 0)
       : 0;
 
     const html = `
@@ -1712,9 +1968,11 @@ export class BprPdfService {
           body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #0f172a; margin: 0; padding: 10px; font-size: 11px; }
           .title { font-size: 18px; font-weight: 900; color: #0f172a; text-transform: uppercase; margin: 0; }
           .subtitle { font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase; margin-bottom: 15px; }
+          .ref-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; font-size: 8.5px; font-weight: 900; text-transform: uppercase; vertical-align: middle; }
+          .inline-diff { font-size: 8.5px; font-weight: 800; margin-top: 2px; line-height: 1.25; }
           table { width: 100%; border-collapse: collapse; margin-bottom: 15px; font-size: 10px; }
           th { background: #0f172a; color: white; padding: 6px 8px; font-size: 9px; text-transform: uppercase; text-align: left; border: 1px solid #0f172a; }
-          td { padding: 5px 8px; border: 1px solid #e2e8f0; }
+          td { padding: 5px 8px; border: 1px solid #e2e8f0; vertical-align: top; }
           tr:nth-child(even) td { background: #f8fafc; }
           .amount { text-align: right; font-weight: 800; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
           @media print { .no-print { display: none; } }
@@ -1730,7 +1988,7 @@ export class BprPdfService {
         </div>
 
         <h1 class="title">Comparativo de Cenários BPR</h1>
-        <div class="subtitle">Análise Comparativa de Impacto Financeiro por Favorecido • ${scenarios.length} Cenários</div>
+        <div class="subtitle">Análise Comparativa de Impacto Financeiro por Favorecido • ${scenarios.length} Cenários${hasMultiScenarios && refScenario ? ` • Referência: ${escapeHtml(refScenario.name)}` : ''}</div>
 
         <table style="margin-bottom: 20px;">
           <thead>
@@ -1745,54 +2003,98 @@ export class BprPdfService {
             </tr>
           </thead>
           <tbody>
-            ${scenarios.map(s => `
-              <tr>
-                <td style="white-space: normal; word-break: break-word; overflow-wrap: anywhere;">
-                  <strong>${escapeHtml(s.name)}</strong>
-                  ${s.criteriaDescription ? `<div style="font-size: 9px; color: #475569; margin-top: 3px; white-space: pre-wrap;">${escapeHtml(s.criteriaDescription)}</div>` : ''}
-                </td>
-                <td>${formatDatePtBr(s.studyDate)}</td>
-                <td>${escapeHtml(resolveCycleSemesterLabel(s.config, 'short'))} / ${s.config.year}</td>
-                <td class="amount">${formatCurrency(s.summary.totalPoolAmount)}</td>
-                <td class="amount" style="color: #047857;">${formatCurrency(s.summary.totalDistributedAmount)}</td>
-                <td style="text-align: center;">${s.summary.totalEligible}</td>
-                <td class="amount" style="color: #0369a1; font-size: 9px;">${escapeHtml(formatScenarioWeightLine(s, weightsByScenarioId?.[s.id]))}</td>
-              </tr>
-            `).join('')}
+            ${scenarios.map(s => {
+              const isRef = s.id === effectiveRefId;
+              const rowBg = isRef && hasMultiScenarios ? 'background: #fffbeb;' : '';
+              const poolDiff = hasMultiScenarios && refScenario && !isRef
+                ? formatInlineCurrencyDiff(s.summary.totalPoolAmount, refScenario.summary.totalPoolAmount)
+                : null;
+              const distDiff = hasMultiScenarios && refScenario && !isRef
+                ? formatInlineCurrencyDiff(s.summary.totalDistributedAmount, refScenario.summary.totalDistributedAmount)
+                : null;
+              const eligDiff = hasMultiScenarios && refScenario && !isRef
+                ? formatInlineCountDiff(s.summary.totalEligible, refScenario.summary.totalEligible, 'fav.')
+                : null;
+
+              return `
+                <tr style="${rowBg}">
+                  <td style="${rowBg} white-space: normal; word-break: break-word; overflow-wrap: anywhere;">
+                    <strong>${escapeHtml(s.name)}</strong>
+                    ${isRef && hasMultiScenarios ? '<span class="ref-badge">★ Referência</span>' : ''}
+                    ${s.criteriaDescription ? `<div style="font-size: 9px; color: #475569; margin-top: 3px; white-space: pre-wrap;">${escapeHtml(s.criteriaDescription)}</div>` : ''}
+                  </td>
+                  <td style="${rowBg}">${formatDatePtBr(s.studyDate)}</td>
+                  <td style="${rowBg}">${escapeHtml(resolveCycleSemesterLabel(s.config, 'short'))} / ${s.config.year}</td>
+                  <td class="amount" style="${rowBg}">
+                    <div>${formatCurrency(s.summary.totalPoolAmount)}</div>
+                    ${poolDiff ? `<div class="inline-diff" style="color: ${toneColor(poolDiff.tone)};">${escapeHtml(poolDiff.text)}</div>` : ''}
+                  </td>
+                  <td class="amount" style="${rowBg} color: #047857;">
+                    <div>${formatCurrency(s.summary.totalDistributedAmount)}</div>
+                    ${distDiff ? `<div class="inline-diff" style="color: ${toneColor(distDiff.tone)};">${escapeHtml(distDiff.text)}</div>` : ''}
+                  </td>
+                  <td style="${rowBg} text-align: center;">
+                    <div>${s.summary.totalEligible}</div>
+                    ${eligDiff ? `<div class="inline-diff" style="color: ${toneColor(eligDiff.tone)};">${escapeHtml(eligDiff.text)}</div>` : ''}
+                  </td>
+                  <td class="amount" style="${rowBg} color: #0369a1; font-size: 9px;">${escapeHtml(formatScenarioWeightLine(s, weightsByScenarioId?.[s.id]))}</td>
+                </tr>
+              `;
+            }).join('')}
           </tbody>
         </table>
 
         ${groupCompRows.length > 0 ? `
           <div style="font-size: 10px; font-weight: 900; color: #0f766e; text-transform: uppercase; margin: 12px 0 6px;">
-            Grupos de Montante Específico — Comparativo Lado a Lado (Rateio Exclusivo)
+            Grupos de Montante Específico — Comparativo Lado a Lado (Rateio Exclusivo · Diferenças vs Referência)
           </div>
           <table style="margin-bottom: 20px;">
             <thead>
               <tr>
                 <th style="background: #0f766e; border-color: #0f766e;">Grupo Específico</th>
-                ${scenarios.map((s, idx) => `<th style="background: #0f766e; border-color: #0f766e; text-align: right;">#${idx + 1} · ${escapeHtml(s.name)}</th>`).join('')}
-                ${scenarios.length >= 2 ? '<th style="background: #0f766e; border-color: #0f766e; text-align: right;">Delta (#2 vs #1)</th>' : ''}
+                ${scenarios.map((s, idx) => {
+                  const isRef = s.id === effectiveRefId && hasMultiScenarios;
+                  return `<th style="background: ${isRef ? '#b45309' : '#0f766e'}; border-color: ${isRef ? '#b45309' : '#0f766e'}; text-align: right;">#${idx + 1} · ${escapeHtml(s.name)}${isRef ? ' <span class="ref-badge">★ Referência</span>' : ''}</th>`;
+                }).join('')}
               </tr>
             </thead>
             <tbody>
-              ${groupCompRows.map(gr => `
-                <tr>
-                  <td><strong style="color: #0f766e;">${escapeHtml(gr.groupName)}</strong></td>
-                  ${scenarios.map(s => {
-                    const v = gr.scenarioValues[s.id];
-                    if (!v || (v.allocatedTotal === 0 && v.memberCount === 0)) {
-                      return '<td class="amount" style="color: #94a3b8;">—</td>';
-                    }
-                    return `<td class="amount">${formatCurrency(v.allocatedTotal)} <span style="font-size: 8.5px; color: #64748b; font-weight: 600;">(${v.memberCount}p)</span></td>`;
-                  }).join('')}
-                  ${scenarios.length >= 2 ? `
-                    <td class="amount" style="background-color: ${(gr.deltaAmount || 0) > 0 ? '#ecfdf5' : (gr.deltaAmount || 0) < 0 ? '#fef2f2' : 'transparent'}; color: ${(gr.deltaAmount || 0) > 0 ? '#047857' : (gr.deltaAmount || 0) < 0 ? '#be123c' : '#64748b'};">
-                      ${(gr.deltaAmount || 0) > 0 ? '+' : ''}${formatCurrency(gr.deltaAmount || 0)}
-                      <span style="font-size: 8.5px; font-weight: 700;">(${(gr.deltaMembers || 0) > 0 ? '+' : ''}${gr.deltaMembers || 0}p)</span>
-                    </td>
-                  ` : ''}
-                </tr>
-              `).join('')}
+              ${groupCompRows.map(gr => {
+                const refVal = effectiveRefId ? gr.scenarioValues[effectiveRefId] : undefined;
+                const refAmt = refVal?.allocatedTotal || 0;
+                const refMem = refVal?.memberCount || 0;
+                return `
+                  <tr>
+                    <td><strong style="color: #0f766e;">${escapeHtml(gr.groupName)}</strong></td>
+                    ${scenarios.map(s => {
+                      const v = gr.scenarioValues[s.id];
+                      const curAmt = v?.allocatedTotal || 0;
+                      const curMem = v?.memberCount || 0;
+                      const isRef = s.id === effectiveRefId;
+                      const cellBg = isRef && hasMultiScenarios ? 'background: #fffbeb;' : '';
+                      const mainHtml = v && (curAmt > 0 || curMem > 0)
+                        ? `<div>${formatCurrency(curAmt)} <span style="font-size: 8.5px; color: #64748b; font-weight: 600;">(${curMem}p)</span></div>`
+                        : '<div style="color: #94a3b8;">—</div>';
+
+                      if (!hasMultiScenarios || isRef) {
+                        return `<td class="amount" style="${cellBg}">${mainHtml}</td>`;
+                      }
+
+                      const inlineAmt = formatInlineCurrencyDiff(curAmt, refAmt);
+                      const diffMem = curMem - refMem;
+                      const memPart = diffMem !== 0 ? ` · ${diffMem > 0 ? '+' : ''}${diffMem}p` : '';
+                      const diffText = inlineAmt.diff.isZeroDiff && diffMem === 0
+                        ? '= ref.'
+                        : `${inlineAmt.text}${memPart}`;
+                      const diffColor = inlineAmt.diff.isZeroDiff
+                        ? (diffMem > 0 ? '#047857' : diffMem < 0 ? '#be123c' : '#64748b')
+                        : toneColor(inlineAmt.tone);
+
+                      return `<td class="amount">${mainHtml}<div class="inline-diff" style="color: ${diffColor};">${escapeHtml(diffText)}</div></td>`;
+                    }).join('')}
+                  </tr>
+                `;
+              }).join('')}
             </tbody>
             <tfoot>
               <tr style="background: #f0fdfa; font-weight: 900;">
@@ -1800,13 +2102,25 @@ export class BprPdfService {
                 ${scenarios.map(s => {
                   const totAmt = groupCompRows.reduce((acc, gr) => acc + (gr.scenarioValues[s.id]?.allocatedTotal || 0), 0);
                   const totMem = groupCompRows.reduce((acc, gr) => acc + (gr.scenarioValues[s.id]?.memberCount || 0), 0);
-                  return `<td class="amount" style="color: #0f766e;">${formatCurrency(totAmt)} (${totMem}p)</td>`;
+                  const isRef = s.id === effectiveRefId;
+                  const cellBg = isRef && hasMultiScenarios ? 'background: #fef3c7;' : '';
+
+                  if (!hasMultiScenarios || isRef) {
+                    return `<td class="amount" style="${cellBg} color: #0f766e;"><div>${formatCurrency(totAmt)} (${totMem}p)</div></td>`;
+                  }
+
+                  const inlineAmt = formatInlineCurrencyDiff(totAmt, refTotGrpAmt);
+                  const diffMem = totMem - refTotGrpMem;
+                  const memPart = diffMem !== 0 ? ` · ${diffMem > 0 ? '+' : ''}${diffMem}p` : '';
+                  const diffText = inlineAmt.diff.isZeroDiff && diffMem === 0
+                    ? '= ref.'
+                    : `${inlineAmt.text}${memPart}`;
+                  const diffColor = inlineAmt.diff.isZeroDiff
+                    ? (diffMem > 0 ? '#047857' : diffMem < 0 ? '#be123c' : '#64748b')
+                    : toneColor(inlineAmt.tone);
+
+                  return `<td class="amount" style="color: #0f766e;"><div>${formatCurrency(totAmt)} (${totMem}p)</div><div class="inline-diff" style="color: ${diffColor};">${escapeHtml(diffText)}</div></td>`;
                 }).join('')}
-                ${scenarios.length >= 2 ? `
-                  <td class="amount" style="color: ${totalGrpDeltaAmt > 0 ? '#047857' : totalGrpDeltaAmt < 0 ? '#be123c' : '#64748b'};">
-                    ${totalGrpDeltaAmt > 0 ? '+' : ''}${formatCurrency(totalGrpDeltaAmt)} (${totalGrpDeltaMem > 0 ? '+' : ''}${totalGrpDeltaMem}p)
-                  </td>
-                ` : ''}
               </tr>
             </tfoot>
           </table>
@@ -1819,32 +2133,45 @@ export class BprPdfService {
               <th>Empresa</th>
               <th>Atuação</th>
               <th>Camada</th>
-              ${scenarios.map(s => `<th style="text-align: right;">${escapeHtml(s.name)}</th>`).join('')}
-              ${scenarios.length >= 2 ? '<th style="text-align: right;">Diferença (Delta)</th>' : ''}
+              ${scenarios.map(s => {
+                const isRef = s.id === effectiveRefId && hasMultiScenarios;
+                return `<th style="text-align: right; ${isRef ? 'background: #b45309; border-color: #b45309;' : ''}">${escapeHtml(s.name)}${isRef ? ' <span class="ref-badge">★ Referência</span>' : ''}</th>`;
+              }).join('')}
             </tr>
           </thead>
           <tbody>
-            ${rows.map(r => `
-              <tr>
-                <td><strong>${escapeHtml(r.corporateName || r.name)}</strong></td>
-                <td>${escapeHtml(r.company)}</td>
-                <td>${escapeHtml(r.jobRole)}</td>
-                <td>${escapeHtml(r.camadaLabel)}</td>
-                ${scenarios.map(s => {
-                  const item = r.scenarioValues[s.id];
-                  const amt = item && item.isEligible ? item.amount : 0;
-                  const grpBadge = item?.dedicatedGroupName
-                    ? `<div style="font-size: 8px; color: #0f766e; font-weight: 700;">Grupo: ${escapeHtml(item.dedicatedGroupName)}</div>`
-                    : '';
-                  return `<td class="amount" style="color: ${amt > 0 ? '#0f172a' : '#94a3b8'};">${formatCurrency(amt)}${grpBadge}</td>`;
-                }).join('')}
-                ${scenarios.length >= 2 ? `
-                  <td class="amount" style="background-color: ${(r.delta || 0) > 0 ? '#ecfdf5' : (r.delta || 0) < 0 ? '#fef2f2' : 'transparent'}; color: ${(r.delta || 0) > 0 ? '#047857' : (r.delta || 0) < 0 ? '#be123c' : '#64748b'}; font-weight: bold; padding: 4px 8px; border-radius: 4px;">
-                    ${(r.delta || 0) > 0 ? '+' : ''}${formatCurrency(r.delta || 0)}
-                  </td>
-                ` : ''}
-              </tr>
-            `).join('')}
+            ${rows.map(r => {
+              const refItem = effectiveRefId ? r.scenarioValues[effectiveRefId] : undefined;
+              const refAmt = refItem && refItem.isEligible ? refItem.amount : 0;
+
+              return `
+                <tr>
+                  <td><strong>${escapeHtml(r.corporateName || r.name)}</strong></td>
+                  <td>${escapeHtml(r.company)}</td>
+                  <td>${escapeHtml(r.jobRole)}</td>
+                  <td>${escapeHtml(r.camadaLabel)}</td>
+                  ${scenarios.map(s => {
+                    const item = r.scenarioValues[s.id];
+                    const amt = item && item.isEligible ? item.amount : 0;
+                    const isRef = s.id === effectiveRefId;
+                    const cellBg = isRef && hasMultiScenarios ? 'background: #fffbeb;' : '';
+                    const inlineDiff = hasMultiScenarios && !isRef
+                      ? formatInlineCurrencyDiff(amt, refAmt)
+                      : null;
+                    const grpBadge = item?.dedicatedGroupName
+                      ? `<div style="font-size: 8px; color: #0f766e; font-weight: 700; margin-top: 2px;">Grupo: ${escapeHtml(item.dedicatedGroupName)}</div>`
+                      : '';
+                    return `
+                      <td class="amount" style="${cellBg} color: ${amt > 0 ? '#0f172a' : '#94a3b8'};">
+                        <div>${formatCurrency(amt)}</div>
+                        ${inlineDiff ? `<div class="inline-diff" style="color: ${toneColor(inlineDiff.tone)};">${escapeHtml(inlineDiff.text)}</div>` : ''}
+                        ${grpBadge}
+                      </td>
+                    `;
+                  }).join('')}
+                </tr>
+              `;
+            }).join('')}
           </tbody>
         </table>
 
