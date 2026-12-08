@@ -3403,6 +3403,76 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.ok(tbl1Body31.includes('[REFERÊNCIA OFICIAL]'), 'PDF comparativo deve identificar [REFERÊNCIA OFICIAL]');
   assert.ok(tbl1Body31.includes('31,5%') && tbl1Body31.includes('48,5%') && tbl1Body31.includes('O 20%'), 'PDF comparativo deve trazer participação real E/T/O atualizada');
 
+  // 31F. Exibição dos % reais pós-ajustes diretamente na coluna "Cenário / Estudo" do PDF comparativo, impressão HTML e PDF individual mesmo com criteriaDescription legado
+  const legacyCriteria31F = 'Ciclo 2º Semestre 2026 | Montante R$ 50.000,00 | Rateio Percentual: Estratégico 33,5%, Tático 51,5%, Operacional 15% | Adicionais Individuais: R$ 2.500,00 (Abatido de Estratégico (E) + Tático (T))';
+  const sc31ALegacy = { ...orderedPair31[0], criteriaDescription: 'Ciclo 2º Semestre 2026 | Rateio Percentual: Estratégico 40%, Tático 35%, Operacional 25%' };
+  const sc31BLegacy = { ...orderedPair31[1], criteriaDescription: legacyCriteria31F };
+  const rows31F = BprPdf30.buildComparisonRows([sc31ALegacy, sc31BLegacy]);
+
+  capturedAutoTables30.length = 0;
+  BprPdf30.exportComparisonPdf([sc31ALegacy, sc31BLegacy], rows31F);
+  const sc2Col0Pdf31F = normSpace(capturedAutoTables30[0].body[1][0]);
+  assert.ok(sc2Col0Pdf31F.includes('Rateio Real Pós-Ajustes:'), 'Coluna Cenário/Estudo do PDF comparativo deve exibir Rateio Real Pós-Ajustes');
+  assert.ok(sc2Col0Pdf31F.includes('Estratégico 31,5%') && sc2Col0Pdf31F.includes('Tático 48,5%') && sc2Col0Pdf31F.includes('Operacional 20%'), sc2Col0Pdf31F);
+  const sc1Col0Pdf31F = normSpace(capturedAutoTables30[0].body[0][0]);
+  assert.ok(sc1Col0Pdf31F.includes('vs Ref.:'), 'Cenário não-referência deve indicar variação em p.p. na coluna Cenário/Estudo');
+
+  compHtml30 = '';
+  BprPdf30.openPrintableComparison([sc31ALegacy, sc31BLegacy], rows31F);
+  assert.ok(compHtml30.includes('Rateio Real Pós-Ajustes:'), 'Comparativo HTML deve mostrar Rateio Real Pós-Ajustes abaixo da descrição');
+  assert.ok(compHtml30.includes('Estratégico 31,5%') && compHtml30.includes('Tático 48,5%') && compHtml30.includes('Operacional 20%'));
+
+  // PDF individual com meta.criteria legado também deve anexar Rateio Real Pós-Ajustes
+  const capturedIndivPdf31F = [];
+  const PdfIndivSpy31F = (() => {
+    const fsMod = require('fs');
+    const pathMod = require('path');
+    const vmMod = require('vm');
+    const tsMod = require('typescript');
+    const src = fsMod.readFileSync(pathMod.resolve(__dirname, '../src/services/bpr-pdf.service.ts'), 'utf8');
+    const transpiled = tsMod.transpileModule(src, {
+      compilerOptions: { module: tsMod.ModuleKind.CommonJS, target: tsMod.ScriptTarget.ES2020, esModuleInterop: true },
+    }).outputText;
+    const mod = { exports: {} };
+    const noopAT = Object.assign(() => {}, { __esModule: true, default: () => {} });
+    function MockJsPdfIndiv() {
+      this.setFont = () => {};
+      this.setFontSize = () => {};
+      this.setTextColor = () => {};
+      this.setFillColor = () => {};
+      this.setDrawColor = () => {};
+      this.roundedRect = () => {};
+      this.line = () => {};
+      this.getNumberOfPages = () => 1;
+      this.setPage = () => {};
+      this.addPage = () => {};
+      this.splitTextToSize = (txt) => [String(txt)];
+      this.text = (txt) => {
+        if (Array.isArray(txt)) capturedIndivPdf31F.push(...txt);
+        else capturedIndivPdf31F.push(String(txt));
+      };
+      this.save = () => {};
+      this.internal = { pageSize: { getWidth: () => 297, getHeight: () => 210 } };
+    }
+    vmMod.runInNewContext(transpiled, {
+      module: mod,
+      exports: mod.exports,
+      require: (req) => (req === 'jspdf' ? { jsPDF: MockJsPdfIndiv } : req === 'jspdf-autotable' ? noopAT : require(req)),
+      console,
+      Intl,
+    });
+    return mod.exports.BprPdfService;
+  })();
+
+  PdfIndivSpy31F.exportBprPdf(summAfterFloor27, cfgFloorOpApplied, {
+    scenarioName: 'Cenário Piso Operacional 31F',
+    studyDate: '2026-12-08',
+    criteria: legacyCriteria31F,
+  });
+  const joinedIndivPdf31F = normSpace(capturedIndivPdf31F.join('\n'));
+  assert.ok(joinedIndivPdf31F.includes('Rateio Real Pós-Ajustes:'), 'PDF individual com critério legado deve acrescentar Rateio Real Pós-Ajustes');
+  assert.ok(joinedIndivPdf31F.includes('Estratégico 31,5%') && joinedIndivPdf31F.includes('Tático 48,5%') && joinedIndivPdf31F.includes('Operacional 20%'));
+
   console.log('   ✅ Bloco 31 (Percentuais Reais E/T/O Atualizados + Baseline Persistido por Ciclo) aprovado!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {

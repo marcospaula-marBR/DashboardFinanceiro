@@ -277,6 +277,37 @@ export const resolveScenarioRealLayerDistribution = (
   return { amounts, percentages, totalAmount };
 };
 
+export const formatRealPctDiffPp = (
+  realDist: { percentages: Record<BprCamada, number>; totalAmount: number },
+  refRealDist?: { percentages: Record<BprCamada, number>; totalAmount: number } | null
+): string => {
+  if (!refRealDist || realDist.totalAmount <= 0 || refRealDist.totalAmount <= 0) return '';
+  const camadas: BprCamada[] = ['E', 'T', 'O'];
+  const allZero = camadas.every(
+    k => Math.abs(realDist.percentages[k] - refRealDist.percentages[k]) < 0.05
+  );
+  if (allZero) return '= ref.';
+  const fmtPp = (k: BprCamada) => {
+    const d = Number((realDist.percentages[k] - refRealDist.percentages[k]).toFixed(1));
+    if (Math.abs(d) < 0.05) return `${k} 0,0`;
+    return `${k} ${d > 0 ? '+' : ''}${d.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`;
+  };
+  return `${fmtPp('E')} · ${fmtPp('T')} · ${fmtPp('O')} p.p.`;
+};
+
+export const formatRealDistributionSummaryLine = (
+  realDist: { amounts: Record<BprCamada, number>; percentages: Record<BprCamada, number>; totalAmount: number },
+  refRealDist?: { percentages: Record<BprCamada, number>; totalAmount: number } | null
+): string => {
+  if (!realDist || realDist.totalAmount <= 0) return '';
+  const baseLine =
+    `Rateio Real Pós-Ajustes: Estratégico ${formatSplitPctPtBr(realDist.percentages.E)} (${formatCurrency(realDist.amounts.E)})` +
+    ` | Tático ${formatSplitPctPtBr(realDist.percentages.T)} (${formatCurrency(realDist.amounts.T)})` +
+    ` | Operacional ${formatSplitPctPtBr(realDist.percentages.O)} (${formatCurrency(realDist.amounts.O)})`;
+  const ppDiff = formatRealPctDiffPp(realDist, refRealDist);
+  return ppDiff ? `${baseLine} [vs Ref.: ${ppDiff}]` : baseLine;
+};
+
 export const resolveEffectiveReferenceScenarioId = (
   scenarios: BprSavedScenario[],
   referenceScenarioId?: string | null
@@ -586,10 +617,17 @@ export class BprPdfService {
     const nameLabel = meta?.nameQuery?.trim() ? `  •  Favorecido: "${meta.nameQuery.trim()}"` : '';
 
     const realDist = resolveScenarioRealLayerDistribution(summary.candidates, summary.layers);
+    const realDistLine = formatRealDistributionSummaryLine(realDist);
 
-    const criteriaText = meta?.criteria 
-      ? meta.criteria 
+    const rawCriteria = meta?.criteria
+      ? meta.criteria
       : `Modo: ${config.splitMode === 'amount' ? 'Valor Fixo R$' : 'Percentual'} | Partic. Real: E (${formatSplitPctPtBr(realDist.percentages.E)}), T (${formatSplitPctPtBr(realDist.percentages.T)}), O (${formatSplitPctPtBr(realDist.percentages.O)})`;
+    const needsRealAppend =
+      Boolean(meta?.criteria) &&
+      Boolean(realDistLine) &&
+      !rawCriteria.includes('Participação Real:') &&
+      !rawCriteria.includes('Rateio Real Pós-Ajustes:');
+    const criteriaText = needsRealAppend ? `${rawCriteria}\n${realDistLine}` : rawCriteria;
     const recorteLine = `${eligLabel}  •  Camadas: ${camadasLabel}  •  Empresas: ${compsLabel}${groupsFilterLabel}${nameLabel}  •  Total no Recorte: ${filteredCandidates.length}`;
 
     doc.setFontSize(8);
@@ -1254,12 +1292,22 @@ export class BprPdfService {
         <div class="meta-box">
           <div>
             <div class="meta-item"><strong>Premissas &amp; Critérios:</strong></div>
-            <div style="font-size: 10px; color: #475569; margin-top: 2px; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;">
-              ${escapeHtml(meta?.criteria || (() => {
-                const rd = resolveScenarioRealLayerDistribution(summary.candidates, summary.layers);
-                return `Modo: ${config.splitMode === 'amount' ? 'Valor R$ Fixo' : 'Percentual'} | Partic. Real: E (${formatSplitPctPtBr(rd.percentages.E)}), T (${formatSplitPctPtBr(rd.percentages.T)}), O (${formatSplitPctPtBr(rd.percentages.O)}) | Glosas: ${config.allowGlosados ? 'Permitidas' : 'Excluídas'} | Inativos: ${config.allowInativos ? 'Permitidos' : 'Excluídos'}`;
-              })())}
-            </div>
+            ${(() => {
+              const rd = resolveScenarioRealLayerDistribution(summary.candidates, summary.layers);
+              const rdLine = formatRealDistributionSummaryLine(rd);
+              const rawCrit = meta?.criteria || `Modo: ${config.splitMode === 'amount' ? 'Valor R$ Fixo' : 'Percentual'} | Partic. Real: E (${formatSplitPctPtBr(rd.percentages.E)}), T (${formatSplitPctPtBr(rd.percentages.T)}), O (${formatSplitPctPtBr(rd.percentages.O)}) | Glosas: ${config.allowGlosados ? 'Permitidas' : 'Excluídas'} | Inativos: ${config.allowInativos ? 'Permitidos' : 'Excluídos'}`;
+              const showExtraReal =
+                Boolean(meta?.criteria) &&
+                Boolean(rdLine) &&
+                !rawCrit.includes('Participação Real:') &&
+                !rawCrit.includes('Rateio Real Pós-Ajustes:');
+              return `
+                <div style="font-size: 10px; color: #475569; margin-top: 2px; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;">
+                  ${escapeHtml(rawCrit)}
+                </div>
+                ${showExtraReal ? `<div style="font-size: 9.5px; font-weight: 800; color: #0369a1; margin-top: 3px; white-space: pre-wrap; word-break: break-word;">${escapeHtml(rdLine)}</div>` : ''}
+              `;
+            })()}
           </div>
           <div>
             <div><strong>Data do Estudo:</strong> ${studyDateFormatted}</div>
@@ -1760,14 +1808,26 @@ export class BprPdfService {
     if (hasMultiScenarios && refScenario) {
       subtitleParts.push(`${refScenario.isBaseline ? 'REFERÊNCIA OFICIAL' : 'REFERÊNCIA'}: ${refScenario.name.toUpperCase()}`);
     }
-    doc.text(subtitleParts.join(' • '), 14, 21);
+    const subtitleLines = wrapPdfLinesSafe(doc, subtitleParts.join(' • '), 269);
+    doc.text(subtitleLines, 14, 21);
+
+    const refRealDist = refScenario
+      ? resolveScenarioRealLayerDistribution(refScenario.candidatesSnapshot, refScenario.summary?.layers)
+      : null;
 
     // Tabela 1: Resumo dos Cenários (diferenças inline em relação à referência + participação real E / T / O)
     const scSummaryRows = scenarios.map((s, idx) => {
       const isRef = s.id === effectiveRefId;
       const baseTitle = `#${idx + 1} - ${s.name}${isRef && hasMultiScenarios ? ` ${refTagText}` : ''}`;
-      const titleCell = s.criteriaDescription ? `${baseTitle}\n${s.criteriaDescription}` : baseTitle;
       const realDist = resolveScenarioRealLayerDistribution(s.candidatesSnapshot, s.summary?.layers);
+      const realSummaryLine = formatRealDistributionSummaryLine(
+        realDist,
+        hasMultiScenarios && !isRef ? refRealDist : null
+      );
+      const titleParts = [baseTitle];
+      if (s.criteriaDescription) titleParts.push(s.criteriaDescription);
+      if (realSummaryLine) titleParts.push(realSummaryLine);
+      const titleCell = titleParts.join('\n');
 
       let poolCell = formatCurrency(s.summary.totalPoolAmount);
       let distCell = formatCurrency(s.summary.totalDistributedAmount);
@@ -1778,9 +1838,13 @@ export class BprPdfService {
         eligCell += `\n${formatInlineCountDiff(s.summary.totalEligible, refScenario.summary.totalEligible, 'fav.').text}`;
       }
 
+      const ppDiffText = hasMultiScenarios && !isRef
+        ? formatRealPctDiffPp(realDist, refRealDist)
+        : '';
       const layerBaseAndRealCell =
         `E: ${formatCurrency(s.summary.amountPerE)} | T: ${formatCurrency(s.summary.amountPerT)} | O: ${formatCurrency(s.summary.amountPerO)}\n` +
-        `Real: E ${formatSplitPctPtBr(realDist.percentages.E)} | T ${formatSplitPctPtBr(realDist.percentages.T)} | O ${formatSplitPctPtBr(realDist.percentages.O)}`;
+        `Real: E ${formatSplitPctPtBr(realDist.percentages.E)} | T ${formatSplitPctPtBr(realDist.percentages.T)} | O ${formatSplitPctPtBr(realDist.percentages.O)}` +
+        (ppDiffText ? `\nvs Ref.: ${ppDiffText}` : '');
 
       return [
         titleCell,
@@ -1795,8 +1859,8 @@ export class BprPdfService {
     });
 
     autoTable(doc, {
-      startY: 25,
-      head: [['Cenário / Estudo', 'Data Estudo', 'Ciclo', 'Montante Previsto', 'Total Rateado', 'Elegíveis', 'Valor Base Médio (E / T / O)', 'Peso BPR / Média Mensal (E / T / O / Geral)']],
+      startY: 21 + subtitleLines.length * 4 + 1,
+      head: [['Cenário / Estudo', 'Data Estudo', 'Ciclo', 'Montante Previsto', 'Total Rateado', 'Elegíveis', 'Valor Base Médio & % Real (E / T / O)', 'Peso BPR / Média Mensal (E / T / O / Geral)']],
       body: scSummaryRows,
       theme: 'grid',
       headStyles: {
@@ -2138,17 +2202,13 @@ export class BprPdfService {
                   : null;
 
                 let realPctDiffLine = '';
-                if (hasMultiScenarios && refRealDist && !isRef && realDist.totalAmount > 0 && refRealDist.totalAmount > 0) {
-                  const fmtPp = (k: BprCamada) => {
-                    const d = Number((realDist.percentages[k] - refRealDist.percentages[k]).toFixed(1));
-                    if (Math.abs(d) < 0.05) return `${k} 0,0`;
-                    return `${k} ${d > 0 ? '+' : ''}${d.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`;
-                  };
-                  const allZero = (['E', 'T', 'O'] as BprCamada[]).every(
-                    k => Math.abs(realDist.percentages[k] - refRealDist.percentages[k]) < 0.05
-                  );
-                  realPctDiffLine = allZero ? '= ref.' : `${fmtPp('E')} · ${fmtPp('T')} · ${fmtPp('O')} p.p.`;
+                if (hasMultiScenarios && refRealDist && !isRef) {
+                  realPctDiffLine = formatRealPctDiffPp(realDist, refRealDist);
                 }
+                const realSummaryLine = formatRealDistributionSummaryLine(
+                  realDist,
+                  hasMultiScenarios && !isRef ? refRealDist : null
+                );
 
                 return `
                   <tr style="${rowBg}">
@@ -2156,6 +2216,7 @@ export class BprPdfService {
                       <strong>${escapeHtml(s.name)}</strong>
                       ${isRef && hasMultiScenarios ? `<span class="ref-badge">${s.isBaseline ? '★ Referência Oficial' : '★ Referência'}</span>` : ''}
                       ${s.criteriaDescription ? `<div style="font-size: 9px; color: #475569; margin-top: 3px; white-space: pre-wrap;">${escapeHtml(s.criteriaDescription)}</div>` : ''}
+                      ${realSummaryLine ? `<div style="font-size: 9px; font-weight: 800; color: #0369a1; margin-top: 3px; white-space: pre-wrap;">${escapeHtml(realSummaryLine)}</div>` : ''}
                     </td>
                     <td style="${rowBg}">${formatDatePtBr(s.studyDate)}</td>
                     <td style="${rowBg}">${escapeHtml(resolveCycleSemesterLabel(s.config, 'short'))} / ${s.config.year}</td>
