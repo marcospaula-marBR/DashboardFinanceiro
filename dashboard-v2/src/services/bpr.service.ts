@@ -179,7 +179,7 @@ export class BprService {
       0,
       round2(
         Number(layer?.grossLayerAmount ?? layer?.totalLayerAmount ?? 0) -
-          Number(layer?.dedicatedGroupsDeductedFromLayer || 0)
+        Number(layer?.dedicatedGroupsDeductedFromLayer || 0)
       )
     );
     const currentBasePerEligible = round2(grossMinusDedicated / eligibleIds.length);
@@ -1235,6 +1235,8 @@ export class BprService {
       camada: camadaKey,
       label: CAMADA_LABELS[camadaKey],
       allocatedPercentage: pct,
+      configuredPercentage: pct,
+      realDistributedAmount: net[camadaKey],
       totalLayerAmount: net[camadaKey],
       grossLayerAmount: round2(gross[camadaKey]),
       dedicatedGroupsDeductedFromLayer: deductDedicatedRounded[camadaKey],
@@ -1375,7 +1377,13 @@ export class BprService {
 
     // Peso Relativo do BPR sobre a Folha/Recebimentos Médios de cada Camada (E, T, O e Geral)
     const relativeWeights = this.computeLayerRelativeWeights(updatedCandidates);
+    // Percentuais reais E / T / O atualizados conforme os valores efetivamente distribuídos no cenário
+    const realDist = this.computeRealLayerDistribution(updatedCandidates, layers);
     ALL_CAMADAS.forEach(k => {
+      layers[k].realDistributedAmount = realDist.amounts[k];
+      if (realDist.totalAmount > 0) {
+        layers[k].allocatedPercentage = realDist.percentages[k];
+      }
       layers[k].eligibleWithHistoryCount = relativeWeights[k].eligibleWithHistoryCount;
       layers[k].monthlyAverageBase = relativeWeights[k].monthlyAverageBase;
       layers[k].bprVsMonthlyAvgPct = relativeWeights[k].bprVsMonthlyAvgPct;
@@ -1833,15 +1841,15 @@ export class BprService {
     const rawLinks = Array.isArray(config.linkTypesFilter) ? config.linkTypesFilter : [];
     const sanitizedLinks = scopePolicy
       ? rawLinks.filter(lk => {
-          const up = String(lk || '').trim().toUpperCase();
-          if ((up === 'CLT' || up.includes('ESTAG') || up.includes('ESTÁG')) && scopePolicy.canViewCltEstagio === false) {
-            return false;
-          }
-          if ((up === 'PJ' || up === 'MEI' || up.includes('TERCEIR')) && scopePolicy.canViewPj === false) {
-            return false;
-          }
-          return true;
-        })
+        const up = String(lk || '').trim().toUpperCase();
+        if ((up === 'CLT' || up.includes('ESTAG') || up.includes('ESTÁG')) && scopePolicy.canViewCltEstagio === false) {
+          return false;
+        }
+        if ((up === 'PJ' || up === 'MEI' || up.includes('TERCEIR')) && scopePolicy.canViewPj === false) {
+          return false;
+        }
+        return true;
+      })
       : [...rawLinks];
 
     const round1 = (v: number) => Math.max(0, Math.min(100, Number((Number(v) || 0).toFixed(1))));
@@ -1954,16 +1962,142 @@ export class BprService {
   }
 
   /**
+   * Calcula os valores reais distribuídos e os percentuais reais (E / T / O) de um cenário
+   * considerando rateio líquido, fator de desempenho, adicionais individuais e grupos dedicados,
+   * com método do maior resto garantindo soma exata de 100,0% quando houver distribuição.
+   */
+  static computeRealLayerDistribution(
+    candidates?: BprCandidateResult[],
+    fallbackLayers?: Partial<Record<BprCamada, Pick<BprLayerSummary, 'realDistributedAmount' | 'totalLayerAmount' | 'grossLayerAmount' | 'allocatedPercentage'>>>
+  ): { amounts: Record<BprCamada, number>; percentages: Record<BprCamada, number>; totalAmount: number } {
+    const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
+    const amounts: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
+
+    if (Array.isArray(candidates) && candidates.length > 0) {
+      candidates.forEach(c => {
+        if (!c || !c.isEligible) return;
+        const val = round2(Number(c.allocatedAmount || 0));
+        if (val <= 0) return;
+        const layerKey: BprCamada = (c.camada as string) === 'OCLT'
+          ? 'O'
+          : (c.camada === 'E' || c.camada === 'T' ? c.camada : 'O');
+        amounts[layerKey] = round2(amounts[layerKey] + val);
+      });
+    }
+
+    let totalAmount = round2(amounts.E + amounts.T + amounts.O);
+
+    if (totalAmount <= 0 && fallbackLayers) {
+      const fromLayerVal = (k: BprCamada, field: 'realDistributedAmount' | 'totalLayerAmount' | 'grossLayerAmount') =>
+        Math.max(0, round2(Number(fallbackLayers[k]?.[field] || 0)));
+
+      const realSum = round2(fromLayerVal('E', 'realDistributedAmount') + fromLayerVal('T', 'realDistributedAmount') + fromLayerVal('O', 'realDistributedAmount'));
+      const netSum = round2(fromLayerVal('E', 'totalLayerAmount') + fromLayerVal('T', 'totalLayerAmount') + fromLayerVal('O', 'totalLayerAmount'));
+      const grossSum = round2(fromLayerVal('E', 'grossLayerAmount') + fromLayerVal('T', 'grossLayerAmount') + fromLayerVal('O', 'grossLayerAmount'));
+
+      const chosenField: 'realDistributedAmount' | 'totalLayerAmount' | 'grossLayerAmount' | null =
+        realSum > 0 ? 'realDistributedAmount' : netSum > 0 ? 'totalLayerAmount' : grossSum > 0 ? 'grossLayerAmount' : null;
+
+      if (chosenField) {
+        ALL_CAMADAS.forEach(k => {
+          amounts[k] = fromLayerVal(k, chosenField);
+        });
+        totalAmount = round2(amounts.E + amounts.T + amounts.O);
+      }
+    }
+
+    const percentages: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
+    if (totalAmount <= 0) {
+      return { amounts, percentages, totalAmount: 0 };
+    }
+
+    const items = ALL_CAMADAS.map((k, idx) => {
+      const exactTenths = (amounts[k] / totalAmount) * 1000;
+      const snapped = Math.abs(exactTenths - Math.round(exactTenths)) < 1e-6
+        ? Math.round(exactTenths)
+        : exactTenths;
+      const baseTenths = Math.floor(snapped);
+      return {
+        k,
+        idx,
+        hasAmount: amounts[k] > 0,
+        baseTenths,
+        remainder: snapped - baseTenths,
+      };
+    });
+
+    let remainingTenths = 1000 - items.reduce((acc, it) => acc + it.baseTenths, 0);
+    if (remainingTenths > 0) {
+      const sorted = [...items]
+        .filter(it => it.hasAmount)
+        .sort((a, b) => (b.remainder - a.remainder) || (a.idx - b.idx));
+      for (let i = 0; i < sorted.length && remainingTenths > 0; i++) {
+        sorted[i].baseTenths += 1;
+        remainingTenths -= 1;
+      }
+    } else if (remainingTenths < 0) {
+      const sorted = [...items]
+        .filter(it => it.baseTenths > 0)
+        .sort((a, b) => (a.remainder - b.remainder) || (b.idx - a.idx));
+      for (let i = 0; i < sorted.length && remainingTenths < 0; i++) {
+        sorted[i].baseTenths -= 1;
+        remainingTenths += 1;
+      }
+    }
+
+    items.forEach(it => {
+      percentages[it.k] = Number((it.baseTenths / 10).toFixed(1));
+    });
+
+    return { amounts, percentages, totalAmount };
+  }
+
+  /**
+   * Chave canônica de ciclo + ano para garantir unicidade do cenário baseline por ciclo.
+   */
+  static resolveScenarioCycleKey(
+    config?: Pick<BprRuleConfig, 'cycle' | 'year' | 'periodStartDate' | 'periodEndDate'>
+  ): string {
+    if (!config) return 'Estudo_';
+    return `${this.resolveReferenceSemesterLabel(config, 'short')}_${config.year || ''}`;
+  }
+
+  /**
+   * Aplica ou remove o marcador oficial (isBaseline) de um cenário, garantindo unicidade apenas dentro do mesmo ciclo.
+   */
+  static applyBaselineFlagForCycle(
+    scenarios: BprSavedScenario[],
+    targetScenarioId: string,
+    isBaseline: boolean,
+    nowIso?: string
+  ): BprSavedScenario[] {
+    const target = scenarios.find(s => s.id === targetScenarioId);
+    if (!target) return scenarios;
+    const targetCycleKey = this.resolveScenarioCycleKey(target.config);
+    const ts = nowIso || new Date().toISOString();
+
+    return scenarios.map(s => {
+      if (s.id === targetScenarioId) {
+        return { ...s, isBaseline, updatedAt: ts };
+      }
+      if (isBaseline && s.isBaseline && this.resolveScenarioCycleKey(s.config) === targetCycleKey) {
+        return { ...s, isBaseline: false, updatedAt: ts };
+      }
+      return s;
+    });
+  }
+
+  /**
    * Compacta um cenário salvo removendo photoUrl (base64 pesados) dos snapshots sem perder dados financeiros.
    */
   static compactScenarioForStorage(scenario: BprSavedScenario): BprSavedScenario {
     const compactedCandidates = Array.isArray(scenario.candidatesSnapshot)
       ? scenario.candidatesSnapshot.map(c => {
-          if (!c || !c.photoUrl) return c;
-          const rest = { ...c };
-          delete rest.photoUrl;
-          return rest;
-        })
+        if (!c || !c.photoUrl) return c;
+        const rest = { ...c };
+        delete rest.photoUrl;
+        return rest;
+      })
       : [];
 
     return {
@@ -2262,7 +2396,10 @@ export class BprService {
     const compacted = this.compactScenarioForStorage(scenario);
     this.removeDeletedScenarioId(compacted.id);
     const existing = this.loadSavedScenarios();
-    const updated = [compacted, ...existing.filter(s => s.id !== compacted.id)].slice(0, 50);
+    let updated = [compacted, ...existing.filter(s => s.id !== compacted.id)].slice(0, 50);
+    if (compacted.isBaseline) {
+      updated = this.applyBaselineFlagForCycle(updated, compacted.id, true, compacted.updatedAt || compacted.createdAt);
+    }
     this.persistScenariosToLocalStorage(updated);
   }
 
@@ -2281,10 +2418,10 @@ export class BprService {
       // Migração suave de histórico anterior se houver
       const legacyRuns = localStorage.getItem(BPR_RUNS_STORAGE_KEY);
       if (legacyRuns) {
-        const parsed = JSON.parse(legacyRuns) as BprSavedRun[];
+        const parsed = JSON.parse(legacyRuns);
         return (Array.isArray(parsed) ? parsed : [])
-          .filter(r => r && r.id && !deletedSet.has(r.id))
-          .map(r => ({
+          .filter((r: any) => r && r.id && !deletedSet.has(r.id))
+          .map((r: any) => ({
             id: r.id,
             name: r.name || 'Cenário Salvo',
             studyDate: r.createdAt ? r.createdAt.slice(0, 10) : new Date().toISOString().slice(0, 10),
@@ -2292,11 +2429,11 @@ export class BprService {
             createdAt: r.createdAt || new Date().toISOString(),
             config: r.config,
             summary: {
-              ...(r.summary as BprSavedScenario['summary']),
+              ...r.summary,
               residualAmount: 0,
-              totalCandidates: r.summary?.totalEligible || 0,
+              totalCandidates: r.summary.totalEligible || 0,
               totalIneligible: 0,
-              layers: {} as BprCalculationSummary['layers']
+              layers: {}
             },
             candidatesSnapshot: []
           }));
@@ -2329,7 +2466,10 @@ export class BprService {
     const localDeletedAfterRestore = this.removeDeletedScenarioId(compacted.id);
     this.saveScenario(compacted);
     const localScenarios = this.loadSavedScenarios();
-    const optimisticLocal = [compacted, ...localScenarios.filter(s => s.id !== compacted.id)].slice(0, 50);
+    let optimisticLocal = [compacted, ...localScenarios.filter(s => s.id !== compacted.id)].slice(0, 50);
+    if (compacted.isBaseline) {
+      optimisticLocal = this.applyBaselineFlagForCycle(optimisticLocal, compacted.id, true, compacted.updatedAt || compacted.createdAt);
+    }
 
     // 2. Persistir no Supabase no registro global __SYSTEM_GLOBAL_CONFIG__ (compactado e sem duplicação bpr_runs)
     try {
@@ -2346,26 +2486,26 @@ export class BprService {
         return { scenarios: optimisticLocal, syncStatus: 'local_fallback' };
       }
 
-      const existingMetadata = (data.metadata || {}) as Record<string, unknown>;
-      const bprScenariosList = Array.isArray(existingMetadata.bpr_scenarios)
-        ? (existingMetadata.bpr_scenarios as BprSavedScenario[])
-        : [];
-      const bprRunsList = Array.isArray(existingMetadata.bpr_runs)
-        ? (existingMetadata.bpr_runs as BprSavedScenario[])
-        : [];
-      const remoteRaw: BprSavedScenario[] = bprScenariosList.length > 0 ? bprScenariosList : bprRunsList;
+      const existingMetadata = (data.metadata || {}) as Record<string, any>;
+      const remoteRaw: BprSavedScenario[] =
+        (Array.isArray(existingMetadata.bpr_scenarios) && existingMetadata.bpr_scenarios.length > 0
+          ? existingMetadata.bpr_scenarios
+          : existingMetadata.bpr_runs) || [];
       const remoteDeletedIds: string[] = Array.isArray(existingMetadata.bpr_deleted_scenario_ids)
-        ? (existingMetadata.bpr_deleted_scenario_ids as string[])
+        ? existingMetadata.bpr_deleted_scenario_ids
         : [];
       const nextDeletedIds = Array.from(new Set([...remoteDeletedIds, ...localDeletedAfterRestore]))
         .filter(id => id !== compacted.id)
         .slice(0, 100);
 
-      const mergedScenarios = this.mergeScenariosByFreshness(
+      let mergedScenarios = this.mergeScenariosByFreshness(
         optimisticLocal,
         [compacted, ...remoteRaw],
         nextDeletedIds
       ).map(s => this.compactScenarioForStorage(s));
+      if (compacted.isBaseline) {
+        mergedScenarios = this.applyBaselineFlagForCycle(mergedScenarios, compacted.id, true, compacted.updatedAt || compacted.createdAt);
+      }
 
       const nowIso = new Date().toISOString();
       const { error: updateError } = await this.withTimeout(
@@ -2418,19 +2558,16 @@ export class BprService {
         return { scenarios: localScenarios, syncStatus: 'local_fallback' };
       }
 
-      const existingMetadata = (data.metadata || {}) as Record<string, unknown>;
+      const existingMetadata = (data.metadata || {}) as Record<string, any>;
       const remoteDeleted: string[] = Array.isArray(existingMetadata.bpr_deleted_scenario_ids)
-        ? (existingMetadata.bpr_deleted_scenario_ids as string[])
+        ? existingMetadata.bpr_deleted_scenario_ids
         : [];
       const mergedDeletedIds = Array.from(new Set([...localDeleted, ...remoteDeleted])).slice(0, 100);
 
-      const bprScenariosList = Array.isArray(existingMetadata.bpr_scenarios)
-        ? (existingMetadata.bpr_scenarios as BprSavedScenario[])
-        : [];
-      const bprRunsList = Array.isArray(existingMetadata.bpr_runs)
-        ? (existingMetadata.bpr_runs as BprSavedScenario[])
-        : [];
-      const remoteScenarios: BprSavedScenario[] = bprScenariosList.length > 0 ? bprScenariosList : bprRunsList;
+      const remoteScenarios: BprSavedScenario[] =
+        (Array.isArray(existingMetadata.bpr_scenarios) && existingMetadata.bpr_scenarios.length > 0
+          ? existingMetadata.bpr_scenarios
+          : existingMetadata.bpr_runs) || [];
       const merged = this.mergeScenariosByFreshness(
         localScenarios,
         remoteScenarios,
@@ -2471,19 +2608,16 @@ export class BprService {
         return { scenarios: localRemaining, syncStatus: 'local_fallback' };
       }
 
-      const existingMetadata = (data.metadata || {}) as Record<string, unknown>;
+      const existingMetadata = (data.metadata || {}) as Record<string, any>;
       const remoteDeleted: string[] = Array.isArray(existingMetadata.bpr_deleted_scenario_ids)
-        ? (existingMetadata.bpr_deleted_scenario_ids as string[])
+        ? existingMetadata.bpr_deleted_scenario_ids
         : [];
       const nextDeletedIds = Array.from(new Set([id, ...localDeleted, ...remoteDeleted])).slice(0, 100);
 
-      const bprScenariosList = Array.isArray(existingMetadata.bpr_scenarios)
-        ? (existingMetadata.bpr_scenarios as BprSavedScenario[])
-        : [];
-      const bprRunsList = Array.isArray(existingMetadata.bpr_runs)
-        ? (existingMetadata.bpr_runs as BprSavedScenario[])
-        : [];
-      const remoteRaw: BprSavedScenario[] = bprScenariosList.length > 0 ? bprScenariosList : bprRunsList;
+      const remoteRaw: BprSavedScenario[] =
+        (Array.isArray(existingMetadata.bpr_scenarios) && existingMetadata.bpr_scenarios.length > 0
+          ? existingMetadata.bpr_scenarios
+          : existingMetadata.bpr_runs) || [];
 
       const remainingMerged = this.mergeScenariosByFreshness(
         localRemaining,
@@ -2518,6 +2652,93 @@ export class BprService {
     } catch (e) {
       console.warn('Erro ao excluir cenário no Supabase', e);
       return { scenarios: localRemaining, syncStatus: 'local_fallback' };
+    }
+  }
+
+  /**
+   * Define ou remove o marcador oficial (isBaseline) de um cenário no cache local e no Supabase,
+   * garantindo exclusividade por ciclo+ano e persistência entre recarregamentos.
+   */
+  static async setScenarioBaselineAsync(
+    scenarioId: string,
+    isBaseline: boolean
+  ): Promise<{ scenarios: BprSavedScenario[]; syncStatus: 'synced' | 'local_fallback' }> {
+    const nowIso = new Date().toISOString();
+    const localUpdated = this.applyBaselineFlagForCycle(
+      this.loadSavedScenarios(),
+      scenarioId,
+      isBaseline,
+      nowIso
+    ).map(s => this.compactScenarioForStorage(s));
+
+    if (typeof window === 'undefined') {
+      return { scenarios: localUpdated, syncStatus: 'local_fallback' };
+    }
+
+    this.persistScenariosToLocalStorage(localUpdated);
+
+    try {
+      const { data, error: fetchError } = await this.withTimeout(
+        supabase
+          .from('employees')
+          .select('metadata')
+          .eq('full_name', GLOBAL_CONFIG_NAME)
+          .maybeSingle(),
+        BPR_SCENARIO_CLOUD_TIMEOUT_MS
+      );
+
+      if (fetchError || !data) {
+        return { scenarios: localUpdated, syncStatus: 'local_fallback' };
+      }
+
+      const existingMetadata = (data.metadata || {}) as Record<string, unknown>;
+      const bprScenariosList = Array.isArray(existingMetadata.bpr_scenarios)
+        ? (existingMetadata.bpr_scenarios as BprSavedScenario[])
+        : [];
+      const bprRunsList = Array.isArray(existingMetadata.bpr_runs)
+        ? (existingMetadata.bpr_runs as BprSavedScenario[])
+        : [];
+      const remoteRaw: BprSavedScenario[] = bprScenariosList.length > 0 ? bprScenariosList : bprRunsList;
+      const localDeleted = this.loadDeletedScenarioIds();
+      const remoteDeleted: string[] = Array.isArray(existingMetadata.bpr_deleted_scenario_ids)
+        ? (existingMetadata.bpr_deleted_scenario_ids as string[])
+        : [];
+      const mergedDeletedIds = Array.from(new Set([...localDeleted, ...remoteDeleted])).slice(0, 100);
+
+      const merged = this.applyBaselineFlagForCycle(
+        this.mergeScenariosByFreshness(localUpdated, remoteRaw, mergedDeletedIds),
+        scenarioId,
+        isBaseline,
+        nowIso
+      ).map(s => this.compactScenarioForStorage(s));
+
+      const { error: updateError } = await this.withTimeout(
+        supabase
+          .from('employees')
+          .update({
+            metadata: {
+              ...existingMetadata,
+              bpr_scenarios: merged,
+              bpr_runs: [],
+              bpr_deleted_scenario_ids: mergedDeletedIds,
+              last_bpr_scenario_update: nowIso
+            }
+          })
+          .eq('full_name', GLOBAL_CONFIG_NAME),
+        BPR_SCENARIO_CLOUD_TIMEOUT_MS
+      );
+
+      if (updateError) {
+        console.warn('Erro ao persistir referência oficial BPR no Supabase:', updateError.message);
+        return { scenarios: localUpdated, syncStatus: 'local_fallback' };
+      }
+
+      this.saveDeletedScenarioIds(mergedDeletedIds);
+      this.persistScenariosToLocalStorage(merged);
+      return { scenarios: merged, syncStatus: 'synced' };
+    } catch (e) {
+      console.warn('Persistência baseline BPR fallback para local', e);
+      return { scenarios: localUpdated, syncStatus: 'local_fallback' };
     }
   }
 

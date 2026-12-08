@@ -205,7 +205,9 @@ export interface BprLayerRelativeWeight {
 export interface BprLayerSummary {
   camada: BprCamada;
   label: string;
-  allocatedPercentage: number;
+  allocatedPercentage: number;               // % real efetivo da camada no resultado do cenário
+  configuredPercentage?: number;             // % configurado originalmente no simulador
+  realDistributedAmount?: number;            // R$ real total recebido pelos elegíveis da camada (inclui adicionais, piso e grupos)
   totalLayerAmount: number;
   grossLayerAmount?: number;                 // R$ montante bruto da camada antes de abatimento de adicionais/grupos
   dedicatedGroupsDeductedFromLayer?: number; // R$ valor de grupos dedicados descontado desta camada
@@ -268,6 +270,7 @@ export interface BprSavedScenario {
   name: string;                // Nome do cenário / estudo (ex: "Simulação C1 2026 - Aumento Fator Operacional")
   studyDate: string;           // Data do estudo (YYYY-MM-DD)
   criteriaDescription: string; // Descrição dos critérios e premissas definidos pelo usuário
+  isBaseline?: boolean;        // Marca este cenário como referência oficial/padrão do ciclo para comparativos
   createdAt: string;           // ISO timestamp
   updatedAt?: string;
   config: BprRuleConfig;       // Configurações do simulador

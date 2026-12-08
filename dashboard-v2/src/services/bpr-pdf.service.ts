@@ -9,6 +9,7 @@ import {
   BprCamadaVisual,
   BprCamadaFilterOption,
   BprLayerRelativeWeight,
+  BprLayerSummary,
   BprDedicatedGroupSummary
 } from '@/types/bpr';
 
@@ -189,12 +190,103 @@ export interface BprInlineDiffDisplay {
   diff: BprComparisonDiff;
 }
 
+export const resolveScenarioRealLayerDistribution = (
+  candidates?: BprCandidateResult[],
+  fallbackLayers?: Partial<Record<BprCamada, Pick<BprLayerSummary, 'realDistributedAmount' | 'totalLayerAmount' | 'grossLayerAmount' | 'allocatedPercentage'>>>
+): { amounts: Record<BprCamada, number>; percentages: Record<BprCamada, number>; totalAmount: number } => {
+  const round2Local = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
+  const camadas: BprCamada[] = ['E', 'T', 'O'];
+  const amounts: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
+
+  if (Array.isArray(candidates) && candidates.length > 0) {
+    candidates.forEach(c => {
+      if (!c || !c.isEligible) return;
+      const val = round2Local(Number(c.allocatedAmount || 0));
+      if (val <= 0) return;
+      const layerKey: BprCamada = (c.camada as string) === 'OCLT'
+        ? 'O'
+        : (c.camada === 'E' || c.camada === 'T' ? c.camada : 'O');
+      amounts[layerKey] = round2Local(amounts[layerKey] + val);
+    });
+  }
+
+  let totalAmount = round2Local(amounts.E + amounts.T + amounts.O);
+
+  if (totalAmount <= 0 && fallbackLayers) {
+    const getLayerVal = (k: BprCamada, field: 'realDistributedAmount' | 'totalLayerAmount' | 'grossLayerAmount') =>
+      Math.max(0, round2Local(Number(fallbackLayers[k]?.[field] || 0)));
+
+    const realSum = round2Local(getLayerVal('E', 'realDistributedAmount') + getLayerVal('T', 'realDistributedAmount') + getLayerVal('O', 'realDistributedAmount'));
+    const netSum = round2Local(getLayerVal('E', 'totalLayerAmount') + getLayerVal('T', 'totalLayerAmount') + getLayerVal('O', 'totalLayerAmount'));
+    const grossSum = round2Local(getLayerVal('E', 'grossLayerAmount') + getLayerVal('T', 'grossLayerAmount') + getLayerVal('O', 'grossLayerAmount'));
+
+    const chosenField: 'realDistributedAmount' | 'totalLayerAmount' | 'grossLayerAmount' | null =
+      realSum > 0 ? 'realDistributedAmount' : netSum > 0 ? 'totalLayerAmount' : grossSum > 0 ? 'grossLayerAmount' : null;
+
+    if (chosenField) {
+      camadas.forEach(k => {
+        amounts[k] = getLayerVal(k, chosenField);
+      });
+      totalAmount = round2Local(amounts.E + amounts.T + amounts.O);
+    }
+  }
+
+  const percentages: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
+  if (totalAmount <= 0) {
+    return { amounts, percentages, totalAmount: 0 };
+  }
+
+  const items = camadas.map((k, idx) => {
+    const exactTenths = (amounts[k] / totalAmount) * 1000;
+    const snapped = Math.abs(exactTenths - Math.round(exactTenths)) < 1e-6
+      ? Math.round(exactTenths)
+      : exactTenths;
+    const baseTenths = Math.floor(snapped);
+    return {
+      k,
+      idx,
+      hasAmount: amounts[k] > 0,
+      baseTenths,
+      remainder: snapped - baseTenths,
+    };
+  });
+
+  let remainingTenths = 1000 - items.reduce((acc, it) => acc + it.baseTenths, 0);
+  if (remainingTenths > 0) {
+    const sorted = [...items]
+      .filter(it => it.hasAmount)
+      .sort((a, b) => (b.remainder - a.remainder) || (a.idx - b.idx));
+    for (let i = 0; i < sorted.length && remainingTenths > 0; i++) {
+      sorted[i].baseTenths += 1;
+      remainingTenths -= 1;
+    }
+  } else if (remainingTenths < 0) {
+    const sorted = [...items]
+      .filter(it => it.baseTenths > 0)
+      .sort((a, b) => (a.remainder - b.remainder) || (b.idx - a.idx));
+    for (let i = 0; i < sorted.length && remainingTenths < 0; i++) {
+      sorted[i].baseTenths -= 1;
+      remainingTenths += 1;
+    }
+  }
+
+  items.forEach(it => {
+    percentages[it.k] = Number((it.baseTenths / 10).toFixed(1));
+  });
+
+  return { amounts, percentages, totalAmount };
+};
+
 export const resolveEffectiveReferenceScenarioId = (
   scenarios: BprSavedScenario[],
   referenceScenarioId?: string | null
 ): string | undefined => {
   if (referenceScenarioId && scenarios.some(s => s.id === referenceScenarioId)) {
     return referenceScenarioId;
+  }
+  const baseline = scenarios.find(s => s.isBaseline === true);
+  if (baseline) {
+    return baseline.id;
   }
   return scenarios[0]?.id;
 };
@@ -493,9 +585,11 @@ export class BprPdfService {
         : '';
     const nameLabel = meta?.nameQuery?.trim() ? `  •  Favorecido: "${meta.nameQuery.trim()}"` : '';
 
+    const realDist = resolveScenarioRealLayerDistribution(summary.candidates, summary.layers);
+
     const criteriaText = meta?.criteria 
       ? meta.criteria 
-      : `Modo: ${config.splitMode === 'amount' ? 'Valor Fixo R$' : 'Percentual'} | Splits: E (${formatSplitPctPtBr(config.tierSplits.E)}), T (${formatSplitPctPtBr(config.tierSplits.T)}), O (${formatSplitPctPtBr(config.tierSplits.O)})`;
+      : `Modo: ${config.splitMode === 'amount' ? 'Valor Fixo R$' : 'Percentual'} | Partic. Real: E (${formatSplitPctPtBr(realDist.percentages.E)}), T (${formatSplitPctPtBr(realDist.percentages.T)}), O (${formatSplitPctPtBr(realDist.percentages.O)})`;
     const recorteLine = `${eligLabel}  •  Camadas: ${camadasLabel}  •  Empresas: ${compsLabel}${groupsFilterLabel}${nameLabel}  •  Total no Recorte: ${filteredCandidates.length}`;
 
     doc.setFontSize(8);
@@ -647,16 +741,19 @@ export class BprPdfService {
 
       const layerRowFor = (key: BprCamada, labelOverride?: string) => {
         const l = summary.layers[key];
+        const realPct = realDist.percentages[key];
+        const realAmt = realDist.amounts[key];
+        const hasRealDiff = Math.abs(realAmt - l.totalLayerAmount) >= 0.01;
         const eligText =
           key === 'O' && l.eligibleCount > 0 && opPjEligCount + opCltEligCount > 0
             ? `${l.eligibleCount} fav. (${opPjEligCount} PJ · ${opCltEligCount} CLT)`
             : `${l.eligibleCount} favorecido(s)`;
         return [
           labelOverride || formatCamadaFullLabel(key),
-          formatSplitPctPtBr(l.allocatedPercentage),
+          formatSplitPctPtBr(realPct),
           formatCurrency(l.grossLayerAmount ?? l.totalLayerAmount),
           formatCurrency((l.dedicatedGroupsDeductedFromLayer || 0) + (l.additionalDeductedFromLayer || 0)),
-          formatCurrency(l.totalLayerAmount),
+          hasRealDiff ? `${formatCurrency(l.totalLayerAmount)}\n(Real: ${formatCurrency(realAmt)})` : formatCurrency(l.totalLayerAmount),
           eligText,
           formatCurrency(l.amountPerEligible),
           fmtLayerWeight(l)
@@ -671,7 +768,7 @@ export class BprPdfService {
 
       autoTable(doc, {
         startY: nextY,
-        head: [['Camada / Perfil', 'Rateio (%)', 'Montante Bruto', '(-) Abatimentos', 'Montante Líquido', 'Elegíveis Globais', 'Valor Base / Favorecido', 'Peso BPR / Média Mensal']],
+        head: [['Camada / Perfil', '% Real', 'Montante Bruto', '(-) Abatimentos', 'Montante Líquido', 'Elegíveis Globais', 'Valor Base / Favorecido', 'Peso BPR / Média Mensal']],
         body: layerRows,
         theme: 'grid',
         headStyles: {
@@ -1158,7 +1255,10 @@ export class BprPdfService {
           <div>
             <div class="meta-item"><strong>Premissas &amp; Critérios:</strong></div>
             <div style="font-size: 10px; color: #475569; margin-top: 2px; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;">
-              ${escapeHtml(meta?.criteria || `Modo: ${config.splitMode === 'amount' ? 'Valor R$ Fixo' : 'Percentual'} | Splits: E (${formatSplitPctPtBr(config.tierSplits.E)}), T (${formatSplitPctPtBr(config.tierSplits.T)}), O (${formatSplitPctPtBr(config.tierSplits.O)}) | Glosas: ${config.allowGlosados ? 'Permitidas' : 'Excluídas'} | Inativos: ${config.allowInativos ? 'Permitidos' : 'Excluídos'}`)}
+              ${escapeHtml(meta?.criteria || (() => {
+                const rd = resolveScenarioRealLayerDistribution(summary.candidates, summary.layers);
+                return `Modo: ${config.splitMode === 'amount' ? 'Valor R$ Fixo' : 'Percentual'} | Partic. Real: E (${formatSplitPctPtBr(rd.percentages.E)}), T (${formatSplitPctPtBr(rd.percentages.T)}), O (${formatSplitPctPtBr(rd.percentages.O)}) | Glosas: ${config.allowGlosados ? 'Permitidas' : 'Excluídas'} | Inativos: ${config.allowInativos ? 'Permitidos' : 'Excluídos'}`;
+              })())}
             </div>
           </div>
           <div>
@@ -1216,7 +1316,7 @@ export class BprPdfService {
             <thead>
               <tr>
                 <th>Camada / Perfil</th>
-                <th style="text-align: center;">% Rateio</th>
+                <th style="text-align: center;">% Real</th>
                 <th style="text-align: right;">Montante Bruto</th>
                 <th style="text-align: right;">(-) Abatimentos</th>
                 <th style="text-align: right;">Montante Líquido</th>
@@ -1226,36 +1326,45 @@ export class BprPdfService {
               </tr>
             </thead>
             <tbody>
-              <tr>
-                <td><strong>Estratégico (E)</strong></td>
-                <td style="text-align: center;">${formatSplitPctPtBr(summary.layers.E.allocatedPercentage)}</td>
-                <td class="amount-cell">${formatCurrency(summary.layers.E.grossLayerAmount ?? summary.layers.E.totalLayerAmount)}</td>
-                <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.E.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.E.additionalDeductedFromLayer || 0))}</td>
-                <td class="amount-cell">${formatCurrency(summary.layers.E.totalLayerAmount)}</td>
-                <td style="text-align: center;">${summary.layers.E.eligibleCount} favorecido(s)</td>
-                <td class="amount-cell" style="color: #1d4ed8;">${formatCurrency(summary.layers.E.amountPerEligible)}</td>
-                <td class="amount-cell" style="color: #0369a1;">${(summary.layers.E.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.E.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.E.bprMultipleOfMonthlyAvg)})` : '—'}</td>
-              </tr>
-              <tr>
-                <td><strong>Tático (T)</strong></td>
-                <td style="text-align: center;">${formatSplitPctPtBr(summary.layers.T.allocatedPercentage)}</td>
-                <td class="amount-cell">${formatCurrency(summary.layers.T.grossLayerAmount ?? summary.layers.T.totalLayerAmount)}</td>
-                <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.T.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.T.additionalDeductedFromLayer || 0))}</td>
-                <td class="amount-cell">${formatCurrency(summary.layers.T.totalLayerAmount)}</td>
-                <td style="text-align: center;">${summary.layers.T.eligibleCount} favorecido(s)</td>
-                <td class="amount-cell" style="color: #4338ca;">${formatCurrency(summary.layers.T.amountPerEligible)}</td>
-                <td class="amount-cell" style="color: #0369a1;">${(summary.layers.T.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.T.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.T.bprMultipleOfMonthlyAvg)})` : '—'}</td>
-              </tr>
-              <tr>
-                <td><strong>Operacional (O)</strong></td>
-                <td style="text-align: center;">${formatSplitPctPtBr(summary.layers.O.allocatedPercentage)}</td>
-                <td class="amount-cell">${formatCurrency(summary.layers.O.grossLayerAmount ?? summary.layers.O.totalLayerAmount)}</td>
-                <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.O.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.O.additionalDeductedFromLayer || 0))}</td>
-                <td class="amount-cell">${formatCurrency(summary.layers.O.totalLayerAmount)}</td>
-                <td style="text-align: center;">${summary.layers.O.eligibleCount > 0 && opPjHtmlCount + opCltHtmlCount > 0 ? `${summary.layers.O.eligibleCount} fav. (${opPjHtmlCount} PJ · ${opCltHtmlCount} CLT)` : `${summary.layers.O.eligibleCount} favorecido(s)`}</td>
-                <td class="amount-cell" style="color: #047857;">${formatCurrency(summary.layers.O.amountPerEligible)}</td>
-                <td class="amount-cell" style="color: #0369a1;">${(summary.layers.O.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.O.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.O.bprMultipleOfMonthlyAvg)})` : '—'}</td>
-              </tr>
+              ${(() => {
+                const rd = resolveScenarioRealLayerDistribution(summary.candidates, summary.layers);
+                const fmtRealDiffHtml = (k: BprCamada) =>
+                  Math.abs(rd.amounts[k] - summary.layers[k].totalLayerAmount) >= 0.01
+                    ? `<div style="font-size: 8.5px; color: #0369a1; font-weight: 700;">Real: ${formatCurrency(rd.amounts[k])}</div>`
+                    : '';
+                return `
+                  <tr>
+                    <td><strong>Estratégico (E)</strong></td>
+                    <td style="text-align: center;">${formatSplitPctPtBr(rd.percentages.E)}</td>
+                    <td class="amount-cell">${formatCurrency(summary.layers.E.grossLayerAmount ?? summary.layers.E.totalLayerAmount)}</td>
+                    <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.E.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.E.additionalDeductedFromLayer || 0))}</td>
+                    <td class="amount-cell">${formatCurrency(summary.layers.E.totalLayerAmount)}${fmtRealDiffHtml('E')}</td>
+                    <td style="text-align: center;">${summary.layers.E.eligibleCount} favorecido(s)</td>
+                    <td class="amount-cell" style="color: #1d4ed8;">${formatCurrency(summary.layers.E.amountPerEligible)}</td>
+                    <td class="amount-cell" style="color: #0369a1;">${(summary.layers.E.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.E.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.E.bprMultipleOfMonthlyAvg)})` : '—'}</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Tático (T)</strong></td>
+                    <td style="text-align: center;">${formatSplitPctPtBr(rd.percentages.T)}</td>
+                    <td class="amount-cell">${formatCurrency(summary.layers.T.grossLayerAmount ?? summary.layers.T.totalLayerAmount)}</td>
+                    <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.T.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.T.additionalDeductedFromLayer || 0))}</td>
+                    <td class="amount-cell">${formatCurrency(summary.layers.T.totalLayerAmount)}${fmtRealDiffHtml('T')}</td>
+                    <td style="text-align: center;">${summary.layers.T.eligibleCount} favorecido(s)</td>
+                    <td class="amount-cell" style="color: #4338ca;">${formatCurrency(summary.layers.T.amountPerEligible)}</td>
+                    <td class="amount-cell" style="color: #0369a1;">${(summary.layers.T.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.T.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.T.bprMultipleOfMonthlyAvg)})` : '—'}</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Operacional (O)</strong></td>
+                    <td style="text-align: center;">${formatSplitPctPtBr(rd.percentages.O)}</td>
+                    <td class="amount-cell">${formatCurrency(summary.layers.O.grossLayerAmount ?? summary.layers.O.totalLayerAmount)}</td>
+                    <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.O.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.O.additionalDeductedFromLayer || 0))}</td>
+                    <td class="amount-cell">${formatCurrency(summary.layers.O.totalLayerAmount)}${fmtRealDiffHtml('O')}</td>
+                    <td style="text-align: center;">${summary.layers.O.eligibleCount > 0 && opPjHtmlCount + opCltHtmlCount > 0 ? `${summary.layers.O.eligibleCount} fav. (${opPjHtmlCount} PJ · ${opCltHtmlCount} CLT)` : `${summary.layers.O.eligibleCount} favorecido(s)`}</td>
+                    <td class="amount-cell" style="color: #047857;">${formatCurrency(summary.layers.O.amountPerEligible)}</td>
+                    <td class="amount-cell" style="color: #0369a1;">${(summary.layers.O.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.O.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.O.bprMultipleOfMonthlyAvg)})` : '—'}</td>
+                  </tr>
+                `;
+              })()}
             </tbody>
           </table>
           ${(summary.totalAdditionalAmount || 0) > 0 ? `
@@ -1647,16 +1756,18 @@ export class BprPdfService {
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(71, 85, 105);
     const subtitleParts = [`ANÁLISE COMPARATIVA DE VALORES POR FAVORECIDO • ${scenarios.length} CENÁRIOS SELECIONADOS`];
+    const refTagText = refScenario?.isBaseline ? '[REFERÊNCIA OFICIAL]' : '[REFERÊNCIA]';
     if (hasMultiScenarios && refScenario) {
-      subtitleParts.push(`REFERÊNCIA: ${refScenario.name.toUpperCase()}`);
+      subtitleParts.push(`${refScenario.isBaseline ? 'REFERÊNCIA OFICIAL' : 'REFERÊNCIA'}: ${refScenario.name.toUpperCase()}`);
     }
     doc.text(subtitleParts.join(' • '), 14, 21);
 
-    // Tabela 1: Resumo dos Cenários (diferenças inline em relação à referência)
+    // Tabela 1: Resumo dos Cenários (diferenças inline em relação à referência + participação real E / T / O)
     const scSummaryRows = scenarios.map((s, idx) => {
       const isRef = s.id === effectiveRefId;
-      const baseTitle = `#${idx + 1} - ${s.name}${isRef && hasMultiScenarios ? ' [REFERÊNCIA]' : ''}`;
+      const baseTitle = `#${idx + 1} - ${s.name}${isRef && hasMultiScenarios ? ` ${refTagText}` : ''}`;
       const titleCell = s.criteriaDescription ? `${baseTitle}\n${s.criteriaDescription}` : baseTitle;
+      const realDist = resolveScenarioRealLayerDistribution(s.candidatesSnapshot, s.summary?.layers);
 
       let poolCell = formatCurrency(s.summary.totalPoolAmount);
       let distCell = formatCurrency(s.summary.totalDistributedAmount);
@@ -1667,6 +1778,10 @@ export class BprPdfService {
         eligCell += `\n${formatInlineCountDiff(s.summary.totalEligible, refScenario.summary.totalEligible, 'fav.').text}`;
       }
 
+      const layerBaseAndRealCell =
+        `E: ${formatCurrency(s.summary.amountPerE)} | T: ${formatCurrency(s.summary.amountPerT)} | O: ${formatCurrency(s.summary.amountPerO)}\n` +
+        `Real: E ${formatSplitPctPtBr(realDist.percentages.E)} | T ${formatSplitPctPtBr(realDist.percentages.T)} | O ${formatSplitPctPtBr(realDist.percentages.O)}`;
+
       return [
         titleCell,
         formatDatePtBr(s.studyDate),
@@ -1674,7 +1789,7 @@ export class BprPdfService {
         poolCell,
         distCell,
         eligCell,
-        `E: ${formatCurrency(s.summary.amountPerE)} | T: ${formatCurrency(s.summary.amountPerT)} | O: ${formatCurrency(s.summary.amountPerO)}`,
+        layerBaseAndRealCell,
         formatScenarioWeightLine(s, weightsByScenarioId?.[s.id])
       ];
     });
@@ -1710,7 +1825,7 @@ export class BprPdfService {
         'Grupo de Montante Específico (Exclusivo)',
         ...scenarios.map((s, idx) =>
           s.id === effectiveRefId && hasMultiScenarios
-            ? `#${idx + 1} · ${s.name}\n[REFERÊNCIA]`
+            ? `#${idx + 1} · ${s.name}\n${refTagText}`
             : `#${idx + 1} · ${s.name}`
         ),
       ];
@@ -1812,7 +1927,7 @@ export class BprPdfService {
       'Camada',
       ...scenarios.map(s =>
         s.id === effectiveRefId && hasMultiScenarios
-          ? `${s.name}\n[REFERÊNCIA]`
+          ? `${s.name}\n${refTagText}`
           : s.name
       ),
     ];
@@ -1988,7 +2103,7 @@ export class BprPdfService {
         </div>
 
         <h1 class="title">Comparativo de Cenários BPR</h1>
-        <div class="subtitle">Análise Comparativa de Impacto Financeiro por Favorecido • ${scenarios.length} Cenários${hasMultiScenarios && refScenario ? ` • Referência: ${escapeHtml(refScenario.name)}` : ''}</div>
+        <div class="subtitle">Análise Comparativa de Impacto Financeiro por Favorecido • ${scenarios.length} Cenários${hasMultiScenarios && refScenario ? ` • ${refScenario.isBaseline ? 'Referência Oficial' : 'Referência'}: ${escapeHtml(refScenario.name)}` : ''}</div>
 
         <table style="margin-bottom: 20px;">
           <thead>
@@ -1999,48 +2114,72 @@ export class BprPdfService {
               <th style="text-align: right;">Montante Total</th>
               <th style="text-align: right;">Total Rateado</th>
               <th style="text-align: center;">Elegíveis</th>
+              <th style="text-align: right;">Partic. Real (E / T / O)</th>
               <th style="text-align: right;">Peso BPR / Média Mensal (E / T / O / Geral)</th>
             </tr>
           </thead>
           <tbody>
-            ${scenarios.map(s => {
-              const isRef = s.id === effectiveRefId;
-              const rowBg = isRef && hasMultiScenarios ? 'background: #fffbeb;' : '';
-              const poolDiff = hasMultiScenarios && refScenario && !isRef
-                ? formatInlineCurrencyDiff(s.summary.totalPoolAmount, refScenario.summary.totalPoolAmount)
+            ${(() => {
+              const refRealDist = refScenario
+                ? resolveScenarioRealLayerDistribution(refScenario.candidatesSnapshot, refScenario.summary?.layers)
                 : null;
-              const distDiff = hasMultiScenarios && refScenario && !isRef
-                ? formatInlineCurrencyDiff(s.summary.totalDistributedAmount, refScenario.summary.totalDistributedAmount)
-                : null;
-              const eligDiff = hasMultiScenarios && refScenario && !isRef
-                ? formatInlineCountDiff(s.summary.totalEligible, refScenario.summary.totalEligible, 'fav.')
-                : null;
+              return scenarios.map(s => {
+                const isRef = s.id === effectiveRefId;
+                const rowBg = isRef && hasMultiScenarios ? 'background: #fffbeb;' : '';
+                const realDist = resolveScenarioRealLayerDistribution(s.candidatesSnapshot, s.summary?.layers);
+                const poolDiff = hasMultiScenarios && refScenario && !isRef
+                  ? formatInlineCurrencyDiff(s.summary.totalPoolAmount, refScenario.summary.totalPoolAmount)
+                  : null;
+                const distDiff = hasMultiScenarios && refScenario && !isRef
+                  ? formatInlineCurrencyDiff(s.summary.totalDistributedAmount, refScenario.summary.totalDistributedAmount)
+                  : null;
+                const eligDiff = hasMultiScenarios && refScenario && !isRef
+                  ? formatInlineCountDiff(s.summary.totalEligible, refScenario.summary.totalEligible, 'fav.')
+                  : null;
 
-              return `
-                <tr style="${rowBg}">
-                  <td style="${rowBg} white-space: normal; word-break: break-word; overflow-wrap: anywhere;">
-                    <strong>${escapeHtml(s.name)}</strong>
-                    ${isRef && hasMultiScenarios ? '<span class="ref-badge">★ Referência</span>' : ''}
-                    ${s.criteriaDescription ? `<div style="font-size: 9px; color: #475569; margin-top: 3px; white-space: pre-wrap;">${escapeHtml(s.criteriaDescription)}</div>` : ''}
-                  </td>
-                  <td style="${rowBg}">${formatDatePtBr(s.studyDate)}</td>
-                  <td style="${rowBg}">${escapeHtml(resolveCycleSemesterLabel(s.config, 'short'))} / ${s.config.year}</td>
-                  <td class="amount" style="${rowBg}">
-                    <div>${formatCurrency(s.summary.totalPoolAmount)}</div>
-                    ${poolDiff ? `<div class="inline-diff" style="color: ${toneColor(poolDiff.tone)};">${escapeHtml(poolDiff.text)}</div>` : ''}
-                  </td>
-                  <td class="amount" style="${rowBg} color: #047857;">
-                    <div>${formatCurrency(s.summary.totalDistributedAmount)}</div>
-                    ${distDiff ? `<div class="inline-diff" style="color: ${toneColor(distDiff.tone)};">${escapeHtml(distDiff.text)}</div>` : ''}
-                  </td>
-                  <td style="${rowBg} text-align: center;">
-                    <div>${s.summary.totalEligible}</div>
-                    ${eligDiff ? `<div class="inline-diff" style="color: ${toneColor(eligDiff.tone)};">${escapeHtml(eligDiff.text)}</div>` : ''}
-                  </td>
-                  <td class="amount" style="${rowBg} color: #0369a1; font-size: 9px;">${escapeHtml(formatScenarioWeightLine(s, weightsByScenarioId?.[s.id]))}</td>
-                </tr>
-              `;
-            }).join('')}
+                let realPctDiffLine = '';
+                if (hasMultiScenarios && refRealDist && !isRef && realDist.totalAmount > 0 && refRealDist.totalAmount > 0) {
+                  const fmtPp = (k: BprCamada) => {
+                    const d = Number((realDist.percentages[k] - refRealDist.percentages[k]).toFixed(1));
+                    if (Math.abs(d) < 0.05) return `${k} 0,0`;
+                    return `${k} ${d > 0 ? '+' : ''}${d.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`;
+                  };
+                  const allZero = (['E', 'T', 'O'] as BprCamada[]).every(
+                    k => Math.abs(realDist.percentages[k] - refRealDist.percentages[k]) < 0.05
+                  );
+                  realPctDiffLine = allZero ? '= ref.' : `${fmtPp('E')} · ${fmtPp('T')} · ${fmtPp('O')} p.p.`;
+                }
+
+                return `
+                  <tr style="${rowBg}">
+                    <td style="${rowBg} white-space: normal; word-break: break-word; overflow-wrap: anywhere;">
+                      <strong>${escapeHtml(s.name)}</strong>
+                      ${isRef && hasMultiScenarios ? `<span class="ref-badge">${s.isBaseline ? '★ Referência Oficial' : '★ Referência'}</span>` : ''}
+                      ${s.criteriaDescription ? `<div style="font-size: 9px; color: #475569; margin-top: 3px; white-space: pre-wrap;">${escapeHtml(s.criteriaDescription)}</div>` : ''}
+                    </td>
+                    <td style="${rowBg}">${formatDatePtBr(s.studyDate)}</td>
+                    <td style="${rowBg}">${escapeHtml(resolveCycleSemesterLabel(s.config, 'short'))} / ${s.config.year}</td>
+                    <td class="amount" style="${rowBg}">
+                      <div>${formatCurrency(s.summary.totalPoolAmount)}</div>
+                      ${poolDiff ? `<div class="inline-diff" style="color: ${toneColor(poolDiff.tone)};">${escapeHtml(poolDiff.text)}</div>` : ''}
+                    </td>
+                    <td class="amount" style="${rowBg} color: #047857;">
+                      <div>${formatCurrency(s.summary.totalDistributedAmount)}</div>
+                      ${distDiff ? `<div class="inline-diff" style="color: ${toneColor(distDiff.tone)};">${escapeHtml(distDiff.text)}</div>` : ''}
+                    </td>
+                    <td style="${rowBg} text-align: center;">
+                      <div>${s.summary.totalEligible}</div>
+                      ${eligDiff ? `<div class="inline-diff" style="color: ${toneColor(eligDiff.tone)};">${escapeHtml(eligDiff.text)}</div>` : ''}
+                    </td>
+                    <td class="amount" style="${rowBg} font-size: 9px; color: #1e293b;">
+                      <div>E ${formatSplitPctPtBr(realDist.percentages.E)} · T ${formatSplitPctPtBr(realDist.percentages.T)} · O ${formatSplitPctPtBr(realDist.percentages.O)}</div>
+                      ${realPctDiffLine ? `<div class="inline-diff" style="color: #64748b;">${escapeHtml(realPctDiffLine)}</div>` : ''}
+                    </td>
+                    <td class="amount" style="${rowBg} color: #0369a1; font-size: 9px;">${escapeHtml(formatScenarioWeightLine(s, weightsByScenarioId?.[s.id]))}</td>
+                  </tr>
+                `;
+              });
+            })().join('')}
           </tbody>
         </table>
 
@@ -2054,7 +2193,7 @@ export class BprPdfService {
                 <th style="background: #0f766e; border-color: #0f766e;">Grupo Específico</th>
                 ${scenarios.map((s, idx) => {
                   const isRef = s.id === effectiveRefId && hasMultiScenarios;
-                  return `<th style="background: ${isRef ? '#b45309' : '#0f766e'}; border-color: ${isRef ? '#b45309' : '#0f766e'}; text-align: right;">#${idx + 1} · ${escapeHtml(s.name)}${isRef ? ' <span class="ref-badge">★ Referência</span>' : ''}</th>`;
+                  return `<th style="background: ${isRef ? '#b45309' : '#0f766e'}; border-color: ${isRef ? '#b45309' : '#0f766e'}; text-align: right;">#${idx + 1} · ${escapeHtml(s.name)}${isRef ? ` <span class="ref-badge">${s.isBaseline ? '★ Referência Oficial' : '★ Referência'}</span>` : ''}</th>`;
                 }).join('')}
               </tr>
             </thead>
@@ -2135,7 +2274,7 @@ export class BprPdfService {
               <th>Camada</th>
               ${scenarios.map(s => {
                 const isRef = s.id === effectiveRefId && hasMultiScenarios;
-                return `<th style="text-align: right; ${isRef ? 'background: #b45309; border-color: #b45309;' : ''}">${escapeHtml(s.name)}${isRef ? ' <span class="ref-badge">★ Referência</span>' : ''}</th>`;
+                return `<th style="text-align: right; ${isRef ? 'background: #b45309; border-color: #b45309;' : ''}">${escapeHtml(s.name)}${isRef ? ` <span class="ref-badge">${s.isBaseline ? '★ Referência Oficial' : '★ Referência'}</span>` : ''}</th>`;
               }).join('')}
             </tr>
           </thead>

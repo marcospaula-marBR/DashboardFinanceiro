@@ -172,6 +172,8 @@ export function BprCockpitModal({
   const [scenarioNameInput, setScenarioNameInput] = useState('');
   const [studyDateInput, setStudyDateInput] = useState(() => new Date().toISOString().slice(0, 10));
   const [criteriaDescriptionInput, setCriteriaDescriptionInput] = useState('');
+  const [saveAsBaselineInput, setSaveAsBaselineInput] = useState(false);
+  const [updatingBaselineId, setUpdatingBaselineId] = useState<string | null>(null);
 
   // Busca e Seleção na Central de Cenários
   const [scenarioSearchQuery, setScenarioSearchQuery] = useState('');
@@ -976,15 +978,17 @@ export function BprCockpitModal({
     setScenarioNameInput(`Cenário BPR ${cycleLabel} ${config.year}${suffix}`);
     setStudyDateInput(new Date().toISOString().slice(0, 10));
     setCriteriaDescriptionInput(generateCurrentCriteriaSummary());
+    setSaveAsBaselineInput(false);
     setIsSaveScenarioModalOpen(true);
   };
 
-  // Resumo Dinâmico dos Critérios Ativos
+  // Resumo Dinâmico dos Critérios Ativos (reflete percentuais e valores reais atualizados no cenário)
   const generateCurrentCriteriaSummary = () => {
     const cycleLabel = BprService.resolveReferenceSemesterLabel(config, 'long');
-    const splitDesc = config.splitMode === 'amount' && config.tierAmounts
-      ? `Rateio por Valor R$: Estratégico R$ ${config.tierAmounts.E.toLocaleString('pt-BR')}, Tático R$ ${config.tierAmounts.T.toLocaleString('pt-BR')}, Operacional R$ ${config.tierAmounts.O.toLocaleString('pt-BR')}`
-      : `Rateio Percentual: Estratégico ${formatSplitPct(config.tierSplits.E)}, Tático ${formatSplitPct(config.tierSplits.T)}, Operacional ${formatSplitPct(config.tierSplits.O)}`;
+    const realE = summary.layers.E.realDistributedAmount ?? summary.layers.E.totalLayerAmount;
+    const realT = summary.layers.T.realDistributedAmount ?? summary.layers.T.totalLayerAmount;
+    const realO = summary.layers.O.realDistributedAmount ?? summary.layers.O.totalLayerAmount;
+    const splitDesc = `Participação Real: Estratégico ${formatSplitPct(summary.layers.E.allocatedPercentage)} (${formatCurrency(realE)}), Tático ${formatSplitPct(summary.layers.T.allocatedPercentage)} (${formatCurrency(realT)}), Operacional ${formatSplitPct(summary.layers.O.allocatedPercentage)} (${formatCurrency(realO)})`;
     const glosaDesc = config.allowGlosados
       ? `Glosados incluídos (${config.selectedGlosadosExceptions.length} exceções)`
       : 'Glosados desclassificados';
@@ -1011,6 +1015,7 @@ export function BprCockpitModal({
     setScenarioNameInput(defaultName);
     setStudyDateInput(new Date().toISOString().slice(0, 10));
     setCriteriaDescriptionInput(generateCurrentCriteriaSummary());
+    setSaveAsBaselineInput(false);
     setIsSaveScenarioModalOpen(true);
   };
 
@@ -1019,12 +1024,15 @@ export function BprCockpitModal({
     if (isSavingScenario || !scenarioNameInput.trim()) return;
     setIsSavingScenario(true);
 
+    const nowIso = new Date().toISOString();
     const newScenario: BprSavedScenario = BprService.compactScenarioForStorage({
       id: `bpr-scen-${Date.now()}`,
       name: scenarioNameInput.trim(),
-      studyDate: studyDateInput || new Date().toISOString().slice(0, 10),
+      studyDate: studyDateInput || nowIso.slice(0, 10),
       criteriaDescription: criteriaDescriptionInput.trim() || generateCurrentCriteriaSummary(),
-      createdAt: new Date().toISOString(),
+      isBaseline: saveAsBaselineInput,
+      createdAt: nowIso,
+      updatedAt: nowIso,
       config: JSON.parse(JSON.stringify(config)),
       summary: {
         totalPoolAmount: summary.totalPoolAmount,
@@ -1054,7 +1062,12 @@ export function BprCockpitModal({
     });
 
     // Atualiza imediatamente em tela e fecha o modal para resposta instantânea
-    setSavedScenarios(prev => [newScenario, ...prev.filter(s => s.id !== newScenario.id)].slice(0, 50));
+    setSavedScenarios(prev => {
+      const next = [newScenario, ...prev.filter(s => s.id !== newScenario.id)].slice(0, 50);
+      return saveAsBaselineInput
+        ? BprService.applyBaselineFlagForCycle(next, newScenario.id, true, nowIso)
+        : next;
+    });
     setIsSaveScenarioModalOpen(false);
     setSaveSuccessToast(`Cenário "${newScenario.name}" salvo! Sincronizando na nuvem...`);
 
@@ -1088,6 +1101,25 @@ export function BprCockpitModal({
     } finally {
       setIsSavingScenario(false);
       setTimeout(() => setSaveSuccessToast(null), 4000);
+    }
+  };
+
+  // Alternar marcador persistido de Referência Oficial do Ciclo (isBaseline)
+  const handleToggleScenarioBaseline = async (scenario: BprSavedScenario) => {
+    const nextBaseline = !scenario.isBaseline;
+    setUpdatingBaselineId(scenario.id);
+    setSavedScenarios(prev => BprService.applyBaselineFlagForCycle(prev, scenario.id, nextBaseline));
+    if (nextBaseline && selectedScenarioIdsForCompare.includes(scenario.id)) {
+      setReferenceScenarioId(scenario.id);
+    } else if (!nextBaseline && referenceScenarioId === scenario.id) {
+      setReferenceScenarioId(null);
+    }
+
+    try {
+      const res = await BprService.setScenarioBaselineAsync(scenario.id, nextBaseline);
+      setSavedScenarios(res.scenarios);
+    } finally {
+      setUpdatingBaselineId(null);
     }
   };
 
@@ -2033,6 +2065,12 @@ export function BprCockpitModal({
                         <span>Equivalente em R$:</span>
                         <span className="font-mono">{formatCurrency(summary.layers.E.totalLayerAmount)}</span>
                       </div>
+                      {(Math.abs(summary.layers.E.allocatedPercentage - config.tierSplits.E) >= 0.1 || Math.abs((summary.layers.E.realDistributedAmount ?? summary.layers.E.totalLayerAmount) - summary.layers.E.totalLayerAmount) >= 0.01) && (
+                        <div className="flex justify-between items-center text-[10.5px] font-bold text-blue-800 pt-0.5 border-t border-blue-200/60">
+                          <span>Real no cenário ({formatSplitPct(summary.layers.E.allocatedPercentage)}):</span>
+                          <span className="font-mono">{formatCurrency(summary.layers.E.realDistributedAmount ?? summary.layers.E.totalLayerAmount)}</span>
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -2116,6 +2154,12 @@ export function BprCockpitModal({
                         <span>Equivalente em R$:</span>
                         <span className="font-mono">{formatCurrency(summary.layers.T.totalLayerAmount)}</span>
                       </div>
+                      {(Math.abs(summary.layers.T.allocatedPercentage - config.tierSplits.T) >= 0.1 || Math.abs((summary.layers.T.realDistributedAmount ?? summary.layers.T.totalLayerAmount) - summary.layers.T.totalLayerAmount) >= 0.01) && (
+                        <div className="flex justify-between items-center text-[10.5px] font-bold text-indigo-800 pt-0.5 border-t border-indigo-200/60">
+                          <span>Real no cenário ({formatSplitPct(summary.layers.T.allocatedPercentage)}):</span>
+                          <span className="font-mono">{formatCurrency(summary.layers.T.realDistributedAmount ?? summary.layers.T.totalLayerAmount)}</span>
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -2205,6 +2249,12 @@ export function BprCockpitModal({
                         <span>Equivalente em R$:</span>
                         <span className="font-mono">{formatCurrency(summary.layers.O.totalLayerAmount)}</span>
                       </div>
+                      {(Math.abs(summary.layers.O.allocatedPercentage - config.tierSplits.O) >= 0.1 || Math.abs((summary.layers.O.realDistributedAmount ?? summary.layers.O.totalLayerAmount) - summary.layers.O.totalLayerAmount) >= 0.01) && (
+                        <div className="flex justify-between items-center text-[10.5px] font-bold text-emerald-800 pt-0.5 border-t border-emerald-200/60">
+                          <span>Real no cenário ({formatSplitPct(summary.layers.O.allocatedPercentage)}):</span>
+                          <span className="font-mono">{formatCurrency(summary.layers.O.realDistributedAmount ?? summary.layers.O.totalLayerAmount)}</span>
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -2458,12 +2508,26 @@ export function BprCockpitModal({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {/* Estratégico */}
                 <div className="bg-gradient-to-br from-blue-50 to-white border border-blue-200 rounded-2xl p-5 space-y-2.5 shadow-sm">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black uppercase text-blue-600 tracking-wider">Estratégico ({formatSplitPct(config.tierSplits.E)})</span>
-                    <span className="w-7 h-7 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center text-sm font-black">E</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-xs font-black uppercase text-blue-600 tracking-wider block">
+                        Estratégico ({formatSplitPct(summary.layers.E.allocatedPercentage)})
+                      </span>
+                      {summary.layers.E.configuredPercentage !== undefined && Math.abs(summary.layers.E.allocatedPercentage - summary.layers.E.configuredPercentage) >= 0.1 && (
+                        <span className="text-[10px] font-bold text-blue-700/80 block">
+                          Config. {formatSplitPct(summary.layers.E.configuredPercentage)} → Real {formatSplitPct(summary.layers.E.allocatedPercentage)}
+                        </span>
+                      )}
+                    </div>
+                    <span className="w-7 h-7 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center text-sm font-black shrink-0">E</span>
                   </div>
                   <div>
                     <div className="text-xl font-black text-slate-900 font-mono">{formatCurrency(summary.layers.E.totalLayerAmount)}</div>
+                    {Math.abs((summary.layers.E.realDistributedAmount ?? summary.layers.E.totalLayerAmount) - summary.layers.E.totalLayerAmount) >= 0.01 && (
+                      <div className="text-[11px] font-bold text-sky-800 bg-sky-50 border border-sky-200/80 rounded-md px-1.5 py-0.5 mt-1 font-mono">
+                        Real total na camada: {formatCurrency(summary.layers.E.realDistributedAmount || 0)}
+                      </div>
+                    )}
                     {((summary.layers.E.additionalDeductedFromLayer || 0) > 0 || (summary.layers.E.dedicatedGroupsDeductedFromLayer || 0) > 0) && (
                       <div className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200/70 rounded-md px-1.5 py-0.5 mt-1 font-mono">
                         Bruto: {formatCurrency(summary.layers.E.grossLayerAmount || 0)}
@@ -2493,12 +2557,26 @@ export function BprCockpitModal({
 
                 {/* Tático */}
                 <div className="bg-gradient-to-br from-indigo-50 to-white border border-indigo-200 rounded-2xl p-5 space-y-2.5 shadow-sm">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black uppercase text-indigo-600 tracking-wider">Tático ({formatSplitPct(config.tierSplits.T)})</span>
-                    <span className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-600 flex items-center justify-center text-sm font-black">T</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-xs font-black uppercase text-indigo-600 tracking-wider block">
+                        Tático ({formatSplitPct(summary.layers.T.allocatedPercentage)})
+                      </span>
+                      {summary.layers.T.configuredPercentage !== undefined && Math.abs(summary.layers.T.allocatedPercentage - summary.layers.T.configuredPercentage) >= 0.1 && (
+                        <span className="text-[10px] font-bold text-indigo-700/80 block">
+                          Config. {formatSplitPct(summary.layers.T.configuredPercentage)} → Real {formatSplitPct(summary.layers.T.allocatedPercentage)}
+                        </span>
+                      )}
+                    </div>
+                    <span className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-600 flex items-center justify-center text-sm font-black shrink-0">T</span>
                   </div>
                   <div>
                     <div className="text-xl font-black text-slate-900 font-mono">{formatCurrency(summary.layers.T.totalLayerAmount)}</div>
+                    {Math.abs((summary.layers.T.realDistributedAmount ?? summary.layers.T.totalLayerAmount) - summary.layers.T.totalLayerAmount) >= 0.01 && (
+                      <div className="text-[11px] font-bold text-sky-800 bg-sky-50 border border-sky-200/80 rounded-md px-1.5 py-0.5 mt-1 font-mono">
+                        Real total na camada: {formatCurrency(summary.layers.T.realDistributedAmount || 0)}
+                      </div>
+                    )}
                     {((summary.layers.T.additionalDeductedFromLayer || 0) > 0 || (summary.layers.T.dedicatedGroupsDeductedFromLayer || 0) > 0) && (
                       <div className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200/70 rounded-md px-1.5 py-0.5 mt-1 font-mono">
                         Bruto: {formatCurrency(summary.layers.T.grossLayerAmount || 0)}
@@ -2536,11 +2614,25 @@ export function BprCockpitModal({
                   return (
                     <div className="bg-gradient-to-br from-emerald-50 to-white border border-emerald-200 rounded-2xl p-5 space-y-2.5 shadow-sm">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-black uppercase text-emerald-700 tracking-wider">Operacional ({formatSplitPct(config.tierSplits.O)})</span>
+                        <div className="min-w-0">
+                          <span className="text-xs font-black uppercase text-emerald-700 tracking-wider block">
+                            Operacional ({formatSplitPct(summary.layers.O.allocatedPercentage)})
+                          </span>
+                          {summary.layers.O.configuredPercentage !== undefined && Math.abs(summary.layers.O.allocatedPercentage - summary.layers.O.configuredPercentage) >= 0.1 && (
+                            <span className="text-[10px] font-bold text-emerald-700/80 block">
+                              Config. {formatSplitPct(summary.layers.O.configuredPercentage)} → Real {formatSplitPct(summary.layers.O.allocatedPercentage)}
+                            </span>
+                          )}
+                        </div>
                         <span className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center text-sm font-black shrink-0">O</span>
                       </div>
                       <div>
                         <div className="text-xl font-black text-slate-900 font-mono">{formatCurrency(summary.layers.O.totalLayerAmount)}</div>
+                        {Math.abs((summary.layers.O.realDistributedAmount ?? summary.layers.O.totalLayerAmount) - summary.layers.O.totalLayerAmount) >= 0.01 && (
+                          <div className="text-[11px] font-bold text-sky-800 bg-sky-50 border border-sky-200/80 rounded-md px-1.5 py-0.5 mt-1 font-mono">
+                            Real total na camada: {formatCurrency(summary.layers.O.realDistributedAmount || 0)}
+                          </div>
+                        )}
                         {((summary.layers.O.additionalDeductedFromLayer || 0) > 0 || (summary.layers.O.dedicatedGroupsDeductedFromLayer || 0) > 0) && (
                           <div className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200/70 rounded-md px-1.5 py-0.5 mt-1 font-mono">
                             Bruto: {formatCurrency(summary.layers.O.grossLayerAmount || 0)}
@@ -4108,6 +4200,25 @@ export function BprCockpitModal({
                 />
               </div>
 
+              {/* Opção de Marcar como Referência Oficial do Ciclo */}
+              <label className="flex items-center gap-3 p-3.5 rounded-2xl border border-amber-200 bg-amber-50/70 hover:bg-amber-50 cursor-pointer transition-colors min-h-[44px]">
+                <input
+                  type="checkbox"
+                  checked={saveAsBaselineInput}
+                  onChange={e => setSaveAsBaselineInput(e.target.checked)}
+                  className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 border-amber-300 cursor-pointer shrink-0"
+                />
+                <div className="min-w-0">
+                  <span className="text-xs font-black text-amber-900 uppercase tracking-wider flex items-center gap-1.5">
+                    <Star size={13} className="fill-amber-500 text-amber-600 shrink-0" />
+                    <span>Definir como Referência Oficial deste ciclo</span>
+                  </span>
+                  <span className="text-[11px] text-amber-800/80 block mt-0.5">
+                    Este cenário será pré-selecionado automaticamente como base ao abrir comparativos futuros de {BprService.resolveReferenceSemesterLabel(config, 'short')} / {config.year}.
+                  </span>
+                </div>
+              </label>
+
               {/* Resumo do Snapshot que será Congelado */}
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2 text-xs">
                 <span className="font-bold text-slate-500 uppercase tracking-wider block">Valores que serão congelados neste snapshot:</span>
@@ -4128,6 +4239,12 @@ export function BprCockpitModal({
                     <span className="text-slate-400 block text-[10px] uppercase">Resíduo</span>
                     <strong className="text-amber-700 font-bold text-sm">{formatCurrency(summary.residualAmount)}</strong>
                   </div>
+                </div>
+                <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-bold text-slate-500 uppercase">Participação Real (E / T / O):</span>
+                  <span className="font-mono font-black text-slate-800">
+                    E {formatSplitPct(summary.layers.E.allocatedPercentage)} · T {formatSplitPct(summary.layers.T.allocatedPercentage)} · O {formatSplitPct(summary.layers.O.allocatedPercentage)}
+                  </span>
                 </div>
               </div>
             </div>
@@ -4257,16 +4374,20 @@ export function BprCockpitModal({
                   const isSelectedForCompare = selectedScenarioIdsForCompare.includes(scenario.id);
                   const isRefScenario = isSelectedForCompare && effectiveReferenceScenarioId === scenario.id;
                   const cycleName = BprService.resolveReferenceSemesterLabel(scenario.config, 'long');
+                  const realDist = BprService.computeRealLayerDistribution(scenario.candidatesSnapshot, scenario.summary?.layers);
+                  const isUpdatingBaseline = updatingBaselineId === scenario.id;
 
                   return (
                     <div 
                       key={scenario.id}
                       className={`bg-white border rounded-2xl p-4 sm:p-5 shadow-sm transition-all space-y-3 ${
-                        isRefScenario
+                        scenario.isBaseline
                           ? 'border-amber-400 ring-2 ring-amber-400/20'
-                          : isSelectedForCompare
-                            ? 'border-indigo-400 ring-2 ring-indigo-500/10'
-                            : 'border-slate-200 hover:border-slate-300'
+                          : isRefScenario
+                            ? 'border-amber-300 ring-2 ring-amber-300/20'
+                            : isSelectedForCompare
+                              ? 'border-indigo-400 ring-2 ring-indigo-500/10'
+                              : 'border-slate-200 hover:border-slate-300'
                       }`}
                     >
                       {/* Linha Superior: Checkbox + Título + Badges */}
@@ -4291,17 +4412,25 @@ export function BprCockpitModal({
                                   ? 'bg-amber-100 text-amber-900 border-amber-400 shadow-xs'
                                   : 'bg-slate-50 hover:bg-amber-50 text-slate-500 hover:text-amber-800 border-slate-200 hover:border-amber-300'
                               }`}
-                              title="Marcar este cenário como referência base do comparativo"
+                              title="Marcar este cenário como referência ativa no comparativo"
                             >
                               <Star size={11} className={isRefScenario ? 'fill-amber-500 text-amber-600' : 'text-slate-400'} />
-                              <span>{isRefScenario ? 'Referência' : 'Ref.'}</span>
+                              <span>{isRefScenario ? 'Ref. Ativa' : 'Comparar Ref.'}</span>
                             </button>
                           </div>
 
                           <div className="min-w-0 flex-1">
-                            <h4 className="text-base font-black text-slate-900 leading-snug break-words whitespace-normal">
-                              {scenario.name}
-                            </h4>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h4 className="text-base font-black text-slate-900 leading-snug break-words whitespace-normal">
+                                {scenario.name}
+                              </h4>
+                              {scenario.isBaseline && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black uppercase tracking-wider shadow-xs">
+                                  <Star size={10} className="fill-white text-white" />
+                                  <span>Referência Oficial ({BprService.resolveReferenceSemesterLabel(scenario.config, 'short')}/{scenario.config.year})</span>
+                                </span>
+                              )}
+                            </div>
                             <div className="flex flex-wrap items-center gap-2 mt-1">
                               <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-700 border border-amber-200 text-[11px] font-bold px-2 py-0.5 rounded-md">
                                 <Calendar size={12} />
@@ -4317,8 +4446,23 @@ export function BprCockpitModal({
                           </div>
                         </div>
 
-                        {/* Botões Rápidos de Impressão, Download e Ação */}
+                        {/* Botões Rápidos de Baseline Oficial, Impressão, Download e Ação */}
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isUpdatingBaseline}
+                            onClick={() => handleToggleScenarioBaseline(scenario)}
+                            className={`flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-black transition-all shadow-xs active:scale-95 cursor-pointer min-h-[32px] border ${
+                              scenario.isBaseline
+                                ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600'
+                                : 'bg-white hover:bg-amber-50 text-slate-600 hover:text-amber-800 border-slate-200 hover:border-amber-300'
+                            }`}
+                            title={scenario.isBaseline ? 'Remover marcação de Referência Oficial deste ciclo' : 'Fixar como Referência Oficial deste ciclo para pré-seleção automática nos comparativos'}
+                          >
+                            <Star size={13} className={scenario.isBaseline ? 'fill-white text-white' : 'text-amber-500'} />
+                            <span>{scenario.isBaseline ? 'Ref. Oficial' : 'Fixar Ref. Oficial'}</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => handleOpenCloneModal(scenario)}
@@ -4410,9 +4554,12 @@ export function BprCockpitModal({
                           <strong className="text-sm font-black text-slate-800">{scenario.summary.totalEligible} favorecidos</strong>
                         </div>
                         <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Valor Base E / T / O</span>
-                          <span className="text-[11px] font-bold text-slate-700 block truncate">
-                            E: {formatCurrency(scenario.summary.amountPerE || 0)} | T: {formatCurrency(scenario.summary.amountPerT || 0)} | O: {formatCurrency(scenario.summary.amountPerO || 0)}
+                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Participação Real (E / T / O)</span>
+                          <span className="text-[11px] font-black text-blue-800 block">
+                            E {formatSplitPct(realDist.percentages.E)} · T {formatSplitPct(realDist.percentages.T)} · O {formatSplitPct(realDist.percentages.O)}
+                          </span>
+                          <span className="text-[10px] font-bold text-slate-500 block mt-0.5">
+                            Méd: {formatCurrency(scenario.summary.amountPerE || 0)} | {formatCurrency(scenario.summary.amountPerT || 0)} | {formatCurrency(scenario.summary.amountPerO || 0)}
                           </span>
                         </div>
                       </div>
@@ -4475,7 +4622,7 @@ export function BprCockpitModal({
                     {scenariosToCompare.length >= 2 && referenceScenario && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black uppercase tracking-wider">
                         <Star size={11} className="fill-amber-500 text-amber-600" />
-                        Referência: {referenceScenario.name}
+                        {referenceScenario.isBaseline ? 'Referência Oficial:' : 'Referência:'} {referenceScenario.name}
                       </span>
                     )}
                   </div>
@@ -4528,11 +4675,17 @@ export function BprCockpitModal({
             {/* Cards de Resumo Lado a Lado dos Cenários Comparados + Resumo Executivo por Camada */}
             <div className="p-4 sm:p-5 border-b border-slate-100 bg-white shrink-0 space-y-4 overflow-y-auto max-h-[44vh] sm:max-h-[46vh]">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {scenariosToCompare.map((sc, idx) => {
+                {(() => {
+                  const refRealDist = referenceScenario
+                    ? BprService.computeRealLayerDistribution(referenceScenario.candidatesSnapshot, referenceScenario.summary?.layers)
+                    : null;
+
+                  return scenariosToCompare.map((sc, idx) => {
                   const scWeights = scenarioWeightsMap.get(sc.id);
                   const hasHist = (scWeights?.overall.eligibleWithHistoryCount || 0) > 0;
                   const isRef = sc.id === effectiveReferenceScenarioId;
                   const hasMulti = scenariosToCompare.length >= 2 && Boolean(referenceScenario);
+                  const realDist = BprService.computeRealLayerDistribution(sc.candidatesSnapshot, sc.summary?.layers);
                   const poolDiff = hasMulti && referenceScenario && !isRef
                     ? formatInlineCurrencyDiff(sc.summary.totalPoolAmount, referenceScenario.summary.totalPoolAmount)
                     : null;
@@ -4559,7 +4712,7 @@ export function BprCockpitModal({
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-[10px] font-black uppercase text-blue-700 tracking-wider">
                             Cenário #{idx + 1}
                           </span>
@@ -4574,8 +4727,19 @@ export function BprCockpitModal({
                             title={isRef ? 'Cenário atualmente definido como referência' : 'Usar este cenário como referência base'}
                           >
                             <Star size={11} className={isRef ? 'fill-white text-white' : 'text-amber-500'} />
-                            <span>{isRef ? 'Referência' : 'Marcar Referência'}</span>
+                            <span>{isRef ? (sc.isBaseline ? 'Ref. Oficial' : 'Referência') : 'Marcar Referência'}</span>
                           </button>
+                          {!sc.isBaseline && (
+                            <button
+                              type="button"
+                              disabled={updatingBaselineId === sc.id}
+                              onClick={() => handleToggleScenarioBaseline(sc)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 transition-all cursor-pointer min-h-[30px]"
+                              title="Fixar como Referência Oficial persistente deste ciclo"
+                            >
+                              <span>Fixar Oficial</span>
+                            </button>
+                          )}
                         </div>
                         <span className="text-[11px] font-bold text-slate-500">
                           {sc.studyDate ? sc.studyDate.split('-').reverse().join('/') : '-'}
@@ -4623,6 +4787,47 @@ export function BprCockpitModal({
                           )}
                         </div>
                       </div>
+                      {realDist.totalAmount > 0 && (
+                        <div className="pt-1.5 border-t border-slate-200/70 space-y-1">
+                          <span className="text-[9px] font-black text-slate-500 uppercase block tracking-wider">
+                            Participação Real (E / T / O):
+                          </span>
+                          <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-center">
+                            {([
+                              { k: 'E' as BprCamada, box: 'bg-blue-50 border-blue-200 text-blue-900', labelCls: 'text-blue-600' },
+                              { k: 'T' as BprCamada, box: 'bg-slate-100 border-slate-300 text-slate-900', labelCls: 'text-slate-500' },
+                              { k: 'O' as BprCamada, box: 'bg-emerald-50 border-emerald-200 text-emerald-900', labelCls: 'text-emerald-700' },
+                            ]).map(item => {
+                              const curPct = realDist.percentages[item.k];
+                              const showPp = hasMulti && !isRef && refRealDist && refRealDist.totalAmount > 0;
+                              const diffPp = showPp
+                                ? Number((curPct - refRealDist.percentages[item.k]).toFixed(1))
+                                : null;
+                              return (
+                                <div key={item.k} className={`border rounded px-1 py-0.5 font-black ${item.box}`}>
+                                  <span className={`block text-[8px] font-sans ${item.labelCls}`}>{item.k}</span>
+                                  <span className="block">{formatSplitPct(curPct)}</span>
+                                  {diffPp !== null && (
+                                    <span
+                                      className={`block text-[8.5px] font-extrabold ${
+                                        Math.abs(diffPp) < 0.05
+                                          ? 'text-slate-400'
+                                          : diffPp > 0
+                                            ? 'text-emerald-700'
+                                            : 'text-rose-600'
+                                      }`}
+                                    >
+                                      {Math.abs(diffPp) < 0.05
+                                        ? '= ref.'
+                                        : `${diffPp > 0 ? '+' : ''}${diffPp.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} p.p.`}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                       {showDedicatedRow && (
                         <div className="pt-1 border-t border-slate-200/70 flex items-start justify-between gap-2 text-[10px] font-mono">
                           <span className="font-sans font-bold text-teal-700 uppercase">Grupos Específicos:</span>
@@ -4673,7 +4878,8 @@ export function BprCockpitModal({
                       )}
                     </div>
                   );
-                })}
+                });
+                })()}
               </div>
 
               {/* Quadro Executivo Comparativo por Camada (E, T, O e Geral) — sem coluna Delta; diferenças inline */}
@@ -5412,7 +5618,9 @@ export function BprCockpitModal({
 
                       {/* Estratégico */}
                       <div>
-                        <span className="text-[10px] text-slate-400 uppercase tracking-wider block font-sans">Estratégico (p/ elegível)</span>
+                        <span className="text-[10px] text-slate-400 uppercase tracking-wider block font-sans">
+                          Estratégico ({formatSplitPct(clonePreviewSummary.layers.E.allocatedPercentage)})
+                        </span>
                         <div className="text-sm font-black text-white">{formatCurrency(clonePreviewSummary.layers.E.amountPerEligible)}</div>
                         {(() => {
                           const orig = cloneTargetScenario.summary.amountPerE || cloneTargetScenario.summary.layers?.E?.amountPerEligible || 0;
@@ -5428,7 +5636,9 @@ export function BprCockpitModal({
 
                       {/* Tático */}
                       <div>
-                        <span className="text-[10px] text-slate-400 uppercase tracking-wider block font-sans">Tático (p/ elegível)</span>
+                        <span className="text-[10px] text-slate-400 uppercase tracking-wider block font-sans">
+                          Tático ({formatSplitPct(clonePreviewSummary.layers.T.allocatedPercentage)})
+                        </span>
                         <div className="text-sm font-black text-white">{formatCurrency(clonePreviewSummary.layers.T.amountPerEligible)}</div>
                         {(() => {
                           const orig = cloneTargetScenario.summary.amountPerT || cloneTargetScenario.summary.layers?.T?.amountPerEligible || 0;
@@ -5444,7 +5654,9 @@ export function BprCockpitModal({
 
                       {/* Operacional */}
                       <div>
-                        <span className="text-[10px] text-emerald-300 uppercase tracking-wider block font-sans">Operacional (p/ elegível)</span>
+                        <span className="text-[10px] text-emerald-300 uppercase tracking-wider block font-sans">
+                          Operacional ({formatSplitPct(clonePreviewSummary.layers.O.allocatedPercentage)})
+                        </span>
                         <div className="text-sm font-black text-white">{formatCurrency(clonePreviewSummary.layers.O.amountPerEligible)}</div>
                         {(() => {
                           const orig = cloneTargetScenario.summary.amountPerO || cloneTargetScenario.summary.layers?.O?.amountPerEligible || 0;

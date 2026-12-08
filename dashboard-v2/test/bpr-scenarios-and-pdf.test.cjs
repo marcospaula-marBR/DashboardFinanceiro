@@ -3251,6 +3251,159 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.ok(analyticalBody30.includes('-R$ 3.000,00 (-37,5%)'), 'PDF analítico deve conter diff inline negativo vs referência');
 
   console.log('   ✅ Bloco 30 (Cenário de Referência, Diferenças Inline e Remoção da Coluna Delta) aprovado!');
+
+  // =========================================================================
+  // Bloco 31: Percentuais Reais E/T/O Sempre Atualizados & Baseline Persistido (isBaseline)
+  // =========================================================================
+  console.log('\n31. Testando percentuais reais E/T/O atualizados e persistência de Referência Oficial (isBaseline) por ciclo...');
+
+  // 31A. Caso com piso mínimo no Operacional (summAfterFloor27 calculado no Bloco 27):
+  // Antes do piso: E=16750 (33.5%), T=25750 (51.5%), O=7500 (15.0%)
+  // Após piso +2500 em O abatido de E + T (total 50000): E=15750 (31.5%), T=24250 (48.5%), O=10000 (20.0%)
+  assert.strictEqual(summAfterFloor27.layers.E.configuredPercentage, 33.5);
+  assert.strictEqual(summAfterFloor27.layers.T.configuredPercentage, 51.5);
+  assert.strictEqual(summAfterFloor27.layers.O.configuredPercentage, 15.0);
+  assert.strictEqual(summAfterFloor27.layers.E.allocatedPercentage, 31.5);
+  assert.strictEqual(summAfterFloor27.layers.T.allocatedPercentage, 48.5);
+  assert.strictEqual(summAfterFloor27.layers.O.allocatedPercentage, 20.0);
+  assert.strictEqual(summAfterFloor27.layers.O.totalLayerAmount, 7500, 'Saldo líquido de rateio padrão preservado em O');
+  assert.strictEqual(summAfterFloor27.layers.O.realDistributedAmount, 10000, 'Valor real total de O inclui piso/adicionais');
+  assert.strictEqual(
+    Number((summAfterFloor27.layers.E.allocatedPercentage + summAfterFloor27.layers.T.allocatedPercentage + summAfterFloor27.layers.O.allocatedPercentage).toFixed(1)),
+    100.0
+  );
+
+  // 31B. Caso com Grupo de Montante Específico exclusivo no Operacional + Fator de Desempenho reduzido
+  const candGroupAndFactor31 = [
+    { ...candUnifiedOp27[0], employeeId: 'e-31', camada: 'E', camadaLabel: 'Estratégico', performanceFactor: 1.0 },
+    { ...candUnifiedOp27[1], employeeId: 't-31', camada: 'T', camadaLabel: 'Tático', performanceFactor: 0.75 },
+    { ...candUnifiedOp27[2], employeeId: 'o1-31', camada: 'O', camadaLabel: 'Operacional - PJ', camadaVisualKey: 'O_PJ', performanceFactor: 1.0 },
+    { ...candUnifiedOp27[3], employeeId: 'o2-31', camada: 'O', camadaLabel: 'Operacional - CLT', camadaVisualKey: 'O_CLT', performanceFactor: 1.0 },
+  ];
+  const cfgGroup31 = {
+    ...decCfg27,
+    totalPoolAmount: 100000,
+    tierSplits: { E: 40, T: 40, O: 20 },
+    allowDedicatedGroups: true,
+    dedicatedGroups: [
+      {
+        id: 'grp-31',
+        name: 'Operação Especial 31',
+        enabled: true,
+        poolAmount: 30000,
+        distributionMode: 'equal',
+        fundingSource: 'E',
+        eligibilityPolicy: 'follow_bpr_rules',
+        applyPerformanceFactor: false,
+        members: [{ employeeId: 'o2-31' }],
+      },
+    ],
+  };
+  const summGroup31 = RealBprService.recalculateSnapshotWithNewConfig(candGroupAndFactor31, cfgGroup31);
+  // Real esperado:
+  // E: 40000 - 30000 = 10000; T: 40000 * 0.75 = 30000; O: 20000 (rateio padrão o1) + 30000 (grupo dedicado o2) = 50000
+  // Total distribuído real = 90000 -> E: 11.1%, T: 33.3%, O: 55.6% (soma 100.0%)
+  assert.strictEqual(summGroup31.layers.E.realDistributedAmount, 10000);
+  assert.strictEqual(summGroup31.layers.T.realDistributedAmount, 30000);
+  assert.strictEqual(summGroup31.layers.O.realDistributedAmount, 50000);
+  assert.strictEqual(summGroup31.layers.E.allocatedPercentage, 11.1);
+  assert.strictEqual(summGroup31.layers.T.allocatedPercentage, 33.3);
+  assert.strictEqual(summGroup31.layers.O.allocatedPercentage, 55.6);
+  assert.strictEqual(
+    Number((summGroup31.layers.E.allocatedPercentage + summGroup31.layers.T.allocatedPercentage + summGroup31.layers.O.allocatedPercentage).toFixed(1)),
+    100.0
+  );
+
+  // 31C. Caso vazio / zerado não gera NaN
+  const emptyDist31 = RealBprService.computeRealLayerDistribution([], undefined);
+  assert.strictEqual(emptyDist31.totalAmount, 0);
+  assert.strictEqual(emptyDist31.percentages.E, 0);
+  assert.strictEqual(emptyDist31.percentages.T, 0);
+  assert.strictEqual(emptyDist31.percentages.O, 0);
+
+  // 31D. Persistência de isBaseline exclusivo por ciclo (1º Sem 2026 preserva baseline de 2º Sem 2026)
+  mockLocalStorage.clear();
+  globalRow = {
+    full_name: '__SYSTEM_GLOBAL_CONFIG__',
+    metadata: { bpr_scenarios: [], bpr_runs: [] },
+  };
+  const cfgSecondSem31 = {
+    ...decCfg27,
+    cycle: 'ciclo_2',
+    year: 2026,
+    periodStartDate: '2026-07-01',
+    periodEndDate: '2026-12-31',
+  };
+  assert.strictEqual(SyncBprService.resolveScenarioCycleKey(cfgFirstSem), '1º Sem_2026');
+  assert.strictEqual(SyncBprService.resolveScenarioCycleKey(cfgSecondSem31), '2º Sem_2026');
+
+  const sc31A = {
+    ...sc30A,
+    id: 'sc31-a',
+    name: 'Estudo A 1º Sem',
+    config: cfgFirstSem,
+    isBaseline: true,
+    createdAt: '2026-12-08T09:00:00Z',
+    updatedAt: '2026-12-08T09:00:00Z',
+  };
+  const sc31B = {
+    ...sc30B,
+    id: 'sc31-b',
+    name: 'Estudo B 1º Sem',
+    config: cfgFirstSem,
+    isBaseline: false,
+    candidatesSnapshot: summAfterFloor27.candidates,
+    summary: { ...sc30B.summary, layers: summAfterFloor27.layers },
+    createdAt: '2026-12-08T09:05:00Z',
+    updatedAt: '2026-12-08T09:05:00Z',
+  };
+  const sc31OtherCycle = {
+    ...sc30C,
+    id: 'sc31-c2',
+    name: 'Estudo C 2º Sem',
+    config: cfgSecondSem31,
+    isBaseline: true,
+    createdAt: '2026-12-08T09:10:00Z',
+    updatedAt: '2026-12-08T09:10:00Z',
+  };
+
+  await SyncBprService.saveScenarioAsync(sc31A);
+  await SyncBprService.saveScenarioAsync(sc31B);
+  await SyncBprService.saveScenarioAsync(sc31OtherCycle);
+
+  const baselineRes31 = await SyncBprService.setScenarioBaselineAsync('sc31-b', true);
+  assert.strictEqual(baselineRes31.syncStatus, 'synced');
+  assert.strictEqual(baselineRes31.scenarios.find(s => s.id === 'sc31-a').isBaseline, false, 'Baseline anterior do mesmo ciclo deve ser desmarcado');
+  assert.strictEqual(baselineRes31.scenarios.find(s => s.id === 'sc31-b').isBaseline, true, 'Novo cenário deve ficar marcado como baseline');
+  assert.strictEqual(baselineRes31.scenarios.find(s => s.id === 'sc31-c2').isBaseline, true, 'Baseline de outro ciclo deve ser preservado');
+
+  // Simula recarregamento (F5) limpando cache local e carregando do Supabase
+  mockLocalStorage.clear();
+  const reloaded31 = await SyncBprService.loadSavedScenariosAsync();
+  assert.strictEqual(reloaded31.scenarios.find(s => s.id === 'sc31-b').isBaseline, true, 'isBaseline deve sobreviver após F5');
+  assert.strictEqual(reloaded31.scenarios.find(s => s.id === 'sc31-a').isBaseline, false);
+
+  // 31E. resolveEffectiveReferenceScenarioId prioriza isBaseline quando não há referência manual e PDF/HTML exibem percentuais reais
+  const orderedPair31 = [
+    reloaded31.scenarios.find(s => s.id === 'sc31-a'),
+    reloaded31.scenarios.find(s => s.id === 'sc31-b'),
+  ];
+  assert.strictEqual(pdfMod30.resolveEffectiveReferenceScenarioId(orderedPair31), 'sc31-b', 'Baseline oficial deve ser pré-selecionado automaticamente');
+  assert.strictEqual(pdfMod30.resolveEffectiveReferenceScenarioId(orderedPair31, 'sc31-a'), 'sc31-a', 'Seleção explícita temporária tem precedência');
+
+  const rows31 = BprPdf30.buildComparisonRows(orderedPair31);
+  compHtml30 = '';
+  BprPdf30.openPrintableComparison(orderedPair31, rows31);
+  assert.ok(compHtml30.includes('Referência Oficial'), 'Comparativo HTML deve destacar badge de Referência Oficial');
+  assert.ok(compHtml30.includes('31,5%') && compHtml30.includes('48,5%') && compHtml30.includes('O 20%'), 'Comparativo HTML deve mostrar percentuais reais E/T/O');
+
+  capturedAutoTables30.length = 0;
+  BprPdf30.exportComparisonPdf(orderedPair31, rows31);
+  const tbl1Body31 = capturedAutoTables30[0].body.flat().map(normSpace).join('\n');
+  assert.ok(tbl1Body31.includes('[REFERÊNCIA OFICIAL]'), 'PDF comparativo deve identificar [REFERÊNCIA OFICIAL]');
+  assert.ok(tbl1Body31.includes('31,5%') && tbl1Body31.includes('48,5%') && tbl1Body31.includes('O 20%'), 'PDF comparativo deve trazer participação real E/T/O atualizada');
+
+  console.log('   ✅ Bloco 31 (Percentuais Reais E/T/O Atualizados + Baseline Persistido por Ciclo) aprovado!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);
