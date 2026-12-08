@@ -27,6 +27,7 @@ import {
   computeOutsourcingMetricsFromConfig,
   areOutsourcingConfigsEquivalent,
 } from '@/services/outsourcing-audit.service';
+import { OutsourcingPdfExportModal } from './OutsourcingPdfExportModal';
 
 // ─────────────────────────────────────────────
 // TIPOS (re-exportados para compatibilidade)
@@ -195,6 +196,7 @@ export const OutsourcingCockpitModal: React.FC<OutsourcingCockpitModalProps> = (
 
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const [pdfUploading, setPdfUploading] = useState(false);
+  const [isPdfExportModalOpen, setIsPdfExportModalOpen] = useState(false);
   const skipNextLoadRef = useRef(false);
 
   // ── ResizeObserver: monitora scrollWidth real da tabela em tempo real ──
@@ -1562,6 +1564,17 @@ export const OutsourcingCockpitModal: React.FC<OutsourcingCockpitModalProps> = (
               <Download size={14} />
             </button>
 
+            {/* Exportar Relatório PDF com Filtros */}
+            <button
+              type="button"
+              onClick={() => setIsPdfExportModalOpen(true)}
+              disabled={rows.length === 0}
+              title="Configurar filtros, selecionar colaboradores e exportar relatório PDF"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-black transition-all active:scale-95 shadow-sm cursor-pointer"
+            >
+              <FileText size={13} /> <span>Exportar PDF</span>
+            </button>
+
             {/* Copiar resumo */}
             <button
               onClick={handleCopyReport}
@@ -2899,6 +2912,25 @@ export const OutsourcingCockpitModal: React.FC<OutsourcingCockpitModalProps> = (
           </div>
         </footer>
       </div>
+
+      {isPdfExportModalOpen && (
+        <OutsourcingPdfExportModal
+          onClose={() => setIsPdfExportModalOpen(false)}
+          competencia={competencia}
+          isTestMode={isTestMode}
+          dataset={{
+            allRows: rows,
+            customColumns,
+            repassLines,
+            taxInputMode,
+            taxRate,
+            taxFixedAmount,
+            adminFeeMode,
+            adminFeeRate,
+            adminFeeFixedAmount,
+          }}
+        />
+      )}
     </div>
   );
 };
