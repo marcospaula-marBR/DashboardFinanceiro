@@ -4,12 +4,13 @@ import React, { useState, useMemo } from 'react';
 import { 
   X, Download, Printer, FileText, CheckSquare, Square, Users, Building2, Briefcase, 
   Filter, FileSpreadsheet, Search, ShieldCheck, Calculator, AlertCircle, CheckCircle2, ChevronRight, HelpCircle,
-  Calendar, DollarSign, Check
+  Calendar, DollarSign, Check, Loader2
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Employee, EmploymentContract, MonthlyCost, getRemunerationLabel } from '@/types/loans';
 import { formatCurrency } from '@/services/loans.service';
+import { PeopleService } from '@/services/people.service';
 import {
   buildHeadcountGeneralCsv,
   buildHeadcountPrintHtml,
@@ -22,8 +23,20 @@ import {
   buildBatchAuditCsv,
   buildBatchAuditPdfHtml,
   buildBatchProfilesFullPdfHtml,
+  exportBatchProfilesConsolidatedPdf,
+  exportBatchProfilesIndividualPdfs,
   resolveProfilePdfIdentity,
+  type ProfilePdfHistoryItem,
+  type VectorPdfDeps,
 } from '@/services/people-profile-pdf.service';
+import {
+  BatchSourceMode,
+  filterBatchCriteriaEmployees,
+  resolveSelectedBatchEmployees,
+  selectAllVisibleIds,
+  deselectAllVisibleIds,
+  invertVisibleSelectionIds,
+} from '@/services/people-batch-selection.service';
 import type { PeopleDomainScope } from '@/services/people-access-scope.service';
 
 export const getEmployeeDisplayName = (e: { name?: string; corporate_name?: string; linkType?: string; company?: string }) => {
@@ -76,22 +89,43 @@ interface BatchPdfExportModalProps {
   isOpen: boolean;
   onClose: () => void;
   employees: Employee[];
+  allEmployeesForLinks?: Employee[];
   allMonthlyCosts?: MonthlyCost[];
   allBonds?: EmploymentContract[];
   domainScope?: PeopleDomainScope | null;
+  cockpitFilteredEmployees?: Employee[];
+  hasCockpitFilters?: boolean;
+  cockpitFilterSummary?: string[];
+  initialSelectedIds?: string[];
+  initialReportMode?: 'general' | 'audit' | 'full';
+  isTestMode?: boolean;
 }
 
 export function BatchPdfExportModal({
   isOpen,
   onClose,
   employees,
+  allEmployeesForLinks,
   allMonthlyCosts = [],
   allBonds = [],
   domainScope = null,
+  cockpitFilteredEmployees,
+  hasCockpitFilters = false,
+  cockpitFilterSummary = [],
+  initialSelectedIds = [],
+  initialReportMode = 'general',
+  isTestMode = false,
 }: BatchPdfExportModalProps) {
+  const hasCockpitList = Array.isArray(cockpitFilteredEmployees);
+  const defaultSourceMode: BatchSourceMode =
+    hasCockpitList && (initialSelectedIds.length > 0 || hasCockpitFilters)
+      ? 'cockpit_filtered'
+      : 'all_scope';
+
   // Modo do relatório e formato
-  const [reportMode, setReportMode] = useState<'general' | 'audit' | 'full'>('general');
+  const [reportMode, setReportMode] = useState<'general' | 'audit' | 'full'>(initialReportMode);
   const [exportFormat, setExportFormat] = useState<'pdf' | 'csv'>('pdf');
+  const [sourceMode, setSourceMode] = useState<BatchSourceMode>(defaultSourceMode);
 
   // Filtros de seleção gerais
   const [selectedCompanies, setSelectedCompanies] = useState<string[]>([]);
@@ -99,7 +133,10 @@ export function BatchPdfExportModal({
   const [selectedLinkTypes, setSelectedLinkTypes] = useState<string[]>([]);
   const [selectedCamadas, setSelectedCamadas] = useState<string[]>([]);
   const [selectedNiveis, setSelectedNiveis] = useState<string[]>([]);
-  const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<string[]>([]);
+  // null = todos os registros do recorte atual; array explícito = seleção nominal por checkboxes
+  const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<string[] | null>(() =>
+    initialSelectedIds.length > 0 ? [...initialSelectedIds] : null
+  );
   const [selectedYear, setSelectedYear] = useState<string>('all');
   const [searchEmployeeQuery, setSearchEmployeeQuery] = useState('');
 
@@ -119,8 +156,14 @@ export function BatchPdfExportModal({
   const [includeAddressContact, setIncludeAddressContact] = useState(true);
   const [includeBanking, setIncludeBanking] = useState(true);
   const [includeRemuneration, setIncludeRemuneration] = useState(true);
+  const [includeTrajectory, setIncludeTrajectory] = useState(true);
   const [includeCostsHistory, setIncludeCostsHistory] = useState(true);
   const [includeCostsChart, setIncludeCostsChart] = useState(true);
+
+  // Estados de processamento de PDF em lote (Modo Fichas Completas)
+  const [isExportingFull, setIsExportingFull] = useState(false);
+  const [fullProgress, setFullProgress] = useState<{ current: number; total: number; currentName: string } | null>(null);
+  const [fullExportError, setFullExportError] = useState<string | null>(null);
 
   // Lista de empresas, setores e vínculos únicos
   const companies = useMemo(() => {
@@ -173,127 +216,30 @@ export function BatchPdfExportModal({
     return Array.from(years).sort().reverse();
   }, [allMonthlyCosts]);
 
-  // Colaboradores filtrados com base em todos os critérios
-  const targetEmployees = useMemo(() => {
-    let list = [...employees];
-
-    // Ignora registros internos de sistema se houver
-    list = list.filter(e => {
-      const nameUpper = (e.name || '').toUpperCase();
-      const corpUpper = (e.corporate_name || '').toUpperCase();
-      return !nameUpper.includes('SYSTEM_GLOBAL') && !corpUpper.includes('SYSTEM_GLOBAL') && e.id !== '__SYSTEM_GLOBAL_CONFIG__';
+  // Colaboradores visíveis no recorte/filtro (antes da filtragem pelos checkboxes individuais)
+  const criteriaEmployees = useMemo(() => {
+    return filterBatchCriteriaEmployees({
+      allEmployees: employees,
+      cockpitFilteredEmployees,
+      criteria: {
+        sourceMode,
+        status: selectedStatus,
+        companies: selectedCompanies,
+        departments: selectedDepartments,
+        linkTypes: selectedLinkTypes,
+        camadas: selectedCamadas,
+        niveis: selectedNiveis,
+        isPeriodFilterActive,
+        dateFilterType,
+        periodStartDate,
+        periodEndDate,
+        searchQuery: searchEmployeeQuery,
+      },
     });
-
-    // 1. Filtro de Status
-    if (selectedStatus === 'active') {
-      list = list.filter(e => {
-        const st = (e.status || '').toLowerCase();
-        return st !== 'inativo' && st !== 'desligado' && st !== 'demitido' && (e as any).active !== false;
-      });
-    } else if (selectedStatus === 'inactive') {
-      list = list.filter(e => {
-        const st = (e.status || '').toLowerCase();
-        return st === 'inativo' || st === 'desligado' || st === 'demitido' || (e as any).active === false;
-      });
-    } else if (selectedStatus === 'ferias') {
-      list = list.filter(e => {
-        const st = (e.status || '').toLowerCase();
-        return st === 'férias' || st === 'ferias' || st === 'afastado';
-      });
-    }
-
-    // 2. Filtro de Empresa
-    if (selectedCompanies.length > 0) {
-      list = list.filter(e => selectedCompanies.includes(e.company || ''));
-    }
-
-    // 3. Filtro de Departamento
-    if (selectedDepartments.length > 0) {
-      list = list.filter(e => selectedDepartments.includes(e.department || ''));
-    }
-
-    // 4. Filtro de Vínculo
-    if (selectedLinkTypes.length > 0) {
-      list = list.filter(e => selectedLinkTypes.includes(e.linkType || ''));
-    }
-
-    // 5. Filtro de Camada / Perfil BPR (Estratégico, Tático, Operacional)
-    if (selectedCamadas.length > 0) {
-      list = list.filter(e => selectedCamadas.includes(getEmployeeCamada(e)));
-    }
-
-    // 5.1. Filtro de Nível de Enquadramento (I, II, III) ou compatibilidade com camadas
-    if (selectedNiveis.length > 0) {
-      list = list.filter(e => {
-        const n = getEmployeeNivelEnquadramento(e);
-        const c = getEmployeeCamada(e);
-        return selectedNiveis.includes(n) || selectedNiveis.includes(c);
-      });
-    }
-
-    // 6. Filtro de Período de Contratação / Admissão vs Desligamento vs Ciclo Completo
-    if (isPeriodFilterActive) {
-      if (dateFilterType === 'admission') {
-        if (periodStartDate) {
-          list = list.filter(e => e.start_date && e.start_date >= periodStartDate);
-        }
-        if (periodEndDate) {
-          list = list.filter(e => e.start_date && e.start_date <= periodEndDate);
-        }
-      } else if (dateFilterType === 'resignation') {
-        if (periodStartDate) {
-          list = list.filter(e => {
-            const resDate = e.resignation_date || (e as any).real_resignation_date;
-            return resDate && resDate >= periodStartDate;
-          });
-        }
-        if (periodEndDate) {
-          list = list.filter(e => {
-            const resDate = e.resignation_date || (e as any).real_resignation_date;
-            return resDate && resDate <= periodEndDate;
-          });
-        }
-      } else if (dateFilterType === 'cycle') {
-        // Colaboradores que cumpriram o ciclo completo no período especificado
-        if (periodStartDate) {
-          // Contratado até o início do ciclo (já estava ativo na data de início)
-          list = list.filter(e => !e.start_date || e.start_date <= periodStartDate);
-        }
-        if (periodEndDate) {
-          // Não foi desligado antes do fim do ciclo
-          list = list.filter(e => {
-            const resDate = e.resignation_date || (e as any).real_resignation_date;
-            return !resDate || resDate >= periodEndDate;
-          });
-        }
-        // Somente colaboradores com status ativo no período
-        list = list.filter(e => {
-          const st = (e.status || '').toLowerCase();
-          return st !== 'inativo' && st !== 'desligado' && st !== 'demitido' && (e as any).active !== false;
-        });
-      }
-    }
-
-    // 6. Seleção nominal individual
-    if (selectedEmployeeIds.length > 0) {
-      list = list.filter(e => selectedEmployeeIds.includes(e.id));
-    }
-
-    // 7. Busca textual
-    if (searchEmployeeQuery.trim()) {
-      const q = searchEmployeeQuery.toLowerCase();
-      list = list.filter(e => 
-        (e.name || '').toLowerCase().includes(q) ||
-        (e.corporate_name || '').toLowerCase().includes(q) ||
-        (e.document_id || '').includes(q) ||
-        (e.job_role || '').toLowerCase().includes(q) ||
-        (e.company || '').toLowerCase().includes(q)
-      );
-    }
-
-    return list;
   }, [
     employees,
+    cockpitFilteredEmployees,
+    sourceMode,
     selectedStatus,
     selectedCompanies,
     selectedDepartments,
@@ -304,9 +250,57 @@ export function BatchPdfExportModal({
     dateFilterType,
     periodStartDate,
     periodEndDate,
-    selectedEmployeeIds,
-    searchEmployeeQuery
+    searchEmployeeQuery,
   ]);
+
+  // Colaboradores efetivamente selecionados dentro do recorte visível
+  const targetEmployees = useMemo(
+    () => resolveSelectedBatchEmployees(criteriaEmployees, selectedEmployeeIds),
+    [criteriaEmployees, selectedEmployeeIds]
+  );
+
+  const selectedIdSet = useMemo(() => {
+    if (selectedEmployeeIds === null) {
+      return new Set(criteriaEmployees.map(e => e.id));
+    }
+    return new Set(selectedEmployeeIds);
+  }, [criteriaEmployees, selectedEmployeeIds]);
+
+  const handleToggleEmployeeCheckbox = (employeeId: string) => {
+    setSelectedEmployeeIds(prev => {
+      const base = prev === null ? criteriaEmployees.map(e => e.id) : prev;
+      return base.includes(employeeId)
+        ? base.filter(id => id !== employeeId)
+        : [...base, employeeId];
+    });
+  };
+
+  const handleSelectAllVisibleEmployees = () => {
+    setSelectedEmployeeIds(prev => {
+      const base = prev === null ? criteriaEmployees.map(e => e.id) : prev;
+      return selectAllVisibleIds(base, criteriaEmployees);
+    });
+  };
+
+  const handleDeselectVisibleEmployees = () => {
+    setSelectedEmployeeIds(prev => {
+      const base = prev === null ? criteriaEmployees.map(e => e.id) : prev;
+      return deselectAllVisibleIds(base, criteriaEmployees);
+    });
+  };
+
+  const handleInvertVisibleEmployees = () => {
+    setSelectedEmployeeIds(prev => {
+      const base = prev === null ? criteriaEmployees.map(e => e.id) : prev;
+      return invertVisibleSelectionIds(base, criteriaEmployees);
+    });
+  };
+
+  const handleSwitchSourceMode = (nextMode: BatchSourceMode) => {
+    setSourceMode(nextMode);
+    // Reset nominal check mask when switching scope origin so user doesn't hit unexpected empty sets
+    setSelectedEmployeeIds(null);
+  };
 
   // Particionamento jurídico e KPIs do modo Geral (CLT, Estágio e PJ/MEI segregados)
   const headcountPartition = useMemo(
@@ -425,6 +419,63 @@ export function BatchPdfExportModal({
     document.body.removeChild(link);
   };
 
+  // Constroi metadados de cabecalho respeitando heranca do Cockpit ou filtros avancados
+  const buildGeneralReportOptions = () => {
+    const isCockpitSource = sourceMode === 'cockpit_filtered';
+    const hasInactiveSelection = targetEmployees.some((emp) => {
+      const st = String(emp.status || '').toLowerCase();
+      return st === 'inativo' || st === 'desligado' || st === 'demitido' || Boolean((emp as Employee & { active?: boolean }).active === false);
+    });
+
+    const statusLabel = isCockpitSource
+      ? 'Filtro Herdado do Cockpit'
+      : selectedStatus === 'active'
+        ? 'Somente Ativos'
+        : selectedStatus === 'inactive'
+          ? 'Somente Desligados/Inativos'
+          : selectedStatus === 'ferias'
+            ? 'Férias/Afastados'
+            : 'Todos os Status';
+
+    const companiesLabel = isCockpitSource
+      ? cockpitFilterSummary.length > 0
+        ? cockpitFilterSummary.join(' • ')
+        : 'Escopo Atual do Cockpit'
+      : selectedCompanies.length > 0
+        ? selectedCompanies.join(', ')
+        : 'Todas as Empresas';
+
+    const linksLabel = isCockpitSource
+      ? 'Recorte Direto do Cockpit'
+      : selectedLinkTypes.length > 0
+        ? selectedLinkTypes.join(', ')
+        : 'Todas as Naturezas';
+
+    const camadasLabel = !isCockpitSource && selectedCamadas.length > 0 ? ` • CAMADAS: ${selectedCamadas.join(', ')}` : '';
+    const niveisLabel = !isCockpitSource && selectedNiveis.length > 0 ? ` • NÍVEIS: ${selectedNiveis.join(', ')}` : '';
+    const dateLabel = isCockpitSource
+      ? 'Conforme filtros aplicados na tela People'
+      : isPeriodFilterActive
+        ? dateFilterType === 'cycle'
+          ? `Ciclo Completo BPR: de ${periodStartDate ? periodStartDate.split('-').reverse().join('/') : 'início'} até ${periodEndDate ? periodEndDate.split('-').reverse().join('/') : 'fim'}`
+          : `${dateFilterType === 'admission' ? 'Início / Admissão' : 'Encerramento / Desligamento'}: de ${periodStartDate ? periodStartDate.split('-').reverse().join('/') : 'início'} até ${periodEndDate ? periodEndDate.split('-').reverse().join('/') : 'hoje'}`
+        : 'Histórico Geral Completo';
+
+    return {
+      companiesLabel,
+      linksLabel,
+      camadasLabel,
+      niveisLabel,
+      statusLabel,
+      dateLabel,
+      showResignationColumn: isCockpitSource ? hasInactiveSelection : selectedStatus !== 'active',
+      includeFinancials,
+      includeSummaryCards,
+      includeSignatures,
+      generatedAt: new Date(),
+    };
+  };
+
   // EXPORTAÇÃO PDF VETORIAL (MODO GERAL — SEGREGADO POR NATUREZA JURÍDICA)
   const handleExportGeneralPdf = () => {
     if (targetEmployees.length === 0) {
@@ -438,30 +489,7 @@ export function BatchPdfExportModal({
       format: 'a4'
     });
 
-    const statusLabel = selectedStatus === 'active' ? 'Somente Ativos' : selectedStatus === 'inactive' ? 'Somente Desligados/Inativos' : selectedStatus === 'ferias' ? 'Férias/Afastados' : 'Todos os Status';
-    const companiesLabel = selectedCompanies.length > 0 ? selectedCompanies.join(', ') : 'Todas as Empresas';
-    const linksLabel = selectedLinkTypes.length > 0 ? selectedLinkTypes.join(', ') : 'Todas as Naturezas';
-    const camadasLabel = selectedCamadas.length > 0 ? ` • CAMADAS: ${selectedCamadas.join(', ')}` : '';
-    const niveisLabel = selectedNiveis.length > 0 ? ` • NÍVEIS: ${selectedNiveis.join(', ')}` : '';
-    const dateLabel = isPeriodFilterActive
-      ? dateFilterType === 'cycle'
-        ? `Ciclo Completo BPR: de ${periodStartDate ? periodStartDate.split('-').reverse().join('/') : 'início'} até ${periodEndDate ? periodEndDate.split('-').reverse().join('/') : 'fim'}`
-        : `${dateFilterType === 'admission' ? 'Início / Admissão' : 'Encerramento / Desligamento'}: de ${periodStartDate ? periodStartDate.split('-').reverse().join('/') : 'início'} até ${periodEndDate ? periodEndDate.split('-').reverse().join('/') : 'hoje'}`
-      : 'Histórico Geral Completo';
-
-    renderHeadcountVectorPdf(doc as any, autoTable as any, targetEmployees, {
-      companiesLabel,
-      linksLabel,
-      camadasLabel,
-      niveisLabel,
-      statusLabel,
-      dateLabel,
-      showResignationColumn: selectedStatus !== 'active',
-      includeFinancials,
-      includeSummaryCards,
-      includeSignatures,
-      generatedAt: new Date(),
-    });
+    renderHeadcountVectorPdf(doc as any, autoTable as any, targetEmployees, buildGeneralReportOptions());
 
     doc.save(`Relatorio_Quadro_Natureza_Juridica_${new Date().toISOString().slice(0, 10)}.pdf`);
   };
@@ -481,30 +509,7 @@ export function BatchPdfExportModal({
 
     // MODO 0: RELATÓRIO GERAL SEGREGADO POR NATUREZA JURÍDICA (IMPRESSÃO HTML)
     if (reportMode === 'general') {
-      const statusLabel = selectedStatus === 'active' ? 'Somente Ativos' : selectedStatus === 'inactive' ? 'Somente Desligados/Inativos' : selectedStatus === 'ferias' ? 'Férias/Afastados' : 'Todos os Status';
-      const companiesLabel = selectedCompanies.length > 0 ? selectedCompanies.join(', ') : 'Todas as Empresas';
-      const linksLabel = selectedLinkTypes.length > 0 ? selectedLinkTypes.join(', ') : 'Todas as Naturezas';
-      const camadasLabel = selectedCamadas.length > 0 ? ` • CAMADAS: ${selectedCamadas.join(', ')}` : '';
-      const niveisLabel = selectedNiveis.length > 0 ? ` • NÍVEIS: ${selectedNiveis.join(', ')}` : '';
-      const dateLabel = isPeriodFilterActive
-        ? dateFilterType === 'cycle'
-          ? `Ciclo Completo BPR: de ${periodStartDate ? periodStartDate.split('-').reverse().join('/') : 'início'} até ${periodEndDate ? periodEndDate.split('-').reverse().join('/') : 'fim'}`
-          : `${dateFilterType === 'admission' ? 'Início / Admissão' : 'Encerramento / Desligamento'}: de ${periodStartDate ? periodStartDate.split('-').reverse().join('/') : 'início'} até ${periodEndDate ? periodEndDate.split('-').reverse().join('/') : 'hoje'}`
-        : 'Histórico Geral Completo';
-
-      const generalHtml = buildHeadcountPrintHtml(targetEmployees, {
-        companiesLabel,
-        linksLabel,
-        camadasLabel,
-        niveisLabel,
-        statusLabel,
-        dateLabel,
-        showResignationColumn: selectedStatus !== 'active',
-        includeFinancials,
-        includeSummaryCards,
-        includeSignatures,
-        generatedAt: new Date(),
-      });
+      const generalHtml = buildHeadcountPrintHtml(targetEmployees, buildGeneralReportOptions());
 
       printWindow.document.open();
       printWindow.document.write(generalHtml);
@@ -538,6 +543,7 @@ export function BatchPdfExportModal({
     // MODO 2: FICHAS CADASTRAIS COMPLETAS EM LOTE (1 ficha por página)
     const batchHtml = buildBatchProfilesFullPdfHtml({
       employees: targetEmployees,
+      allEmployees: allEmployeesForLinks || employees,
       allMonthlyCosts,
       options: {
         includePersonal,
@@ -545,7 +551,9 @@ export function BatchPdfExportModal({
         includeAddressContact,
         includeBanking,
         includeRemuneration,
+        includeTrajectory,
         includeCostsHistory,
+        includeCostsChart,
       },
       getCompanyLogoUrl,
     });
@@ -553,6 +561,139 @@ export function BatchPdfExportModal({
     printWindow.document.open();
     printWindow.document.write(batchHtml);
     printWindow.document.close();
+  };
+
+  const loadBatchHistoryIfNeeded = async (targets: Employee[]): Promise<Record<string, ProfilePdfHistoryItem[]>> => {
+    if (!includeTrajectory && !includeCostsChart) return {};
+    try {
+      const rawHistory = await PeopleService.getEmployeesHistoryBatch(
+        targets.map(e => e.id),
+        isTestMode
+      );
+      return rawHistory as unknown as Record<string, ProfilePdfHistoryItem[]>;
+    } catch (err) {
+      console.warn('Falha ao carregar histórico em lote; gerando fichas sem trilha histórica completa.', err);
+      return {};
+    }
+  };
+
+  const getFullProfileParams = (historyByEmployeeId: Record<string, ProfilePdfHistoryItem[]>) => ({
+    employees: targetEmployees,
+    allEmployees: allEmployeesForLinks || employees,
+    allMonthlyCosts,
+    historyByEmployeeId,
+    options: {
+      includePersonal,
+      includeContractual,
+      includeAddressContact,
+      includeBanking,
+      includeRemuneration,
+      includeTrajectory,
+      includeCostsHistory,
+      includeCostsChart,
+    },
+    getCompanyLogoUrl,
+  });
+
+  const handlePrintFullProfiles = async () => {
+    if (targetEmployees.length === 0) {
+      alert('Nenhum contratado selecionado para geração.');
+      return;
+    }
+
+    const printWindow = window.open('', '_blank');
+    if (!printWindow) {
+      alert('Por favor, permita pop-ups no seu navegador para imprimir as fichas em PDF.');
+      return;
+    }
+
+    setFullExportError(null);
+    setIsExportingFull(true);
+    setFullProgress({ current: 0, total: targetEmployees.length, currentName: 'Carregando histórico e diagramando fichas...' });
+
+    try {
+      printWindow.document.open();
+      printWindow.document.write('<html><body style="font-family:sans-serif;padding:24px;color:#0f172a;"><h3>Gerando fichas cadastrais em lote... Aguarde um instante.</h3></body></html>');
+      printWindow.document.close();
+
+      const historyByEmployeeId = await loadBatchHistoryIfNeeded(targetEmployees);
+      const batchHtml = buildBatchProfilesFullPdfHtml(getFullProfileParams(historyByEmployeeId));
+
+      printWindow.document.open();
+      printWindow.document.write(batchHtml);
+      printWindow.document.close();
+    } catch (err) {
+      console.error('Erro ao imprimir fichas em lote:', err);
+      setFullExportError('Não foi possível montar a visualização de impressão das fichas.');
+      printWindow.close();
+    } finally {
+      setIsExportingFull(false);
+      setFullProgress(null);
+    }
+  };
+
+  const handleDownloadConsolidatedFullPdf = async () => {
+    if (targetEmployees.length === 0) {
+      alert('Nenhum contratado selecionado para geração.');
+      return;
+    }
+
+    setFullExportError(null);
+    setIsExportingFull(true);
+    setFullProgress({ current: 0, total: targetEmployees.length, currentName: 'Consolidando PDF único...' });
+
+    try {
+      const historyByEmployeeId = await loadBatchHistoryIfNeeded(targetEmployees);
+      await exportBatchProfilesConsolidatedPdf(getFullProfileParams(historyByEmployeeId), {
+        jsPdfCtor: jsPDF as unknown as NonNullable<VectorPdfDeps['jsPdfCtor']>,
+        autoTableFn: autoTable as unknown as NonNullable<VectorPdfDeps['autoTableFn']>,
+      });
+    } catch (err) {
+      console.error('Erro ao gerar PDF único consolidado:', err);
+      setFullExportError('Erro ao gerar o arquivo PDF único consolidado. Tente novamente.');
+    } finally {
+      setIsExportingFull(false);
+      setFullProgress(null);
+    }
+  };
+
+  const handleDownloadIndividualFullPdfs = async () => {
+    if (targetEmployees.length === 0) {
+      alert('Nenhum contratado selecionado para geração.');
+      return;
+    }
+
+    if (
+      targetEmployees.length > 15 &&
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        `Você está prestes a baixar ${targetEmployees.length} arquivos PDF individuais no seu dispositivo. Deseja continuar?`
+      )
+    ) {
+      return;
+    }
+
+    setFullExportError(null);
+    setIsExportingFull(true);
+    setFullProgress({ current: 0, total: targetEmployees.length, currentName: 'Preparando arquivos individuais...' });
+
+    try {
+      const historyByEmployeeId = await loadBatchHistoryIfNeeded(targetEmployees);
+      await exportBatchProfilesIndividualPdfs(
+        getFullProfileParams(historyByEmployeeId),
+        (progress) => setFullProgress({ current: progress.current, total: progress.total, currentName: progress.label }),
+        {
+          jsPdfCtor: jsPDF as unknown as NonNullable<VectorPdfDeps['jsPdfCtor']>,
+          autoTableFn: autoTable as unknown as NonNullable<VectorPdfDeps['autoTableFn']>,
+        }
+      );
+    } catch (err) {
+      console.error('Erro ao gerar PDFs individuais em lote:', err);
+      setFullExportError('Ocorreu uma falha durante o download dos PDFs individuais.');
+    } finally {
+      setIsExportingFull(false);
+      setFullProgress(null);
+    }
   };
 
   return (
@@ -754,8 +895,78 @@ export function BatchPdfExportModal({
             </div>
           )}
 
-          {/* 1. SELEÇÃO DE STATUS (NOVO REQUISITO) */}
-          {reportMode === 'general' && (
+          {/* 0. ORIGEM DO RECORTE (HERDAR COCKPIT VS FILTROS PRÓPRIOS) */}
+          {hasCockpitList && (
+            <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-black uppercase tracking-wider text-slate-800 flex items-center gap-2">
+                  <Filter size={14} className="text-blue-600" />
+                  <span>0. Origem dos Registros</span>
+                </label>
+                <span className="text-[11px] font-bold text-slate-600">
+                  Escopo atual: {targetEmployees.length} selecionado(s) de {criteriaEmployees.length} no recorte
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchSourceMode('cockpit_filtered')}
+                  className={`p-3 min-h-[44px] rounded-xl border text-left transition-all cursor-pointer ${
+                    sourceMode === 'cockpit_filtered'
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <div className="text-xs font-black">
+                    Herdar Filtro Atual do Cockpit ({cockpitFilteredEmployees?.length ?? 0})
+                  </div>
+                  <div className={`text-[10px] mt-0.5 ${sourceMode === 'cockpit_filtered' ? 'text-blue-100' : 'text-slate-400'}`}>
+                    Usa exatamente a lista visível na tela principal do People
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSwitchSourceMode('all_scope')}
+                  className={`p-3 min-h-[44px] rounded-xl border text-left transition-all cursor-pointer ${
+                    sourceMode === 'all_scope'
+                      ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-sm font-black'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <div className="text-xs font-black">
+                    Usar Filtros Próprios do Relatório ({employees.length})
+                  </div>
+                  <div className={`text-[10px] mt-0.5 ${sourceMode === 'all_scope' ? 'text-slate-900' : 'text-slate-400'}`}>
+                    Filtre por status, período, empresa, setor e vínculo abaixo
+                  </div>
+                </button>
+              </div>
+
+              {sourceMode === 'cockpit_filtered' && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  {cockpitFilterSummary.length > 0 ? (
+                    cockpitFilterSummary.map(pill => (
+                      <span
+                        key={pill}
+                        className="px-2.5 py-1 rounded-full bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-bold"
+                      >
+                        {pill}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-[11px] text-slate-500 font-medium">
+                      Nenhum filtro específico aplicado no Cockpit (exibindo ativos do escopo atual).
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 1. SELEÇÃO DE STATUS (VISÍVEL EM TODOS OS MODOS QUANDO EM FILTROS PRÓPRIOS) */}
+          {sourceMode === 'all_scope' && (
             <div className="space-y-2 bg-slate-50 p-4 rounded-2xl border border-slate-200">
               <label className="text-xs font-black uppercase tracking-wider text-slate-800 block">
                 1. Status de Atividade
@@ -788,8 +999,8 @@ export function BatchPdfExportModal({
             </div>
           )}
 
-          {/* 2. FILTRO DE PERÍODO DE CONTRATAÇÃO / DESLIGAMENTO (NOVO REQUISITO) */}
-          {reportMode === 'general' && (
+          {/* 2. FILTRO DE PERÍODO DE CONTRATAÇÃO / DESLIGAMENTO */}
+          {sourceMode === 'all_scope' && (
             <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-xs font-black uppercase tracking-wider text-slate-800 flex items-center gap-2">
@@ -895,13 +1106,14 @@ export function BatchPdfExportModal({
           )}
 
           {/* 3. FILTROS DE ESCOPO DA EQUIPE (EMPRESA, SETOR, REGIME) */}
-          <div className="space-y-4 bg-slate-50 p-4 rounded-2xl border border-slate-200">
-            <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 flex items-center justify-between">
-              <span className="flex items-center gap-2">
-                <Filter size={14} className="text-amber-600" />
-                3. Filtros de Empresa, Setor e Regime ({targetEmployees.length} de {employees.length} selecionados)
-              </span>
-            </h3>
+          {sourceMode === 'all_scope' && (
+            <div className="space-y-4 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+              <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 flex items-center justify-between">
+                <span className="flex items-center gap-2">
+                  <Filter size={14} className="text-amber-600" />
+                  3. Filtros de Empresa, Setor e Regime ({criteriaEmployees.length} de {employees.length} no recorte)
+                </span>
+              </h3>
 
             {/* Filtro Empresa */}
             <div className="space-y-1.5">
@@ -1040,6 +1252,134 @@ export function BatchPdfExportModal({
                 })}
               </div>
             </div>
+            </div>
+          )}
+
+          {/* MÚLTIPLA SELEÇÃO INDIVIDUAL POR CHECKBOXES DENTRO DO RECORTE */}
+          <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 flex items-center gap-2">
+                  <CheckSquare size={14} className="text-blue-600" />
+                  <span>Seleção Individual em Lote</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Refine quais colaboradores dentro do filtro serão incluídos nos PDFs gerados.
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-slate-900 text-amber-400 text-[11px] font-black self-start sm:self-auto">
+                Selecionados: {targetEmployees.length} de {criteriaEmployees.length}
+              </span>
+            </div>
+
+            {/* Busca rápida + Ações em massa */}
+            <div className="flex flex-col md:flex-row gap-2">
+              <div className="relative flex-1">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchEmployeeQuery}
+                  onChange={e => setSearchEmployeeQuery(e.target.value)}
+                  placeholder="Buscar por nome, razão social, CNPJ/CPF, empresa ou cargo..."
+                  className="w-full min-h-[44px] bg-white border border-slate-300 rounded-xl pl-9 pr-8 py-2 text-xs text-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15"
+                />
+                {searchEmployeeQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchEmployeeQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1"
+                    aria-label="Limpar busca"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleSelectAllVisibleEmployees}
+                  disabled={criteriaEmployees.length === 0}
+                  className="px-3 py-2 min-h-[44px] rounded-xl bg-white hover:bg-blue-50 border border-slate-300 text-xs font-bold text-slate-700 hover:text-blue-700 disabled:opacity-40 transition-all cursor-pointer"
+                >
+                  Marcar todos
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeselectVisibleEmployees}
+                  disabled={criteriaEmployees.length === 0}
+                  className="px-3 py-2 min-h-[44px] rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-xs font-bold text-slate-600 disabled:opacity-40 transition-all cursor-pointer"
+                >
+                  Desmarcar visíveis
+                </button>
+                <button
+                  type="button"
+                  onClick={handleInvertVisibleEmployees}
+                  disabled={criteriaEmployees.length === 0}
+                  className="px-3 py-2 min-h-[44px] rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-xs font-bold text-slate-600 disabled:opacity-40 transition-all cursor-pointer"
+                >
+                  Inverter
+                </button>
+              </div>
+            </div>
+
+            {/* Lista com Checkboxes */}
+            {criteriaEmployees.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500 bg-white rounded-xl border border-dashed border-slate-300">
+                Nenhum colaborador encontrado para os filtros aplicados no recorte atual.
+              </div>
+            ) : (
+              <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1">
+                {criteriaEmployees.map(emp => {
+                  const isChecked = selectedIdSet.has(emp.id);
+                  const identity = resolveProfilePdfIdentity(emp);
+                  const stLower = String(emp.status || '').toLowerCase();
+                  const isInactive = stLower === 'inativo' || stLower === 'desligado' || stLower === 'demitido' || Boolean((emp as Employee & { active?: boolean }).active === false);
+                  return (
+                    <button
+                      key={emp.id}
+                      type="button"
+                      onClick={() => handleToggleEmployeeCheckbox(emp.id)}
+                      aria-pressed={isChecked}
+                      className={`w-full min-h-[44px] px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2.5 transition-all cursor-pointer ${
+                        isChecked
+                          ? 'bg-blue-50/70 border-blue-300 text-slate-900'
+                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100/70'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-all ${
+                            isChecked
+                              ? 'bg-blue-600 border-blue-600 text-white'
+                              : 'bg-white border-slate-300 text-transparent'
+                          }`}
+                        >
+                          <Check size={12} strokeWidth={3} />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-slate-900 truncate">
+                            {identity.headerTitle}
+                          </div>
+                          <div className="text-[10px] text-slate-500 truncate">
+                            {emp.company || 'Sem empresa'} &bull; {emp.department || 'Sem setor'} &bull; {emp.linkType || 'Sem regime'}
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase shrink-0 ${
+                          isInactive
+                            ? 'bg-slate-200 text-slate-700'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {emp.status || (isInactive ? 'Inativo' : 'Ativo')}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* 4. OPÇÕES EXECUTIVAS DO RELATÓRIO (VALORES FINANCEIROS, CARDS, ASSINATURAS) */}
@@ -1094,35 +1434,66 @@ export function BatchPdfExportModal({
           {/* Opções das Fichas Cadastrais Completas */}
           {reportMode === 'full' && (
             <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
-              <h3 className="text-xs font-black uppercase tracking-wider text-slate-800">
-                Módulos a Incluir em Cada Ficha Cadastral
-              </h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-700">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-black uppercase tracking-wider text-slate-800">
+                  Módulos a Incluir em Cada Ficha Cadastral (Paridade com Dossiê Individual)
+                </h3>
+                <span className="text-[10px] font-bold text-slate-500">
+                  1 ficha completa por página &bull; Blindagem PJ/MEI ativa
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                <label className="flex items-center gap-2 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 cursor-pointer font-bold text-slate-700">
                   <input type="checkbox" checked={includePersonal} onChange={e => setIncludePersonal(e.target.checked)} className="w-4 h-4 text-amber-500 rounded border-slate-300" />
                   <span>1. Dados Pessoais / PJ</span>
                 </label>
-                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-700">
+                <label className="flex items-center gap-2 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 cursor-pointer font-bold text-slate-700">
                   <input type="checkbox" checked={includeContractual} onChange={e => setIncludeContractual(e.target.checked)} className="w-4 h-4 text-amber-500 rounded border-slate-300" />
-                  <span>2. Dados Contratuais</span>
+                  <span>2. Contratuais &amp; Vínculo</span>
                 </label>
-                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-700">
+                <label className="flex items-center gap-2 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 cursor-pointer font-bold text-slate-700">
                   <input type="checkbox" checked={includeAddressContact} onChange={e => setIncludeAddressContact(e.target.checked)} className="w-4 h-4 text-amber-500 rounded border-slate-300" />
                   <span>3. Endereço &amp; Contato</span>
                 </label>
-                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-700">
+                <label className="flex items-center gap-2 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 cursor-pointer font-bold text-slate-700">
                   <input type="checkbox" checked={includeBanking} onChange={e => setIncludeBanking(e.target.checked)} className="w-4 h-4 text-amber-500 rounded border-slate-300" />
-                  <span>4. Dados Bancários &amp; PIX</span>
+                  <span>4. Bancários &amp; PIX</span>
                 </label>
-                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-700">
+                <label className="flex items-center gap-2 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 cursor-pointer font-bold text-slate-700">
                   <input type="checkbox" checked={includeRemuneration} onChange={e => setIncludeRemuneration(e.target.checked)} className="w-4 h-4 text-amber-500 rounded border-slate-300" />
-                  <span>5. Honorários / Salário</span>
+                  <span>5. Remuneração / Honorários</span>
                 </label>
-                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-700">
+                <label className="flex items-center gap-2 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 cursor-pointer font-bold text-slate-700">
+                  <input type="checkbox" checked={includeTrajectory} onChange={e => setIncludeTrajectory(e.target.checked)} className="w-4 h-4 text-amber-500 rounded border-slate-300" />
+                  <span>6. Trajetória &amp; Evolução</span>
+                </label>
+                <label className="flex items-center gap-2 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 cursor-pointer font-bold text-slate-700">
                   <input type="checkbox" checked={includeCostsHistory} onChange={e => setIncludeCostsHistory(e.target.checked)} className="w-4 h-4 text-amber-500 rounded border-slate-300" />
-                  <span>6. Histórico de Custos</span>
+                  <span>7. Histórico de Custos</span>
+                </label>
+                <label className="flex items-center gap-2 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 cursor-pointer font-bold text-slate-700">
+                  <input type="checkbox" checked={includeCostsChart} onChange={e => setIncludeCostsChart(e.target.checked)} className="w-4 h-4 text-amber-500 rounded border-slate-300" />
+                  <span>8. Gráfico SVG (Impressão)</span>
                 </label>
               </div>
+
+              {fullProgress && (
+                <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 flex items-center gap-2.5 text-xs text-blue-900 font-bold">
+                  <Loader2 size={15} className="animate-spin text-blue-600 shrink-0" />
+                  <span>
+                    {fullProgress.total > 0 && fullProgress.current > 0
+                      ? `Processando ficha ${fullProgress.current} de ${fullProgress.total}: ${fullProgress.currentName}`
+                      : fullProgress.currentName}
+                  </span>
+                </div>
+              )}
+
+              {fullExportError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-center gap-2 text-xs text-rose-800 font-bold">
+                  <AlertCircle size={15} className="text-rose-600 shrink-0" />
+                  <span>{fullExportError}</span>
+                </div>
+              )}
             </div>
           )}
 
@@ -1131,8 +1502,10 @@ export function BatchPdfExportModal({
         {/* Footer */}
         <div className="p-4 sm:p-5 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
           <button
+            type="button"
             onClick={onClose}
-            className="px-5 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-xl text-xs uppercase cursor-pointer transition-colors text-center"
+            disabled={isExportingFull}
+            className="px-5 py-2.5 min-h-[44px] bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-xl text-xs uppercase cursor-pointer transition-colors text-center disabled:opacity-50"
           >
             Cancelar
           </button>
@@ -1143,7 +1516,7 @@ export function BatchPdfExportModal({
                   type="button"
                   onClick={handleExportBatchPDF}
                   disabled={targetEmployees.length === 0}
-                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-bold rounded-xl text-xs uppercase flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+                  className="px-4 py-2.5 min-h-[44px] bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-bold rounded-xl text-xs uppercase flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
                   title="Abrir pré-visualização formatada para impressão direta ou salvar como PDF"
                 >
                   <Printer size={15} />
@@ -1153,18 +1526,52 @@ export function BatchPdfExportModal({
                   type="button"
                   onClick={handleExportGeneralPdf}
                   disabled={targetEmployees.length === 0}
-                  className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl text-xs uppercase tracking-wider shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+                  className="px-6 py-2.5 min-h-[44px] bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl text-xs uppercase tracking-wider shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
                   title="Baixar arquivo PDF vetorial oficial timbrado"
                 >
                   <Download size={15} />
                   <span>Baixar Arquivo PDF ({targetEmployees.length})</span>
                 </button>
               </>
+            ) : reportMode === 'full' && exportFormat === 'pdf' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handlePrintFullProfiles}
+                  disabled={targetEmployees.length === 0 || isExportingFull}
+                  className="px-4 py-2.5 min-h-[44px] bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-bold rounded-xl text-xs uppercase flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+                  title="Abrir pré-visualização HTML formatada (1 ficha por página) para imprimir ou salvar PDF pelo navegador"
+                >
+                  <Printer size={15} />
+                  <span>Visualizar / Imprimir ({targetEmployees.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadConsolidatedFullPdf}
+                  disabled={targetEmployees.length === 0 || isExportingFull}
+                  className="px-4 py-2.5 min-h-[44px] bg-blue-600 hover:bg-blue-500 text-white font-black rounded-xl text-xs uppercase flex items-center justify-center gap-1.5 shadow-md shadow-blue-600/20 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+                  title="Gerar e baixar 1 arquivo PDF único consolidando todas as fichas selecionadas (1 ficha por página)"
+                >
+                  {isExportingFull ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
+                  <span>Baixar PDF Único ({targetEmployees.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadIndividualFullPdfs}
+                  disabled={targetEmployees.length === 0 || isExportingFull}
+                  className="px-4 py-2.5 min-h-[44px] bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl text-xs uppercase flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/20 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+                  title="Baixar 1 arquivo PDF separado por colaborador selecionado"
+                >
+                  {isExportingFull ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
+                  <span>Baixar PDFs Individuais ({targetEmployees.length})</span>
+                </button>
+              </>
             ) : (
               <button
+                type="button"
                 onClick={exportFormat === 'pdf' ? handleExportBatchPDF : handleExportBatchCSV}
                 disabled={targetEmployees.length === 0}
-                className="flex items-center justify-center gap-2 px-6 py-2.5 bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 hover:from-amber-500 hover:to-amber-600 text-slate-950 font-black rounded-xl text-xs uppercase shadow-md transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                className="flex items-center justify-center gap-2 px-6 py-2.5 min-h-[44px] bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 hover:from-amber-500 hover:to-amber-600 text-slate-950 font-black rounded-xl text-xs uppercase shadow-md transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
               >
                 {exportFormat === 'pdf' ? <Printer size={15} /> : <FileSpreadsheet size={15} />}
                 <span>

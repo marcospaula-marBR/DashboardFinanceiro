@@ -38,6 +38,9 @@ interface PeopleMobileCardProps {
   expandAll?: boolean;
   onFilterSelect?: (type: 'company' | 'department' | 'job_role' | 'responsible_name' | 'linkType' | 'nature' | 'name' | 'level', value: string) => void;
   onExportPdf?: (employee: Employee) => void;
+  selectionMode?: boolean;
+  isSelected?: boolean;
+  onToggleSelect?: (id: string) => void;
 }
 
 const STATUS_STYLES: Record<string, string> = {
@@ -75,6 +78,9 @@ export function PeopleMobileCard({
   expandAll = false,
   onFilterSelect,
   onExportPdf,
+  selectionMode = false,
+  isSelected = false,
+  onToggleSelect,
 }: PeopleMobileCardProps) {
   const [copied, setCopied] = useState(false);
   const [copiedPix, setCopiedPix] = useState(false);
@@ -207,15 +213,33 @@ export function PeopleMobileCard({
   return (
     <div
       className={`bg-white rounded-2xl border transition-all hover:shadow-md p-4 active:scale-[0.99] cursor-pointer relative ${
-        isExternal ? "border-amber-200/60 bg-gradient-to-br from-white to-amber-50/10" : "border-slate-200"
+        selectionMode && isSelected
+          ? "border-blue-500 ring-2 ring-blue-500/20 bg-blue-50/20"
+          : isExternal
+            ? "border-amber-200/60 bg-gradient-to-br from-white to-amber-50/10"
+            : "border-slate-200"
       }`}
-      onClick={() => setIsHovered(!isHovered)}
+      onClick={() => {
+        if (selectionMode && onToggleSelect) {
+          onToggleSelect(employee.id);
+          return;
+        }
+        setIsHovered(!isHovered);
+      }}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       role="button"
       tabIndex={0}
-      onKeyDown={(e) => e.key === "Enter" && setIsHovered(!isHovered)}
-      aria-label={`Alternar detalhes de ${displayName}`}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          if (selectionMode && onToggleSelect) {
+            onToggleSelect(employee.id);
+            return;
+          }
+          setIsHovered(!isHovered);
+        }
+      }}
+      aria-label={selectionMode ? `Selecionar ${displayName}` : `Alternar detalhes de ${displayName}`}
     >
       {/* Indicadores de Status & Logotipo da Empresa no topo direito */}
       <div className="absolute top-3.5 right-4 flex flex-col items-end gap-1" onClick={(e) => e.stopPropagation()}>
@@ -278,6 +302,24 @@ export function PeopleMobileCard({
       </div>
 
       <div className="flex items-start gap-3">
+        {selectionMode && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSelect?.(employee.id);
+            }}
+            aria-label={isSelected ? `Desmarcar ${displayName}` : `Selecionar ${displayName}`}
+            aria-pressed={isSelected}
+            className={`mt-0.5 w-11 h-11 min-w-[44px] min-h-[44px] -ml-1.5 rounded-xl flex items-center justify-center transition-all shrink-0 border ${
+              isSelected
+                ? "bg-blue-600 border-blue-600 text-white shadow-sm"
+                : "bg-slate-50 border-slate-300 text-transparent hover:border-blue-400"
+            }`}
+          >
+            <Check size={16} strokeWidth={3} />
+          </button>
+        )}
         {/* Avatar / Logo & Classification Badge beneath (Tapping/Clicking opens ProfileDrawer) */}
         <div 
           onClick={(e) => {

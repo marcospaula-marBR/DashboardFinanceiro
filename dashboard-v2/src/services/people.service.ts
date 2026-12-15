@@ -52,6 +52,39 @@ export class PeopleService {
   }
 
   /**
+   * Busca em lote o histórico de alterações de múltiplos colaboradores agrupado por employee_id.
+   */
+  static async getEmployeesHistoryBatch(
+    employeeIds: string[],
+    isTestMode?: boolean
+  ): Promise<Record<string, any[]>> {
+    const uniqueIds = Array.from(new Set((employeeIds || []).filter(Boolean)));
+    if (uniqueIds.length === 0) return {};
+
+    const table = isTestMode ? 'employee_history_test' : 'employee_history';
+    const { data, error } = await supabase
+      .from(table)
+      .select('*')
+      .in('employee_id', uniqueIds)
+      .order('change_date', { ascending: false });
+
+    if (error) {
+      if (isTestMode && error.code === '42P01') return {};
+      console.error(`[PeopleService] Erro ao buscar histórico em lote:`, error);
+      return {};
+    }
+
+    const grouped: Record<string, any[]> = {};
+    for (const row of data || []) {
+      const empId = String((row as RawEmployeeHistoryRow).employee_id || '');
+      if (!empId) continue;
+      if (!grouped[empId]) grouped[empId] = [];
+      grouped[empId].push(hydrateHistoryRowFromDb(row as RawEmployeeHistoryRow));
+    }
+    return grouped;
+  }
+
+  /**
    * Atualiza um item do histórico (ex: para adicionar anexo ou atualizar evolução).
    */
   static async updateHistoryItem(id: string, updates: Partial<RawEmployeeHistoryRow>, isTestMode?: boolean): Promise<void> {

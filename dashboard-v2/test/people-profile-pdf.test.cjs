@@ -64,6 +64,10 @@ const {
   buildBatchProfilesFullPdfHtml,
   buildBatchAuditPdfHtml,
   buildBatchAuditCsv,
+  buildSafeProfilePdfFilename,
+  renderProfilesVectorPdf,
+  exportBatchProfilesConsolidatedPdf,
+  exportBatchProfilesIndividualPdfs,
 } = svc;
 
 console.log('=== TESTES UNITÁRIOS: PEOPLE PDF PJ (RAZÃO SOCIAL, SEM FOTO, RESPONSÁVEL LEGAL) ===\n');
@@ -558,4 +562,237 @@ assert(fullWithMilestonesHtml.includes('Tático') && fullWithMilestonesHtml.incl
 assert(!/violet|purple|#7c3aed|#8b5cf6/i.test(auditWithMilestonesHtml + fullWithMilestonesHtml), 'Paleta de marcos sem violeta/roxo');
 console.log('✓ 9. Sinalização visual de alterações nos gráficos e tabelas dos PDFs (Auditoria e Ficha) validada');
 
-console.log('\nTodos os 9 blocos de teste People Profile PDF passaram com sucesso!');
+// 10. Ficha Completa em Lote com Trajetória, Vínculo Anterior e Gráfico SVG de Evolução
+const linkedPreviousClt = {
+  id: 'clt-prev-1',
+  name: 'Carlos Eduardo Oliveira',
+  linkType: 'CLT',
+  company: 'MarBR',
+  job_role: 'Técnico de Suporte',
+  start_date: '2023-01-10',
+  resignation_date: '2025-01-31',
+  status: 'Desligado',
+};
+const samplePjWithPrev = {
+  ...samplePjMei,
+  linked_previous_employee_id: 'clt-prev-1',
+  is_unified_history: true,
+};
+const sampleCltHistory = [
+  {
+    id: 'hc1',
+    employee_id: 'clt-1',
+    event_type: 'Salário',
+    change_date: '2025-06-01',
+    previous_value: '1800',
+    new_value: '2100',
+    observations: 'Promoção anual',
+  },
+];
+const batchFullWithTrajectoryHtml = buildBatchProfilesFullPdfHtml({
+  employees: [samplePjWithPrev, sampleClt],
+  allEmployees: [linkedPreviousClt, samplePjWithPrev, sampleClt],
+  allMonthlyCosts: [
+    ...costsWithMilestones,
+    {
+      id: 'c-prev-clt',
+      employee_id: 'clt-prev-1',
+      competencia: '2025-01-01',
+      vinculo_tipo: 'CLT',
+      valor_fixo: 3000,
+      valor_fgts: 240,
+      valor_liquido: 3000,
+      origem: 'folha_clt',
+    },
+    {
+      id: 'c-clt-now',
+      employee_id: 'clt-1',
+      competencia: '2026-10-01',
+      vinculo_tipo: 'CLT',
+      valor_fixo: 2100,
+      valor_fgts: 168,
+      valor_liquido: 2100,
+      origem: 'folha_clt',
+    },
+  ],
+  historyByEmployeeId: {
+    'pj-mei-1': historyMilestones,
+    'clt-1': sampleCltHistory,
+  },
+  options: {
+    includePersonal: true,
+    includeContractual: true,
+    includeAddressContact: true,
+    includeBanking: true,
+    includeRemuneration: true,
+    includeTrajectory: true,
+    includeCostsHistory: true,
+    includeCostsChart: true,
+  },
+  getCompanyLogoUrl: () => 'https://cdn.example.com/logos/marbr.png',
+});
+assert(batchFullWithTrajectoryHtml.includes('6. Trajetória &amp; Histórico de Alterações'), 'Lote deve renderizar seção de trajetória quando habilitada');
+assert(batchFullWithTrajectoryHtml.includes('<svg'), 'Lote deve renderizar gráfico SVG quando includeCostsChart=true');
+assert(batchFullWithTrajectoryHtml.includes('Técnico de Suporte'), 'Lote deve exibir vínculo anterior linkado na ficha PJ');
+assert(batchFullWithTrajectoryHtml.includes('Marcos de Evolução Sinalizados no Gráfico'), 'Lote deve manter badges de marcos');
+assert(!/violet|purple|#7c3aed|#8b5cf6/i.test(batchFullWithTrajectoryHtml), 'Lote completo com SVG não deve usar cores roxas/violetas');
+console.log('✓ 10. Lote completo com trajetória, vínculo anterior, gráfico SVG e marcos validado');
+
+// 11. Nomes de arquivos seguros + Renderização PDF Vetorial Consolidada e Individual (mock jsPDF/autoTable)
+assert.strictEqual(
+  buildSafeProfilePdfFilename(samplePjMei, 'Ficha'),
+  'Ficha_55_123_456_OLIVEIRA_TECH_SERVICOS.pdf'
+);
+assert.strictEqual(
+  buildSafeProfilePdfFilename(
+    { name: 'Pedro Alves', linkType: 'PJ', pj_type: '99.888.777/0001-66', corporate_name: 'D.Z.M. LTDA' },
+    'Ficha'
+  ),
+  'Ficha_CNPJ_99_888_777_0001_66.pdf',
+  'Arquivo PJ sem Razão Social válida deve usar CNPJ e nunca o nome pessoal'
+);
+assert.strictEqual(
+  buildSafeProfilePdfFilename(sampleClt, 'Ficha'),
+  'Ficha_Bruno_Viana_de_Sousa.pdf'
+);
+
+const createMockJsPdfRecorder = () => {
+  const savedFiles = [];
+  class MockJsPdf {
+    constructor() {
+      this.pageCount = 1;
+      this.texts = [];
+      this.tables = [];
+      this.fillColors = [];
+      this.lastAutoTable = { finalY: 58 };
+      this.internal = { pageSize: { getWidth: () => 210, getHeight: () => 297 } };
+    }
+    addPage() {
+      this.pageCount += 1;
+    }
+    getNumberOfPages() {
+      return this.pageCount;
+    }
+    setPage() {}
+    setFillColor(r, g, b) {
+      this.fillColors.push([r, g, b]);
+    }
+    setTextColor() {}
+    setDrawColor() {}
+    rect() {}
+    roundedRect() {}
+    line() {}
+    setFont() {}
+    setFontSize() {}
+    splitTextToSize(str) {
+      return [String(str || '')];
+    }
+    text(content) {
+      if (Array.isArray(content)) {
+        this.texts.push(...content.map(String));
+      } else {
+        this.texts.push(String(content || ''));
+      }
+    }
+    save(filename) {
+      savedFiles.push(filename);
+    }
+  }
+  const createdDocs = [];
+  class TrackedMockJsPdf extends MockJsPdf {
+    constructor(opts) {
+      super(opts);
+      createdDocs.push(this);
+    }
+  }
+  const mockAutoTable = (doc, cfg) => {
+    doc.tables.push(cfg);
+    doc.lastAutoTable = { finalY: (cfg.startY || 40) + 18 };
+  };
+  return { TrackedMockJsPdf, mockAutoTable, createdDocs, savedFiles };
+};
+
+(async () => {
+  const rec = createMockJsPdfRecorder();
+  const vectorDoc = new rec.TrackedMockJsPdf({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  renderProfilesVectorPdf(vectorDoc, rec.mockAutoTable, {
+    employees: [samplePjMei, sampleClt],
+    allEmployees: [linkedPreviousClt, samplePjMei, sampleClt],
+    allMonthlyCosts: costsWithMilestones,
+    historyByEmployeeId: { 'pj-mei-1': historyMilestones, 'clt-1': sampleCltHistory },
+    options: {
+      includePersonal: true,
+      includeContractual: true,
+      includeAddressContact: true,
+      includeBanking: false,
+      includeRemuneration: true,
+      includeTrajectory: true,
+      includeCostsHistory: true,
+      includeCostsChart: true,
+    },
+  });
+  assert.strictEqual(vectorDoc.pageCount, 2, 'PDF vetorial consolidado deve criar 1 página por colaborador selecionado');
+  assert(vectorDoc.texts.includes('55.123.456 OLIVEIRA TECH SERVICOS'), 'Cabeçalho PJ vetorial deve exibir Razão Social');
+  assert(vectorDoc.texts.includes('Bruno Viana de Sousa'), 'Cabeçalho CLT vetorial deve exibir nome do colaborador');
+  assert(!vectorDoc.texts.some((t) => t.includes('DADOS BANCÁRIOS & PIX')), 'Seção desmarcada (Bancários) não deve ser emitida no PDF vetorial');
+  assert(
+    !vectorDoc.fillColors.some(([r, g, b]) => r === 124 && g === 58 && b === 237),
+    'Cores vetoriais não devem conter roxo/violeta'
+  );
+
+  await exportBatchProfilesConsolidatedPdf(
+    {
+      employees: [samplePjMei, sampleClt],
+      allMonthlyCosts: costsWithMilestones,
+      historyByEmployeeId: { 'pj-mei-1': historyMilestones },
+      options: {
+        includePersonal: true,
+        includeContractual: true,
+        includeAddressContact: false,
+        includeBanking: false,
+        includeRemuneration: true,
+        includeTrajectory: true,
+        includeCostsHistory: true,
+        includeCostsChart: false,
+      },
+      generatedAt: new Date('2026-12-15T12:00:00Z'),
+    },
+    { jsPdfCtor: rec.TrackedMockJsPdf, autoTableFn: rec.mockAutoTable }
+  );
+  assert.deepStrictEqual(rec.savedFiles, ['Fichas_Cadastrais_Lote_2_2026-12-15.pdf']);
+
+  const progressEvents = [];
+  await exportBatchProfilesIndividualPdfs(
+    {
+      employees: [samplePjMei, sampleClt],
+      allMonthlyCosts: costsWithMilestones,
+      options: {
+        includePersonal: true,
+        includeContractual: false,
+        includeAddressContact: false,
+        includeBanking: false,
+        includeRemuneration: false,
+        includeTrajectory: false,
+        includeCostsHistory: false,
+        includeCostsChart: false,
+      },
+    },
+    (p) => progressEvents.push(p),
+    { jsPdfCtor: rec.TrackedMockJsPdf, autoTableFn: rec.mockAutoTable }
+  );
+  assert.strictEqual(progressEvents.length, 2);
+  assert.strictEqual(progressEvents[0].current, 1);
+  assert.strictEqual(progressEvents[0].label, '55.123.456 OLIVEIRA TECH SERVICOS');
+  assert.strictEqual(progressEvents[1].current, 2);
+  assert.strictEqual(progressEvents[1].label, 'Bruno Viana de Sousa');
+  assert.deepStrictEqual(rec.savedFiles.slice(1), [
+    'Ficha_55_123_456_OLIVEIRA_TECH_SERVICOS.pdf',
+    'Ficha_Bruno_Viana_de_Sousa.pdf',
+  ]);
+
+  console.log('✓ 11. Filenames seguros e exportadores vetoriais (consolidado + individuais com progresso) validados');
+  console.log('\nTodos os 11 blocos de teste People Profile PDF passaram com sucesso!');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

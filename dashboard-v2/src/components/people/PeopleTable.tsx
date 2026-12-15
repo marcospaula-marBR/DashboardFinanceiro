@@ -42,6 +42,10 @@ interface PeopleTableProps {
   onTogglePendingAdditive?: () => void;
   pendingAdditiveCount?: number;
   overdueAdditiveCount?: number;
+  selectionMode?: boolean;
+  selectedIds?: string[];
+  onToggleSelect?: (id: string) => void;
+  onToggleSelectAllVisible?: (ids: string[]) => void;
 }
 
 const STATUS_STYLES: Record<string, string> = {
@@ -72,7 +76,11 @@ export function PeopleTable({
   filterPendingAdditive = false,
   onTogglePendingAdditive,
   pendingAdditiveCount = 0,
-  overdueAdditiveCount = 0
+  overdueAdditiveCount = 0,
+  selectionMode = false,
+  selectedIds = [],
+  onToggleSelect,
+  onToggleSelectAllVisible,
 }: PeopleTableProps) {
   const [currentPage, setCurrentPage] = useState(1);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -138,6 +146,10 @@ export function PeopleTable({
   const totalPages = Math.ceil(employees.length / itemsPerPage) || 1;
   const startIndex = (currentPage - 1) * itemsPerPage;
   const paginatedEmployees = employees.slice(startIndex, startIndex + itemsPerPage);
+  const selectedIdSet = new Set(selectedIds);
+  const visibleIds = paginatedEmployees.map(e => e.id);
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every(id => selectedIdSet.has(id));
+  const someVisibleSelected = !allVisibleSelected && visibleIds.some(id => selectedIdSet.has(id));
 
   const handlePrevPage = () => {
     if (currentPage > 1) setCurrentPage(currentPage - 1);
@@ -245,6 +257,25 @@ export function PeopleTable({
         <table className="w-full text-left border-collapse" style={{ minWidth: '1150px' }}>
           <thead>
             <tr className="bg-slate-50/80 text-slate-500 text-[10px] font-black uppercase tracking-wider border-b border-slate-100">
+              {selectionMode && (
+                <th className="py-4 pl-4 pr-2 w-12 text-center">
+                  <button
+                    type="button"
+                    onClick={() => onToggleSelectAllVisible?.(visibleIds)}
+                    aria-label={allVisibleSelected ? "Desmarcar visíveis da página" : "Selecionar todos visíveis da página"}
+                    title={allVisibleSelected ? "Desmarcar visíveis da página" : "Selecionar todos visíveis da página"}
+                    className={`w-9 h-9 rounded-xl border inline-flex items-center justify-center transition-all ${
+                      allVisibleSelected
+                        ? "bg-blue-600 border-blue-600 text-white shadow-sm"
+                        : someVisibleSelected
+                          ? "bg-blue-100 border-blue-400 text-blue-700"
+                          : "bg-white border-slate-300 text-transparent hover:border-blue-400"
+                    }`}
+                  >
+                    {allVisibleSelected ? <Check size={14} strokeWidth={3} /> : someVisibleSelected ? <span className="w-2.5 h-0.5 bg-blue-700 rounded-full" /> : <Check size={14} />}
+                  </button>
+                </th>
+              )}
               <th className="py-4 px-6 min-w-[280px]">Contratado / Perfil</th>
               <th className="py-4 px-4 text-center">Classificação PB</th>
               <th className="py-4 px-4 text-center">Regime & Natureza</th>
@@ -259,7 +290,7 @@ export function PeopleTable({
           <tbody className="divide-y divide-slate-100">
             {paginatedEmployees.length === 0 ? (
               <tr>
-                <td colSpan={9} className="py-12 text-center text-slate-400 text-sm italic">
+                <td colSpan={selectionMode ? 10 : 9} className="py-12 text-center text-slate-400 text-sm italic">
                   Nenhum contratado encontrado para os filtros selecionados.
                 </td>
               </tr>
@@ -317,9 +348,26 @@ export function PeopleTable({
                 return (
                   <tr 
                     key={emp.id} 
-                    className="hover:bg-slate-50/50 transition-all cursor-pointer group"
-                    onClick={() => onEmployeeClick(emp.id)}
+                    className={`hover:bg-slate-50/50 transition-all cursor-pointer group ${selectionMode && selectedIdSet.has(emp.id) ? 'bg-blue-50/40' : ''}`}
+                    onClick={() => selectionMode && onToggleSelect ? onToggleSelect(emp.id) : onEmployeeClick(emp.id)}
                   >
+                    {selectionMode && (
+                      <td className="py-4 pl-4 pr-2 text-center" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => onToggleSelect?.(emp.id)}
+                          aria-label={selectedIdSet.has(emp.id) ? `Desmarcar ${emp.name}` : `Selecionar ${emp.name}`}
+                          aria-pressed={selectedIdSet.has(emp.id)}
+                          className={`w-9 h-9 rounded-xl border inline-flex items-center justify-center transition-all ${
+                            selectedIdSet.has(emp.id)
+                              ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
+                              : 'bg-white border-slate-300 text-transparent hover:border-blue-400'
+                          }`}
+                        >
+                          <Check size={14} strokeWidth={3} />
+                        </button>
+                      </td>
+                    )}
                     <td className="py-4 px-6">
                       <div className="flex items-center gap-3">
                         {isExternal && !(emp.photo_url || emp.avatar) ? (
@@ -657,7 +705,7 @@ export function PeopleTable({
             const historicoCustoMedio = stats?.average;
 
             return (
-              <div key={emp.id} className="relative group" onClick={() => onEmployeeClick(emp.id)}>
+              <div key={emp.id} className="relative group" onClick={() => { if (!selectionMode) onEmployeeClick(emp.id); }}>
                 <PeopleMobileCard 
                   employee={emp}
                   allEmployees={allEmployees || employees}
@@ -678,6 +726,9 @@ export function PeopleTable({
                   historicoCustoMedio={historicoCustoMedio}
                   onFilterSelect={onFilterSelect}
                   onExportPdf={onExportPdf}
+                  selectionMode={selectionMode}
+                  isSelected={selectedIdSet.has(emp.id)}
+                  onToggleSelect={onToggleSelect}
                 />
                 <div className="absolute top-4 right-20 flex gap-1" onClick={e => e.stopPropagation()}>
                   <button onClick={() => onEdit(emp.id)} className="p-1.5 bg-white/95 backdrop-blur border border-slate-200 text-slate-500 hover:text-slate-800 rounded-lg shadow-sm active:scale-90 transition-transform" title="Editar Ficha">

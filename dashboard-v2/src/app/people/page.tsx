@@ -35,7 +35,7 @@ import {
   UserCog, Plus, HandCoins, Coins, Landmark, Target,
   ChevronLeft, LayoutGrid, List, HeartPulse, ShieldAlert, Award,
   ChevronDown, TrendingUp, DollarSign, Wallet, Zap, Wifi, BarChart3,
-  FileText, Printer, Database, Trash2, FileSpreadsheet, FolderDown, Building2, Copy, MapPin, Table, Clock, Phone, Check
+  FileText, Printer, Database, Trash2, FileSpreadsheet, FolderDown, Building2, Copy, MapPin, Table, Clock, Phone, Check, CheckSquare
 } from "lucide-react";
 import { 
   isExternalEntity, 
@@ -50,6 +50,11 @@ import { PeopleEcosystemMap } from "@/components/people/PeopleEcosystemMap";
 import { PeopleGeoLocationMap } from "@/components/people/PeopleGeoLocationMap";
 import { PeopleDomainSubmenuGate, PeopleDomainSubmenuBar } from "@/components/people/PeopleDomainSubmenu";
 import { isPjContractProfile } from "@/services/people-profile-pdf.service";
+import {
+  buildCockpitFilterSummary,
+  selectAllVisibleIds,
+  deselectAllVisibleIds,
+} from "@/services/people-batch-selection.service";
 import {
   canAccessEmployee,
   coerceAllowedPeopleScope,
@@ -126,6 +131,9 @@ export default function PeoplePage() {
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isPayrollBatchModalOpen, setIsPayrollBatchModalOpen] = useState(false);
   const [isBatchPdfModalOpen, setIsBatchPdfModalOpen] = useState(false);
+  const [isBatchSelectionMode, setIsBatchSelectionMode] = useState(false);
+  const [selectedBatchEmployeeIds, setSelectedBatchEmployeeIds] = useState<string[]>([]);
+  const [batchModalInitialMode, setBatchModalInitialMode] = useState<'general' | 'audit' | 'full'>('general');
   const [exportTargetEmp, setExportTargetEmp] = useState<Partial<Employee> | null>(null);
   const [exportTargetHistory, setExportTargetHistory] = useState<any[]>([]);
   const [exportTargetBonds, setExportTargetBonds] = useState<EmploymentContract[]>([]);
@@ -217,6 +225,8 @@ export default function PeoplePage() {
     setFilterInsight(null);
     setCurrentPage(1);
     setIsImportMenuOpen(false);
+    setIsBatchSelectionMode(false);
+    setSelectedBatchEmployeeIds([]);
 
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
@@ -855,6 +865,7 @@ export default function PeoplePage() {
     setFilterStatus([]);
     setFilterInsight(null);
     setShowInativos(false);
+    setSelectedBatchEmployeeIds([]);
     if (typeof window !== 'undefined') {
       try {
         window.sessionStorage.setItem('people_show_inativos_session', 'false');
@@ -862,6 +873,76 @@ export default function PeoplePage() {
         // Ignore storage access errors
       }
     }
+  };
+
+  const cockpitFilterSummary = useMemo(
+    () =>
+      buildCockpitFilterSummary({
+        filterSearch,
+        filterEmpresa,
+        filterStatus,
+        filterVinculo,
+        filterSetor,
+        filterCamada,
+        filterNivel,
+        filterGrau,
+        filterTerceirizado,
+        filterLocalPrestacao,
+        filterRegimeTributario,
+        showInativos,
+        filterInsight,
+      }),
+    [
+      filterSearch,
+      filterEmpresa,
+      filterStatus,
+      filterVinculo,
+      filterSetor,
+      filterCamada,
+      filterNivel,
+      filterGrau,
+      filterTerceirizado,
+      filterLocalPrestacao,
+      filterRegimeTributario,
+      showInativos,
+      filterInsight,
+    ]
+  );
+
+  const activeBatchSelectedIds = useMemo(() => {
+    if (selectedBatchEmployeeIds.length === 0) return [];
+    const filteredSet = new Set(filteredEmployees.map(e => e.id));
+    return selectedBatchEmployeeIds.filter(id => filteredSet.has(id));
+  }, [filteredEmployees, selectedBatchEmployeeIds]);
+
+  const handleToggleBatchEmployee = (id: string) => {
+    setSelectedBatchEmployeeIds(prev =>
+      prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleToggleSelectAllVisibleBatch = (visibleIds: string[]) => {
+    const visibleEmployees = filteredEmployees.filter(e => visibleIds.includes(e.id));
+    setSelectedBatchEmployeeIds(prev => {
+      const prevSet = new Set(prev);
+      const allSelected = visibleIds.length > 0 && visibleIds.every(id => prevSet.has(id));
+      return allSelected
+        ? deselectAllVisibleIds(prev, visibleEmployees)
+        : selectAllVisibleIds(prev, visibleEmployees);
+    });
+  };
+
+  const handleSelectAllFilteredBatch = () => {
+    setSelectedBatchEmployeeIds(filteredEmployees.map(e => e.id));
+  };
+
+  const handleClearBatchSelection = () => {
+    setSelectedBatchEmployeeIds([]);
+  };
+
+  const handleOpenBatchModal = (mode: 'general' | 'audit' | 'full') => {
+    setBatchModalInitialMode(mode);
+    setIsBatchPdfModalOpen(true);
   };
 
   const insightCounts = useMemo(() => {
@@ -1617,10 +1698,37 @@ export default function PeoplePage() {
               </>
             )}
 
+            {/* Modo Seleção em Lote no Cockpit */}
+            <button
+              type="button"
+              onClick={() => setIsBatchSelectionMode(prev => !prev)}
+              className={`flex items-center gap-1.5 px-4 py-2 min-h-[40px] border rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase shadow-sm ${
+                isBatchSelectionMode
+                  ? 'border-blue-500 bg-blue-600 text-white hover:bg-blue-700'
+                  : 'border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700'
+              }`}
+              title="Ativar checkboxes nos cards e na tabela para selecionar múltiplos colaboradores para PDF em lote"
+            >
+              <CheckSquare size={15} />
+              <span>{isBatchSelectionMode ? `Seleção Ativa (${activeBatchSelectedIds.length})` : 'Selecionar em Lote'}</span>
+            </button>
+
+            {/* Atalho Direto: Fichas PDF em Lote */}
+            <button
+              type="button"
+              onClick={() => handleOpenBatchModal('full')}
+              className="flex items-center gap-1.5 px-4 py-2 min-h-[40px] border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase shadow-sm"
+              title="Gerar, baixar ou imprimir fichas cadastrais completas em lote respeitando filtros e seleção"
+            >
+              <Printer size={15} className="text-blue-600" />
+              <span>Fichas PDF (Lote)</span>
+            </button>
+
             {/* Botão Exportar Lote PDF */}
             <button
-              onClick={() => setIsBatchPdfModalOpen(true)}
-              className="flex items-center gap-1.5 px-4 py-2 border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase shadow-sm"
+              type="button"
+              onClick={() => handleOpenBatchModal('general')}
+              className="flex items-center gap-1.5 px-4 py-2 min-h-[40px] border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase shadow-sm"
               title="Gerar relatórios customizados de colaboradores (headcount), auditoria de custos e fichas cadastrais (PDF / Impressão)"
             >
               <FileText size={15} /> Gerar Relatórios
@@ -2563,6 +2671,72 @@ export default function PeoplePage() {
             </div>
           )}
 
+          {/* ── Barra Executiva de Seleção Múltipla em Lote ── */}
+          {isBatchSelectionMode && (
+            <div className="mt-6 bg-slate-900 text-white rounded-2xl p-4 shadow-lg border border-slate-700 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-500/20 text-blue-300 border border-blue-400/30 text-[11px] font-black uppercase">
+                    <CheckSquare size={13} /> Seleção em Lote
+                  </span>
+                  <span className="text-sm font-black text-white">
+                    {activeBatchSelectedIds.length} selecionado(s) no filtro atual
+                  </span>
+                  <span className="text-xs text-slate-400 font-bold">
+                    ({filteredEmployees.length} registros visíveis)
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-300">
+                  Toque nos cards ou marque as linhas da tabela para incluir/remover colaboradores antes de emitir os PDFs.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSelectAllFilteredBatch}
+                  disabled={filteredEmployees.length === 0}
+                  className="px-3 py-2.5 min-h-[44px] rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-100 disabled:opacity-40 transition-all"
+                >
+                  Marcar todos do filtro ({filteredEmployees.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearBatchSelection}
+                  disabled={activeBatchSelectedIds.length === 0}
+                  className="px-3 py-2.5 min-h-[44px] rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-300 disabled:opacity-40 transition-all"
+                >
+                  Limpar seleção
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenBatchModal('full')}
+                  disabled={filteredEmployees.length === 0}
+                  className="px-4 py-2.5 min-h-[44px] rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black uppercase flex items-center gap-1.5 shadow-md disabled:opacity-40 transition-all"
+                >
+                  <Printer size={14} />
+                  <span>Gerar Fichas PDF ({activeBatchSelectedIds.length > 0 ? activeBatchSelectedIds.length : filteredEmployees.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenBatchModal('general')}
+                  disabled={filteredEmployees.length === 0}
+                  className="px-3.5 py-2.5 min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase flex items-center gap-1.5 shadow-md disabled:opacity-40 transition-all"
+                >
+                  <FileText size={14} />
+                  <span>Relatório Geral ({activeBatchSelectedIds.length > 0 ? activeBatchSelectedIds.length : filteredEmployees.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsBatchSelectionMode(false)}
+                  className="px-3 py-2.5 min-h-[44px] rounded-xl bg-transparent hover:bg-slate-800 border border-slate-600 text-xs font-bold text-slate-300 flex items-center gap-1 transition-all"
+                >
+                  <X size={14} />
+                  <span>Sair da Seleção</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* ── Main List/Grid rendering ── */}
           {isLoadingEmployees ? (
             <div className="p-12 flex items-center justify-center bg-white rounded-2xl border border-slate-200 shadow-sm mt-6">
@@ -2602,6 +2776,10 @@ export default function PeoplePage() {
               onTogglePendingAdditive={() => setFilterInsight(filterInsight === 'aditivo_pendente' ? null : 'aditivo_pendente')}
               pendingAdditiveCount={insightCounts.aditivoPendente}
               overdueAdditiveCount={insightCounts.aditivoOverdue}
+              selectionMode={isBatchSelectionMode}
+              selectedIds={activeBatchSelectedIds}
+              onToggleSelect={handleToggleBatchEmployee}
+              onToggleSelectAllVisible={handleToggleSelectAllVisibleBatch}
             />
           ) : (
             <div>
@@ -2758,6 +2936,9 @@ export default function PeoplePage() {
                         expandAll={expandAllCards}
                         onFilterSelect={handleFilterSelect}
                         onExportPdf={handleOpenSinglePdfExport}
+                        selectionMode={isBatchSelectionMode}
+                        isSelected={activeBatchSelectedIds.includes(emp.id)}
+                        onToggleSelect={handleToggleBatchEmployee}
                       />
                     );
                   })
@@ -2865,13 +3046,22 @@ export default function PeoplePage() {
         isTestMode={isTestMode}
       />
 
-      <BatchPdfExportModal
-        isOpen={isBatchPdfModalOpen}
-        onClose={() => setIsBatchPdfModalOpen(false)}
-        employees={scopedEmployees}
-        allMonthlyCosts={scopedMonthlyCosts}
-        domainScope={activeScope}
-      />
+      {isBatchPdfModalOpen && (
+        <BatchPdfExportModal
+          isOpen={isBatchPdfModalOpen}
+          onClose={() => setIsBatchPdfModalOpen(false)}
+          employees={scopedEmployees}
+          allEmployeesForLinks={employees}
+          allMonthlyCosts={scopedMonthlyCosts}
+          domainScope={activeScope}
+          cockpitFilteredEmployees={filteredEmployees}
+          hasCockpitFilters={hasActiveFilters}
+          cockpitFilterSummary={cockpitFilterSummary}
+          initialSelectedIds={activeBatchSelectedIds}
+          initialReportMode={batchModalInitialMode}
+          isTestMode={isTestMode}
+        />
+      )}
 
       {exportTargetEmp && (
         <ProfileExportModal

@@ -128,6 +128,8 @@ export interface BatchProfilePdfOptions {
   includeBanking: boolean;
   includeRemuneration: boolean;
   includeCostsHistory: boolean;
+  includeTrajectory?: boolean;
+  includeCostsChart?: boolean;
 }
 
 export interface BatchProfilesFullPdfParams {
@@ -135,8 +137,33 @@ export interface BatchProfilesFullPdfParams {
   allMonthlyCosts: MonthlyCost[];
   options: BatchProfilePdfOptions;
   getCompanyLogoUrl: (company?: string) => string;
+  historyByEmployeeId?: Record<string, ProfilePdfHistoryItem[]>;
+  allEmployees?: Partial<Employee>[];
   generatedAt?: Date;
 }
+
+export interface ProfileVectorJsPdfDoc {
+  setFont(font: string, style?: string): void;
+  setFontSize(size: number): void;
+  setTextColor(r: number, g: number, b: number): void;
+  setFillColor(r: number, g: number, b: number): void;
+  setDrawColor(r: number, g: number, b: number): void;
+  setLineWidth(width: number): void;
+  roundedRect(x: number, y: number, w: number, h: number, rx: number, ry: number, style?: string): void;
+  line(x1: number, y1: number, x2: number, y2: number): void;
+  text(text: string | string[], x: number, y: number, options?: Record<string, unknown>): void;
+  addPage(): void;
+  getNumberOfPages?: () => number;
+  setPage?: (page: number) => void;
+  save?: (filename: string) => void;
+  internal: { pageSize: { getWidth(): number; getHeight(): number } };
+  lastAutoTable?: { finalY: number };
+}
+
+export type ProfileVectorAutoTableFn = (
+  doc: ProfileVectorJsPdfDoc,
+  options: Record<string, unknown>
+) => void;
 
 export interface BatchAuditSummaryItem {
   employee: Partial<Employee>;
@@ -1289,7 +1316,19 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
 }
 
 export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams): string {
-  const { employees, allMonthlyCosts, options, getCompanyLogoUrl } = params;
+  const {
+    employees,
+    allMonthlyCosts,
+    options,
+    getCompanyLogoUrl,
+    historyByEmployeeId = {},
+    allEmployees = [],
+  } = params;
+
+  const employeeLookup = new Map<string, Partial<Employee>>();
+  for (const emp of [...allEmployees, ...employees]) {
+    if (emp?.id) employeeLookup.set(emp.id, emp);
+  }
 
   let batchHtml = `
     <!DOCTYPE html>
@@ -1324,7 +1363,21 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
     const identity = resolveProfilePdfIdentity(profile);
     const isPJ = identity.isPJ;
     const companyLogoUrl = getCompanyLogoUrl(profile.company);
-    const empCosts = allMonthlyCosts.filter((c) => c.employee_id === profile.id);
+    const empHistory = (profile.id ? historyByEmployeeId[profile.id] : undefined) || [];
+    const previousProfile = profile.linked_previous_employee_id
+      ? employeeLookup.get(profile.linked_previous_employee_id) || null
+      : null;
+
+    const empCostIds = new Set<string>();
+    if (profile.id) empCostIds.add(profile.id);
+    if (profile.is_unified_history !== false && previousProfile?.id) {
+      empCostIds.add(previousProfile.id);
+    }
+
+    const empCosts = allMonthlyCosts
+      .filter((c) => empCostIds.has(c.employee_id))
+      .sort((a, b) => a.competencia.localeCompare(b.competencia));
+    const milestoneMap = buildCompetenciaMilestoneMap(empHistory, isPJ);
 
     const costTotals =
       empCosts.length > 0
@@ -1426,7 +1479,19 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
             <div class="field"><span class="field-label">${isPJ ? 'Escopo / Objeto do Serviço' : 'Cargo / Função'}</span><span class="field-value">${escapeHtml(profile.job_role || '-')}</span></div>
             <div class="field"><span class="field-label">Local de Prestação</span><span class="field-value">${escapeHtml(profile.service_location || '-')}</span></div>
             <div class="field"><span class="field-label">Status</span><span class="field-value">${escapeHtml(profile.status || '-')}</span></div>
+            <div class="field"><span class="field-label">${isPJ ? 'Início do Contrato' : 'Admissão'}</span><span class="field-value">${escapeHtml(formatDateBr(profile.start_date))}</span></div>
+            <div class="field"><span class="field-label">${isPJ ? 'Vencimento / Término' : 'Encerramento / Término'}</span><span class="field-value">${escapeHtml(formatDateBr(profile.contract_expiry_date || profile.resignation_date))}</span></div>
           </div>
+          ${profile.is_unified_history !== false && previousProfile ? `
+            <div class="sub-block" style="border-left-color: #2563eb; margin-top: 10px;">
+              <div class="sub-block-title" style="color: #1e40af;">Vínculo Contratual Anterior Unificado</div>
+              <div class="grid-3">
+                <div class="field" style="background: #ffffff;"><span class="field-label">Regime / Empresa</span><span class="field-value">${escapeHtml(previousProfile.linkType || 'CLT')} • ${escapeHtml(previousProfile.company || '-')}</span></div>
+                <div class="field" style="background: #ffffff;"><span class="field-label">Cargo / Escopo Anterior</span><span class="field-value">${escapeHtml(previousProfile.job_role || '-')}</span></div>
+                <div class="field" style="background: #ffffff;"><span class="field-label">Vigência Anterior</span><span class="field-value">${escapeHtml(formatDateBr(previousProfile.start_date))} até ${escapeHtml(formatDateBr(previousProfile.resignation_date))}</span></div>
+              </div>
+            </div>
+          ` : ''}
         </div>
       `;
     }
@@ -1485,12 +1550,64 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
     }
 
     if (options.includeRemuneration) {
+      const remFixo = Number(profile.remuneration_fixed || profile.remuneration || 0);
+      const remBonus = Number(profile.remuneration_bonus || 0);
+      const remComissao = Number(profile.remuneration_commission || 0);
+      const remConn = Number(profile.remuneration_connectivity || 0);
+      const remInc = Number(profile.remuneration_incentives || 0);
+      const remTotal = remFixo + remBonus + remComissao + remConn + remInc;
+
       batchHtml += `
         <div class="section">
           <div class="section-title">${isPJ ? '5. Honorários Contratuais' : '5. Remuneração Base Contratual'}</div>
           <div class="grid-3">
-            <div class="field"><span class="field-label">${isPJ ? 'Valor Contrato (Honorários)' : 'Valor Base'}</span><span class="field-value">${formatCurrencyBrl(profile.remuneration_fixed || profile.remuneration || 0)}</span></div>
+            <div class="field"><span class="field-label">${isPJ ? 'Valor Contrato (Honorários)' : 'Valor Base'}</span><span class="field-value">${formatCurrencyBrl(remFixo)}</span></div>
+            <div class="field"><span class="field-label">Bônus / Variável</span><span class="field-value">${formatCurrencyBrl(remBonus)}</span></div>
+            <div class="field"><span class="field-label">Comissão</span><span class="field-value">${formatCurrencyBrl(remComissao)}</span></div>
+            <div class="field"><span class="field-label">Conectividade</span><span class="field-value">${formatCurrencyBrl(remConn)}</span></div>
+            <div class="field"><span class="field-label">Incentivos</span><span class="field-value">${formatCurrencyBrl(remInc)}</span></div>
+            <div class="field" style="background: #ecfdf5; border-color: #a7f3d0;"><span class="field-label" style="color: #047857;">Total Mensal Estimado</span><span class="field-value" style="color: #047857;">${formatCurrencyBrl(remTotal)}</span></div>
           </div>
+        </div>
+      `;
+    }
+
+    if (options.includeTrajectory && empHistory.length > 0) {
+      batchHtml += `
+        <div class="section">
+          <div class="section-title">6. Trajetória &amp; Histórico de Alterações</div>
+          <table>
+            <thead>
+              <tr>
+                <th>Data</th>
+                <th>Tipo de Evento</th>
+                <th>Anterior</th>
+                <th>Novo</th>
+                <th>Observações</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${empHistory
+                .map((h) => {
+                  const evType = formatHistoryEventDisplayType(h.event_type, isPJ);
+                  const obs = (h.observations || '')
+                    .replace(/\bCargo\b/g, isPJ ? 'Escopo' : 'Cargo')
+                    .replace(/\bcargo\b/g, isPJ ? 'escopo' : 'cargo')
+                    .replace(/\bRemuneração\b/g, isPJ ? 'Honorários' : 'Remuneração')
+                    .replace(/\bremuneração\b/g, isPJ ? 'honorários' : 'remuneração');
+                  return `
+                    <tr>
+                      <td>${escapeHtml(formatDateBr(h.change_date))}</td>
+                      <td><strong>${escapeHtml(evType)}</strong></td>
+                      <td>${escapeHtml(h.previous_value || '-')}</td>
+                      <td><strong>${escapeHtml(h.new_value || '-')}</strong></td>
+                      <td>${escapeHtml(obs || '-')}</td>
+                    </tr>
+                  `;
+                })
+                .join('')}
+            </tbody>
+          </table>
         </div>
       `;
     }
@@ -1499,7 +1616,7 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
       const sortedCosts = [...empCosts].sort((a, b) => a.competencia.localeCompare(b.competencia));
       batchHtml += `
         <div class="section">
-          <div class="section-title">6. Histórico de Custos por Competência e Totalizadores</div>
+          <div class="section-title">${options.includeTrajectory ? '7.' : '6.'} Histórico de Custos por Competência e Totalizadores</div>
           <div style="margin-bottom: 12px; background: #fffdf5; border: 1.5px solid #fef3c7; padding: 10px; border-radius: 8px;">
             <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;">
               <div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total Valor Contrato</span><span class="field-value">${formatCurrencyBrl(costTotals.fixed)}</span></div>
@@ -1510,6 +1627,15 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
               <div class="field" style="border-left: 4px solid #b45309; background: #fef3c7;"><span class="field-label" style="color: #92400e; font-weight:800;">TOTAL ACUMULADO</span><span class="field-value" style="color: #b45309;">${formatCurrencyBrl(costTotals.realCost)}</span></div>
             </div>
           </div>
+          ${options.includeCostsChart && sortedCosts.length > 0 ? `
+            <div style="margin-top: 10px; margin-bottom: 12px; background: #ffffff; border: 1px solid #cbd5e1; padding: 10px; border-radius: 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
+              <div style="font-size: 9.5px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 8px;">
+                Gráfico de Evolução do Custo Histórico por Competência
+              </div>
+              ${buildEvolutionSvgChart(sortedCosts, { minWidth: 520, barMaxH: 78, baseY: 138, svgH: 205, topY: 24, xOffset: 36 }, milestoneMap)}
+              ${buildChartMilestoneLegendAndNotesHtml(sortedCosts, milestoneMap)}
+            </div>
+          ` : ''}
           <table>
             <thead>
               <tr>
@@ -1529,9 +1655,14 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
                   const isCLT = c.vinculo_tipo === 'CLT';
                   const cReal = (c.valor_liquido || 0) + (isCLT ? c.valor_adiantamento || 0 : 0);
                   const badgeOrigem = getCostOrigemBadgeStyle(c.origem);
+                  const compYM = String(c.competencia || '').slice(0, 7);
+                  const rowMilestone = milestoneMap[compYM];
                   return `
                     <tr>
-                      <td><strong>${escapeHtml(c.competencia.slice(0, 7))}</strong></td>
+                      <td>
+                        <strong>${escapeHtml(compYM)}</strong>
+                        ${renderCompetenciaMilestoneBadgesHtml(rowMilestone)}
+                      </td>
                       <td>${escapeHtml(c.vinculo_tipo)}</td>
                       <td>
                         <span class="badge-source" style="background: ${badgeOrigem.bg}; color: ${badgeOrigem.color}; border: 1px solid ${badgeOrigem.border};">
@@ -1993,4 +2124,381 @@ export function buildBatchAuditCsv(params: BatchAuditCsvParams): string {
   csv += `\n"TOTAL GERAL CONSOLIDADO";"";"";"";"";"";"";"";"";"";"";${totalGeralPrevisto.toFixed(2)};${totalGeralFixo.toFixed(2)};${totalGeralBonus.toFixed(2)};${totalGeralComissao.toFixed(2)};${totalGeralExtras.toFixed(2)};${totalGeralBeneficios.toFixed(2)};${totalGeralFgts.toFixed(2)};${totalGeralDecFer.toFixed(2)};${totalGeralDescontos.toFixed(2)};${totalGeralReal.toFixed(2)};${(totalGeralReal - totalGeralPrevisto).toFixed(2)};"";""\n`;
 
   return csv;
+}
+
+/**
+ * Gera nome seguro de arquivo PDF respeitando a blindagem jurídica PJ (Razão Social/CNPJ).
+ */
+export function buildSafeProfilePdfFilename(
+  profile: Partial<Employee>,
+  prefix = 'Ficha'
+): string {
+  const identity = resolveProfilePdfIdentity(profile);
+  const rawTitle = identity.headerTitle || 'Colaborador';
+  const slug = rawTitle
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
+  return `${prefix}_${slug || 'Registro'}.pdf`;
+}
+
+/**
+ * Renderiza 1 ou múltiplas fichas cadastrais completas em PDF vetorial (A4 retrato, 1 ficha por página inicial).
+ */
+export function renderProfilesVectorPdf(
+  doc: ProfileVectorJsPdfDoc,
+  autoTableFn: ProfileVectorAutoTableFn,
+  params: BatchProfilesFullPdfParams
+): void {
+  const {
+    employees = [],
+    allMonthlyCosts = [],
+    options,
+    historyByEmployeeId = {},
+    allEmployees = [],
+    generatedAt,
+  } = params;
+  const now = generatedAt || new Date();
+
+  const employeeLookup = new Map<string, Partial<Employee>>();
+  for (const emp of [...allEmployees, ...employees]) {
+    if (emp?.id) employeeLookup.set(emp.id, emp);
+  }
+
+  if (employees.length === 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Nenhum registro selecionado para emissão de fichas.', 14, 24);
+    return;
+  }
+
+  const pageWidth = doc.internal?.pageSize?.getWidth ? doc.internal.pageSize.getWidth() : 210;
+
+  employees.forEach((profile, index) => {
+    if (index > 0) {
+      doc.addPage();
+    }
+
+    const identity = resolveProfilePdfIdentity(profile);
+    const isPJ = identity.isPJ;
+    const empHistory = (profile.id ? historyByEmployeeId[profile.id] : undefined) || [];
+    const previousProfile = profile.linked_previous_employee_id
+      ? employeeLookup.get(profile.linked_previous_employee_id) || null
+      : null;
+
+    const empCostIds = new Set<string>();
+    if (profile.id) empCostIds.add(profile.id);
+    if (profile.is_unified_history !== false && previousProfile?.id) {
+      empCostIds.add(previousProfile.id);
+    }
+
+    const sortedCosts = allMonthlyCosts
+      .filter((c) => empCostIds.has(c.employee_id))
+      .sort((a, b) => a.competencia.localeCompare(b.competencia));
+
+    const accent: [number, number, number] = isPJ ? [15, 118, 110] : [217, 119, 6];
+
+    // Cabeçalho da ficha
+    doc.setFillColor(accent[0], accent[1], accent[2]);
+    doc.roundedRect(14, 12, pageWidth - 28, 18, 2, 2, 'F');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12.5);
+    doc.setTextColor(255, 255, 255);
+    doc.text(identity.headerTitle, 18, 19.5);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    const subHeader = isPJ
+      ? `Ficha PJ • CNPJ: ${identity.cnpj || '-'} • Regime: ${identity.regimeLabel} • Contratante: ${profile.company || 'MarBR'}`
+      : `Ficha Cadastral • ${profile.job_role || 'Colaborador'} • Empresa: ${profile.company || 'MarBR'} • ${identity.regimeLabel}`;
+    doc.text(subHeader, 18, 25.5);
+
+    doc.setFontSize(7.5);
+    doc.text(
+      `Ficha ${index + 1} de ${employees.length} • Emissão ${now.toLocaleDateString('pt-BR')}`,
+      pageWidth - 18,
+      19.5,
+      { align: 'right' }
+    );
+
+    let curY = 34;
+
+    const pushSectionTable = (title: string, bodyRows: string[][], headRow?: string[]) => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text(title, 14, curY);
+
+      autoTableFn(doc, {
+        startY: curY + 2,
+        head: headRow ? [headRow] : undefined,
+        body: bodyRows,
+        theme: 'grid',
+        headStyles: {
+          fillColor: isPJ ? [19, 78, 74] : [30, 41, 59],
+          textColor: [255, 255, 255],
+          fontStyle: 'bold',
+          fontSize: 7.5,
+        },
+        bodyStyles: { fontSize: 7.5, textColor: [30, 41, 59] },
+        margin: { left: 14, right: 14 },
+      });
+      curY = (doc.lastAutoTable?.finalY ?? curY + 20) + 5;
+    };
+
+    if (options.includePersonal) {
+      if (isPJ) {
+        pushSectionTable('1. IDENTIFICAÇÃO DA PESSOA JURÍDICA (CNPJ)', [
+          ['Razão Social', identity.corporateName || '-', 'CNPJ', identity.cnpj || '-'],
+          ['Regime', identity.regimeLabel, 'Nível / Grau', `${profile.nivel || '-'} / ${profile.grau || '-'}`],
+        ]);
+        pushSectionTable('RESPONSÁVEL LEGAL PELO CNPJ (DADOS PESSOAIS)', [
+          [
+            'Nome',
+            identity.legalRepresentative.name,
+            'CPF / RG',
+            `${identity.legalRepresentative.cpf || '-'} / ${identity.legalRepresentative.rg || '-'}`,
+          ],
+        ]);
+      } else {
+        pushSectionTable('1. DADOS PESSOAIS & DOCUMENTOS', [
+          ['Nome Completo', profile.name || '-', 'CPF', profile.document_id || '-'],
+          ['RG', profile.document_rg || '-', 'Gênero', profile.gender || '-'],
+          ['Nível / Camada', profile.camada || profile.nivel || '-', 'Grau', String(profile.grau || '-')],
+        ]);
+      }
+    }
+
+    if (options.includeContractual) {
+      const contractualRows = [
+        ['Empresa Contratante', profile.company || '-', 'Regime', identity.regimeLabel],
+        [
+          isPJ ? 'Área Atendida' : 'Setor / Depto',
+          profile.department || '-',
+          isPJ ? 'Escopo do Serviço' : 'Cargo / Função',
+          profile.job_role || '-',
+        ],
+        ['Local de Prestação', profile.service_location || '-', 'Status', profile.status || '-'],
+        [
+          isPJ ? 'Início do Contrato' : 'Admissão',
+          formatDateBr(profile.start_date),
+          isPJ ? 'Vencimento / Término' : 'Encerramento',
+          formatDateBr(profile.contract_expiry_date || profile.resignation_date),
+        ],
+      ];
+      if (profile.is_unified_history !== false && previousProfile) {
+        contractualRows.push([
+          'Vínculo Anterior',
+          `${previousProfile.linkType || 'CLT'} • ${previousProfile.company || '-'}`,
+          'Vigência Anterior',
+          `${formatDateBr(previousProfile.start_date)} até ${formatDateBr(previousProfile.resignation_date)}`,
+        ]);
+      }
+      pushSectionTable(
+        isPJ ? '2. DADOS CONTRATUAIS & PRESTAÇÃO DE SERVIÇOS' : '2. DADOS CONTRATUAIS & REGIME',
+        contractualRows
+      );
+    }
+
+    if (options.includeAddressContact) {
+      if (isPJ) {
+        const contactRows = [
+          ['E-mail Corporativo', profile.email_professional || '-', 'Telefone Comercial', profile.phone_professional || '-'],
+          ['Endereço do CNPJ', identity.cnpjAddress.fullAddress || '-', 'Cidade/UF (CNPJ)', identity.cnpjAddress.cityUf || '-'],
+        ];
+        if (
+          identity.legalRepresentative.personalEmail ||
+          identity.legalRepresentative.personalPhone ||
+          identity.legalRepresentative.personalCityUf
+        ) {
+          contactRows.push([
+            'E-mail Pessoal (Resp. Legal)',
+            identity.legalRepresentative.personalEmail || '-',
+            'Tel. / Cidade Resp. Legal',
+            `${identity.legalRepresentative.personalPhone || '-'} • ${identity.legalRepresentative.personalCityUf || '-'}`,
+          ]);
+        }
+        pushSectionTable('3. ENDEREÇO DO CNPJ & CONTATOS', contactRows);
+      } else {
+        pushSectionTable('3. ENDEREÇO & CONTATOS', [
+          ['E-mail Profissional', profile.email_professional || profile.email || '-', 'Telefone', profile.phone_professional || profile.phone || '-'],
+          ['Endereço', identity.legalRepresentative.residentialAddress || '-', 'Cidade/UF', identity.legalRepresentative.personalCityUf || '-'],
+        ]);
+      }
+    }
+
+    if (options.includeBanking) {
+      pushSectionTable('4. DADOS BANCÁRIOS & PAGAMENTO', [
+        ['Chave PIX', profile.pix_key || '-', 'Plano de Comissão', profile.commission_plan || '-'],
+      ]);
+    }
+
+    if (options.includeRemuneration) {
+      const remFixo = Number(profile.remuneration_fixed || profile.remuneration || 0);
+      const remBonus = Number(profile.remuneration_bonus || 0);
+      const remComissao = Number(profile.remuneration_commission || 0);
+      const remConn = Number(profile.remuneration_connectivity || 0);
+      const remInc = Number(profile.remuneration_incentives || 0);
+      const remTotal = remFixo + remBonus + remComissao + remConn + remInc;
+
+      pushSectionTable(
+        isPJ ? '5. HONORÁRIOS CONTRATUAIS' : '5. REMUNERAÇÃO BASE CONTRATUAL',
+        [
+          [isPJ ? 'Honorários Base' : 'Salário Base', formatCurrencyBrl(remFixo), 'Bônus', formatCurrencyBrl(remBonus)],
+          ['Comissão', formatCurrencyBrl(remComissao), 'Conectividade', formatCurrencyBrl(remConn)],
+          ['Incentivos', formatCurrencyBrl(remInc), 'Total Mensal Estimado', formatCurrencyBrl(remTotal)],
+        ]
+      );
+    }
+
+    if (options.includeTrajectory && empHistory.length > 0) {
+      const trajRows = empHistory.map((h) => [
+        formatDateBr(h.change_date),
+        formatHistoryEventDisplayType(h.event_type, isPJ),
+        h.previous_value || '-',
+        h.new_value || '-',
+        h.observations || '-',
+      ]);
+      pushSectionTable(
+        '6. TRAJETÓRIA & HISTÓRICO DE ALTERAÇÕES',
+        trajRows,
+        ['Data', 'Evento', 'Anterior', 'Novo', 'Observações']
+      );
+    }
+
+    if (options.includeCostsHistory && sortedCosts.length > 0) {
+      let sumFixed = 0;
+      let sumBonus = 0;
+      let sumCom = 0;
+      let sumFgts = 0;
+      let sumReal = 0;
+
+      const costRows = sortedCosts.map((c) => {
+        const isCLT = c.vinculo_tipo === 'CLT';
+        const cReal = (c.valor_liquido || 0) + (isCLT ? c.valor_adiantamento || 0 : 0);
+        sumFixed += Number(c.valor_fixo || 0);
+        sumBonus += Number(c.valor_bonus || 0);
+        sumCom += Number(c.valor_comissao || 0);
+        sumFgts += Number(c.valor_fgts || 0);
+        sumReal += cReal;
+
+        const baseCols = [
+          String(c.competencia || '').slice(0, 7),
+          String(c.vinculo_tipo || '-'),
+          formatCostOrigem(c.origem),
+          formatCurrencyBrl(c.valor_fixo || 0),
+          formatCurrencyBrl(c.valor_bonus || 0),
+          formatCurrencyBrl(c.valor_comissao || 0),
+        ];
+        if (!isPJ) baseCols.push(formatCurrencyBrl(c.valor_fgts || 0));
+        baseCols.push(formatCurrencyBrl(cReal));
+        return baseCols;
+      });
+
+      const totalRow = [
+        `TOTAL (${sortedCosts.length})`,
+        '-',
+        '-',
+        formatCurrencyBrl(sumFixed),
+        formatCurrencyBrl(sumBonus),
+        formatCurrencyBrl(sumCom),
+      ];
+      if (!isPJ) totalRow.push(formatCurrencyBrl(sumFgts));
+      totalRow.push(formatCurrencyBrl(sumReal));
+      costRows.push(totalRow);
+
+      const costHead = ['Comp.', 'Regime', 'Origem', 'Fixo', 'Bônus', 'Comissão'];
+      if (!isPJ) costHead.push('FGTS');
+      costHead.push('Custo Real');
+
+      pushSectionTable(
+        `${options.includeTrajectory ? '7.' : '6.'} HISTÓRICO DE CUSTOS POR COMPETÊNCIA`,
+        costRows,
+        costHead
+      );
+    }
+  });
+
+  if (typeof doc.getNumberOfPages === 'function' && typeof doc.setPage === 'function') {
+    const totalPages = doc.getNumberOfPages();
+    const pW = doc.internal?.pageSize?.getWidth ? doc.internal.pageSize.getWidth() : 210;
+    const pH = doc.internal?.pageSize?.getHeight ? doc.internal.pageSize.getHeight() : 297;
+    for (let p = 1; p <= totalPages; p++) {
+      doc.setPage(p);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7);
+      doc.setTextColor(148, 163, 184);
+      doc.text(`Página ${p} de ${totalPages} • People Cockpit Mar Brasil`, pW - 14, pH - 6, { align: 'right' });
+    }
+  }
+}
+
+export interface VectorPdfDeps {
+  jsPdfCtor?: new (opts: { orientation: 'portrait' | 'landscape'; unit: 'mm'; format: 'a4' }) => ProfileVectorJsPdfDoc;
+  autoTableFn?: ProfileVectorAutoTableFn;
+}
+
+async function resolveVectorPdfDeps(deps?: VectorPdfDeps): Promise<{
+  JsPdfCtor: NonNullable<VectorPdfDeps['jsPdfCtor']>;
+  autoTableFn: ProfileVectorAutoTableFn;
+}> {
+  if (deps?.jsPdfCtor && deps?.autoTableFn) {
+    return { JsPdfCtor: deps.jsPdfCtor, autoTableFn: deps.autoTableFn };
+  }
+  const [{ jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
+  return {
+    JsPdfCtor: jsPDF as unknown as NonNullable<VectorPdfDeps['jsPdfCtor']>,
+    autoTableFn: autoTable as unknown as ProfileVectorAutoTableFn,
+  };
+}
+
+/**
+ * Baixa 1 arquivo PDF consolidado (1 ficha por página inicial) com todas as fichas selecionadas.
+ */
+export async function exportBatchProfilesConsolidatedPdf(
+  params: BatchProfilesFullPdfParams,
+  deps?: VectorPdfDeps
+): Promise<void> {
+  const { JsPdfCtor, autoTableFn } = await resolveVectorPdfDeps(deps);
+  const doc = new JsPdfCtor({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  renderProfilesVectorPdf(doc, autoTableFn, params);
+  const dateSuffix = (params.generatedAt || new Date()).toISOString().slice(0, 10);
+  doc.save?.(`Fichas_Cadastrais_Lote_${params.employees.length}_${dateSuffix}.pdf`);
+}
+
+/**
+ * Baixa arquivos PDF individuais (1 arquivo .pdf por colaborador selecionado).
+ */
+export async function exportBatchProfilesIndividualPdfs(
+  params: BatchProfilesFullPdfParams,
+  onProgress?: (progress: { current: number; total: number; label: string }) => void,
+  deps?: VectorPdfDeps
+): Promise<void> {
+  const { JsPdfCtor, autoTableFn } = await resolveVectorPdfDeps(deps);
+  const list = params.employees || [];
+  const total = list.length;
+
+  for (let i = 0; i < total; i++) {
+    const emp = list[i];
+    const identity = resolveProfilePdfIdentity(emp);
+    onProgress?.({ current: i + 1, total, label: identity.headerTitle });
+
+    const doc = new JsPdfCtor({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+    renderProfilesVectorPdf(doc, autoTableFn, {
+      ...params,
+      employees: [emp],
+    });
+    doc.save?.(buildSafeProfilePdfFilename(emp, 'Ficha'));
+
+    if (i < total - 1 && typeof window !== 'undefined') {
+      await new Promise((resolve) => setTimeout(resolve, 180));
+    }
+  }
 }
