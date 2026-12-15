@@ -3474,6 +3474,278 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.ok(joinedIndivPdf31F.includes('Estratégico 31,5%') && joinedIndivPdf31F.includes('Tático 48,5%') && joinedIndivPdf31F.includes('Operacional 20%'));
 
   console.log('   ✅ Bloco 31 (Percentuais Reais E/T/O Atualizados + Baseline Persistido por Ciclo) aprovado!');
+
+  // ============================================================================
+  // BLOCO 32: Edição de Valor Rateado com Redistribuição por Camada + PDF de Não Contemplados
+  // ============================================================================
+  console.log('\n🔬 Bloco 32: Testando edição do Valor Rateado com redistribuição E/T/O e PDF de Não Contemplados...');
+
+  const bprMod32 = RealBprService;
+  const empBase32 = [
+    {
+      id: '32-e1',
+      name: 'Diretor Um',
+      corporate_name: 'DIR UM LTDA',
+      company: 'MarBR',
+      department: 'Diretoria',
+      job_role: 'Diretor Executivo',
+      link_type: 'PJ',
+      camada: 'E',
+      status: 'Ativo',
+      start_date: '2024-01-01',
+    },
+    {
+      id: '32-e2',
+      name: 'Diretor Dois',
+      corporate_name: 'DIR DOIS LTDA',
+      company: 'MarBR',
+      department: 'Diretoria',
+      job_role: 'Diretor Comercial',
+      link_type: 'PJ',
+      camada: 'E',
+      status: 'Ativo',
+      start_date: '2024-01-01',
+    },
+    {
+      id: '32-t1',
+      name: 'Gerente Tático',
+      company: 'DZM',
+      department: 'Operações',
+      job_role: 'Coordenador',
+      link_type: 'CLT',
+      camada: 'T',
+      status: 'Ativo',
+      start_date: '2024-01-01',
+    },
+    {
+      id: '32-o1',
+      name: 'Analista Op CLT',
+      company: 'G2',
+      department: 'Operações',
+      job_role: 'Analista Júnior',
+      link_type: 'CLT',
+      camada: 'O',
+      status: 'Ativo',
+      start_date: '2024-01-01',
+    },
+    {
+      id: '32-o2',
+      name: 'Prestador Op PJ',
+      corporate_name: 'OP PJ SERVICOS LTDA',
+      company: 'MarBR',
+      department: 'Campo',
+      job_role: 'Técnico de Campo',
+      link_type: 'PJ',
+      camada: 'O',
+      status: 'Ativo',
+      start_date: '2024-01-01',
+    },
+    {
+      id: '32-inel1',
+      name: 'Desligado Inelegível',
+      company: 'DZM',
+      department: 'Operações',
+      job_role: 'Auxiliar Operacional',
+      link_type: 'CLT',
+      camada: 'O',
+      status: 'Inativo',
+      start_date: '2024-02-01',
+      resignation_date: '2026-04-15',
+    },
+    {
+      id: '32-inel2',
+      name: 'Excluído Manual PJ',
+      corporate_name: 'EXCLUIDO SERVICOS LTDA',
+      company: 'G2',
+      department: 'Comercial',
+      job_role: 'Consultor',
+      link_type: 'PJ',
+      camada: 'T',
+      status: 'Ativo',
+      start_date: '2025-01-10',
+    },
+  ];
+
+  const cfgBase32 = {
+    cycle: 'ciclo_2',
+    year: 2026,
+    periodStartDate: '2026-01-01',
+    periodEndDate: '2026-06-30',
+    paymentDate: '2026-09-10',
+    totalPoolAmount: 100000,
+    splitMode: 'percentage',
+    tierSplits: { E: 40, T: 30, O: 30 }, // E=40k (20k/20k), T=30k, O=30k (15k/15k)
+    allowGlosados: false,
+    selectedGlosadosExceptions: [],
+    allowInativos: false,
+    selectedInativosExceptions: [],
+    manuallyExcludedEmployeeIds: ['32-inel2'],
+    companiesFilter: [],
+    linkTypesFilter: [],
+  };
+
+  // 32A. Reduzir Diretor Um (E) de R$ 20.000 para R$ 10.000 e distribuir os R$ 10.000 para Operacional (O)
+  const summ32A = bprMod32.calculateBpr(empBase32, [], {
+    ...cfgBase32,
+    rateioOverrides: {
+      '32-e1': { amount: 10000, targetLayers: ['O'], reason: 'Redistribuição p/ operação' },
+    },
+  });
+  const cand32E1 = summ32A.candidates.find(c => c.employeeId === '32-e1');
+  const cand32E2 = summ32A.candidates.find(c => c.employeeId === '32-e2');
+  const cand32O1 = summ32A.candidates.find(c => c.employeeId === '32-o1');
+  const cand32O2 = summ32A.candidates.find(c => c.employeeId === '32-o2');
+  assert.strictEqual(cand32E1.rateioAmount, 10000);
+  assert.strictEqual(cand32E1.isRateioOverridden, true);
+  assert.strictEqual(cand32E1.originalRateioAmount, 20000);
+  assert.deepStrictEqual([...cand32E1.rateioOverrideTargetLayers], ['O']);
+  assert.strictEqual(cand32E2.rateioAmount, 20000, 'Diretor Dois não editado mantém R$ 20.000 quando destino foi O');
+  assert.strictEqual(cand32O1.rateioAmount, 20000, 'Analista Op CLT sobe de 15k para 20k (+5k)');
+  assert.strictEqual(cand32O2.rateioAmount, 20000, 'Prestador Op PJ sobe de 15k para 20k (+5k)');
+  assert.strictEqual(summ32A.totalDistributedAmount, 100000, 'Montante global 100% conservado');
+  assert.strictEqual(summ32A.layers.E.allocatedPercentage, 30, '% Real E cai de 40% para 30%');
+  assert.strictEqual(summ32A.layers.T.allocatedPercentage, 30, '% Real T permanece 30%');
+  assert.strictEqual(summ32A.layers.O.allocatedPercentage, 40, '% Real O sobe de 30% para 40%');
+
+  // 32B. Reduzir Diretor Um (E) para R$ 12.000 distribuindo na própria camada E (Diretor Dois absorve +8k -> 28k)
+  const summ32B = bprMod32.calculateBpr(empBase32, [], {
+    ...cfgBase32,
+    rateioOverrides: {
+      '32-e1': { amount: 12000, targetLayers: ['E'] },
+    },
+  });
+  assert.strictEqual(summ32B.candidates.find(c => c.employeeId === '32-e1').rateioAmount, 12000);
+  assert.strictEqual(summ32B.candidates.find(c => c.employeeId === '32-e2').rateioAmount, 28000);
+  assert.strictEqual(summ32B.layers.E.allocatedPercentage, 40, 'Total da camada E permanece 40%');
+
+  // 32C. Reduzir Diretor Um (E) de 20k para 0 dividindo entre múltiplas camadas ['T', 'O'] (cada uma tinha 30k -> +10k em T e +10k em O)
+  const summ32C = bprMod32.calculateBpr(empBase32, [], {
+    ...cfgBase32,
+    rateioOverrides: {
+      '32-e1': { amount: 0, targetLayers: ['T', 'O'] },
+    },
+  });
+  assert.strictEqual(summ32C.candidates.find(c => c.employeeId === '32-e1').rateioAmount, 0);
+  assert.strictEqual(summ32C.candidates.find(c => c.employeeId === '32-t1').rateioAmount, 40000);
+  assert.strictEqual(summ32C.candidates.find(c => c.employeeId === '32-o1').rateioAmount, 20000);
+  assert.strictEqual(summ32C.candidates.find(c => c.employeeId === '32-o2').rateioAmount, 20000);
+  assert.strictEqual(summ32C.totalDistributedAmount, 100000);
+
+  // 32D. Aumentar Analista Op CLT (O) de 15k para 27k abatendo de ['E', 'T'] (E não editados=40k, T=30k)
+  const summ32D = bprMod32.calculateBpr(empBase32, [], {
+    ...cfgBase32,
+    rateioOverrides: {
+      '32-o1': { amount: 27000, targetLayers: ['E', 'T'] },
+    },
+  });
+  assert.strictEqual(summ32D.candidates.find(c => c.employeeId === '32-o1').rateioAmount, 27000);
+  assert.strictEqual(summ32D.candidates.find(c => c.employeeId === '32-o2').rateioAmount, 15000);
+  assert.strictEqual(summ32D.totalDistributedAmount, 100000, 'Aumento individual com múltiplos abates conserva montante total');
+
+  // 32E. PDF + Impressão de Não Contemplados (ineligible_only) + PDF com Rateio Editado
+  const capturedPdf32 = { texts: [], autoTables: [], savedFiles: [] };
+  let openedHtml32 = '';
+  const PdfMod32 = (() => {
+    const fsMod = require('fs');
+    const pathMod = require('path');
+    const vmMod = require('vm');
+    const tsMod = require('typescript');
+    const src = fsMod.readFileSync(pathMod.resolve(__dirname, '../src/services/bpr-pdf.service.ts'), 'utf8');
+    const transpiled = tsMod.transpileModule(src, {
+      compilerOptions: { module: tsMod.ModuleKind.CommonJS, target: tsMod.ScriptTarget.ES2020, esModuleInterop: true },
+    }).outputText;
+    const mod = { exports: {} };
+    const captureAT = Object.assign((_doc, opts) => {
+      capturedPdf32.autoTables.push({ head: opts.head || [], body: opts.body || [], foot: opts.foot || [] });
+    }, { __esModule: true, default: (_doc, opts) => {
+      capturedPdf32.autoTables.push({ head: opts.head || [], body: opts.body || [], foot: opts.foot || [] });
+    } });
+    function MockJsPdf32() {
+      this.setFont = () => {};
+      this.setFontSize = () => {};
+      this.setTextColor = () => {};
+      this.setFillColor = () => {};
+      this.setDrawColor = () => {};
+      this.roundedRect = () => {};
+      this.line = () => {};
+      this.getNumberOfPages = () => 1;
+      this.setPage = () => {};
+      this.addPage = () => {};
+      this.splitTextToSize = (txt) => [String(txt)];
+      this.text = (txt) => {
+        if (Array.isArray(txt)) capturedPdf32.texts.push(...txt);
+        else capturedPdf32.texts.push(String(txt));
+      };
+      this.save = (filename) => { capturedPdf32.savedFiles.push(String(filename)); };
+      this.internal = { pageSize: { getWidth: () => 297, getHeight: () => 210 } };
+    }
+    const fakeWindow = {
+      open: () => ({
+        document: {
+          open: () => {},
+          write: (html) => { openedHtml32 += String(html); },
+          close: () => {},
+        },
+        focus: () => {},
+      }),
+    };
+    vmMod.runInNewContext(transpiled, {
+      module: mod,
+      exports: mod.exports,
+      window: fakeWindow,
+      alert: () => {},
+      require: (req) => (req === 'jspdf' ? { jsPDF: MockJsPdf32 } : req === 'jspdf-autotable' ? captureAT : require(req)),
+      console,
+      Intl,
+    });
+    return mod.exports.BprPdfService;
+  })();
+
+  PdfMod32.exportBprPdf(summ32A, cfgBase32, {
+    scenarioName: 'Auditoria Não Contemplados 32',
+    studyDate: '2026-12-15',
+    eligibilityFilter: 'ineligible_only',
+  });
+  assert.ok(capturedPdf32.savedFiles[0].startsWith('Nao_Contemplados_BPR_'), 'Nome do arquivo deve identificar Não Contemplados');
+  const texts32 = normSpace(capturedPdf32.texts.join('\n'));
+  assert.ok(texts32.includes('NÃO CONTEMPLADOS'), 'Cabeçalho do PDF deve indicar Não Contemplados');
+  assert.strictEqual(capturedPdf32.autoTables.length, 2, 'Deve gerar Tabela de Resumo por Camada e Tabela Analítica de Não Contemplados');
+  const inelTableFlat32 = capturedPdf32.autoTables[1].body.flat().map(normSpace).join(' | ');
+  assert.ok(inelTableFlat32.includes('Excluído manualmente'), 'Motivo de exclusão manual deve constar completo sem truncar');
+  assert.ok(inelTableFlat32.includes('Desligado') || inelTableFlat32.includes('Inativo'), 'Motivo de inatividade/desligamento deve constar');
+  assert.ok(!/R\$ 0,00/.test(inelTableFlat32), 'Relatório de não contemplados não deve mostrar colunas vazias de R$ 0,00');
+
+  // Validar ausência de termos proibidos no PDF e HTML de Não Contemplados + Rateio Editado
+  openedHtml32 = '';
+  PdfMod32.openPrintableReport(summ32A, cfgBase32, {
+    scenarioName: 'Não Contemplados HTML 32',
+    studyDate: '2026-12-15',
+    eligibilityFilter: 'ineligible_only',
+  });
+  assert.ok(openedHtml32.includes('Relação Analítica de Não Contemplados e Motivos'));
+  assert.ok(openedHtml32.includes('Excluído manualmente'));
+
+  const forbiddenTermsRegex32 = /\b(cargo|cargos|função|funcao|funções|funcoes|colaborador|colaboradores|razão social|razao social)\b/i;
+  const fullPdfSurface32 = [
+    ...capturedPdf32.texts,
+    ...capturedPdf32.autoTables.flatMap(t => [...t.head.flat(), ...t.body.flat(), ...t.foot.flat()]),
+  ].join(' ');
+  assert.ok(!forbiddenTermsRegex32.test(fullPdfSurface32), 'PDF Não Contemplados não pode conter termos proibidos');
+  assert.ok(!forbiddenTermsRegex32.test(openedHtml32), 'HTML Não Contemplados não pode conter termos proibidos');
+
+  // PDF Padrão (eligible_only) deve exibir Nota de Auditoria para Rateio Editado manualmente
+  capturedPdf32.texts.length = 0;
+  capturedPdf32.autoTables.length = 0;
+  PdfMod32.exportBprPdf(summ32A, { ...cfgBase32, rateioOverrides: { '32-e1': { amount: 10000, targetLayers: ['O'], reason: 'Redistribuição p/ operação' } } }, {
+    scenarioName: 'Cenário Rateio Editado 32',
+    studyDate: '2026-12-15',
+    eligibilityFilter: 'eligible_only',
+  });
+  const eligibleTablesJoined32 = capturedPdf32.autoTables.flatMap(t => [...t.head.flat(), ...t.body.flat()]).map(normSpace).join(' | ');
+  assert.ok(eligibleTablesJoined32.includes('Editado'), 'Tabela deve sinalizar valor rateado editado manualmente');
+  assert.ok(eligibleTablesJoined32.includes('Redistribuição p/ operação'), 'Notas de auditoria devem conter justificativa do rateio editado');
+
+  console.log('   ✅ Bloco 32 (Edição de Valor Rateado com Redistribuição E/T/O + PDF Não Contemplados) aprovado!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);

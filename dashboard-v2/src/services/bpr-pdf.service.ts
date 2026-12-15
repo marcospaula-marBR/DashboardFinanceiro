@@ -174,6 +174,69 @@ const formatCandidateFactorCell = (c: BprCandidateResult): string => {
     : `Grupo (${pct}%)`;
 };
 
+const formatIneligibilityReasonsFull = (c: BprCandidateResult): string => {
+  const reasons = Array.isArray(c.ineligibilityReasons)
+    ? c.ineligibilityReasons.map(r => String(r || '').trim()).filter(Boolean)
+    : [];
+  return reasons.length > 0 ? reasons.join('; ') : 'Não contemplado pelos critérios do ciclo';
+};
+
+const formatIneligibleClassification = (c: BprCandidateResult): string => {
+  if (c.isManuallyExcluded) return 'Excluído Manual';
+  if (c.hasGlosaInPeriod && !c.isExceptionApplied) return 'Glosa no Período';
+  if ((c.monthlyAverageScore ?? 100) < 90) return 'Meta < 90%';
+  if (c.isInactiveAtPaymentDate || !c.activeAtPaymentDate) return 'Inativo / Deslig.';
+  if (!c.admittedBeforeOrAtCycleStart || !c.activeThroughoutCycle) return 'Vigência Incompleta';
+  return 'Inelegível';
+};
+
+const classifyIneligibilityStats = (candidates: BprCandidateResult[]) => {
+  let vigenciaOrInactive = 0;
+  let glosaOrGoal = 0;
+  let manualExcluded = 0;
+
+  const byVisual: Record<BprCamadaVisual, { total: number; vigencia: number; glosaMeta: number; manual: number }> = {
+    E: { total: 0, vigencia: 0, glosaMeta: 0, manual: 0 },
+    T: { total: 0, vigencia: 0, glosaMeta: 0, manual: 0 },
+    O_PJ: { total: 0, vigencia: 0, glosaMeta: 0, manual: 0 },
+    O_CLT: { total: 0, vigencia: 0, glosaMeta: 0, manual: 0 },
+  };
+
+  candidates.forEach(c => {
+    const vKey = resolveCandidateVisualKey(c);
+    const isManual = Boolean(c.isManuallyExcluded);
+    const isGlosaGoal = Boolean(c.hasGlosaInPeriod) || (c.monthlyAverageScore ?? 100) < 90;
+    const isVig = Boolean(
+      c.isInactiveAtPaymentDate ||
+      !c.activeAtPaymentDate ||
+      !c.admittedBeforeOrAtCycleStart ||
+      !c.activeThroughoutCycle
+    );
+
+    if (isManual) manualExcluded += 1;
+    if (isGlosaGoal) glosaOrGoal += 1;
+    if (isVig) vigenciaOrInactive += 1;
+
+    byVisual[vKey].total += 1;
+    if (isManual) byVisual[vKey].manual += 1;
+    if (isGlosaGoal) byVisual[vKey].glosaMeta += 1;
+    if (isVig) byVisual[vKey].vigencia += 1;
+  });
+
+  return {
+    total: candidates.length,
+    vigenciaOrInactive,
+    glosaOrGoal,
+    manualExcluded,
+    byVisual,
+  };
+};
+
+const formatRateioOverrideTargetLabel = (targets?: BprCamada[]): string => {
+  const list = Array.isArray(targets) && targets.length > 0 ? targets : [];
+  return list.length > 0 ? list.map(k => formatCamadaFullLabel(k)).join(' + ') : 'Mesma camada';
+};
+
 const formatCurrency = (val: number) => 
   new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val || 0);
 
@@ -583,6 +646,7 @@ export class BprPdfService {
     const studyDateFormatted = meta?.studyDate ? formatDatePtBr(meta.studyDate) : formatDatePtBr(new Date().toISOString().slice(0, 10));
 
     // Filtragem dos favorecidos para o relatório
+    const isIneligibleOnlyReport = meta?.eligibilityFilter === 'ineligible_only';
     const filteredCandidates = this.filterCandidates(summary.candidates || [], meta);
     const totalFilteredRateio = filteredCandidates.reduce((s, c) => s + (c.isEligible ? (c.rateioAmount ?? c.allocatedAmount) : 0), 0);
     const totalFilteredAdditional = filteredCandidates.reduce((s, c) => s + (c.isEligible ? (c.additionalAmount || 0) : 0), 0);
@@ -590,17 +654,30 @@ export class BprPdfService {
     const totalFilteredPeriodReceived = filteredCandidates.reduce((s, c) => s + (c.isEligible ? (c.periodReceivedTotal || 0) : 0), 0);
     const totalFilteredEligible = filteredCandidates.filter(c => c.isEligible).length;
     const totalFilteredIneligible = filteredCandidates.filter(c => !c.isEligible).length;
+    const ineligibleStats = classifyIneligibilityStats(filteredCandidates);
 
     // Cabeçalho Principal Executivo
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(16);
-    doc.setTextColor(15, 23, 42); // slate-900
-    doc.text('RELATÓRIO EXECUTIVO DE APURAÇÃO BPR', 14, 15);
+    doc.setTextColor(isIneligibleOnlyReport ? 190 : 15, isIneligibleOnlyReport ? 18 : 23, isIneligibleOnlyReport ? 60 : 42);
+    doc.text(
+      isIneligibleOnlyReport
+        ? 'RELATÓRIO EXECUTIVO DE NÃO CONTEMPLADOS — BPR'
+        : 'RELATÓRIO EXECUTIVO DE APURAÇÃO BPR',
+      14,
+      15
+    );
 
     doc.setFontSize(9);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(71, 85, 105); // slate-600
-    doc.text('BÔNUS POR PARTICIPAÇÃO NOS RESULTADOS • APURAÇÃO DETERMINÍSTICA PER CAPITA', 14, 21);
+    doc.text(
+      isIneligibleOnlyReport
+        ? 'BÔNUS POR PARTICIPAÇÃO NOS RESULTADOS • AUDITORIA DE INELEGÍVEIS / EXCLUÍDOS E MOTIVOS'
+        : 'BÔNUS POR PARTICIPAÇÃO NOS RESULTADOS • APURAÇÃO DETERMINÍSTICA PER CAPITA',
+      14,
+      21
+    );
 
     const eligLabel = meta?.eligibilityFilter === 'all' 
       ? 'Todos (Elegíveis + Inelegíveis)' 
@@ -707,65 +784,155 @@ export class BprPdfService {
       nextY += notesBoxH + 4;
     }
 
-    // Cards de Resumo Financeiro (Opcional)
+    // Cards de Resumo Financeiro / Não Contemplados (Opcional)
     if (meta?.includeSummaryCards !== false) {
       const boxW = 63;
       const boxH = 14;
       const gap = 5.5;
 
-      // Card 1: Montante Total
-      doc.setFillColor(240, 253, 244);
-      doc.setDrawColor(187, 247, 208);
-      doc.roundedRect(14, nextY, boxW, boxH, 2, 2, 'FD');
-      doc.setFontSize(7);
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(5, 150, 105);
-      doc.text('MONTANTE TOTAL PREVISTO', 18, nextY + 4.5);
-      doc.setFontSize(10.5);
-      doc.setTextColor(6, 95, 70);
-      doc.text(formatCurrency(summary.totalPoolAmount), 18, nextY + 10.5);
+      if (isIneligibleOnlyReport) {
+        // Card 1: Total Não Contemplados
+        doc.setFillColor(255, 241, 242);
+        doc.setDrawColor(254, 205, 211);
+        doc.roundedRect(14, nextY, boxW, boxH, 2, 2, 'FD');
+        doc.setFontSize(7);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(190, 18, 60);
+        doc.text('TOTAL NÃO CONTEMPLADOS', 18, nextY + 4.5);
+        doc.setFontSize(10.5);
+        doc.setTextColor(136, 19, 55);
+        doc.text(`${ineligibleStats.total} favorecido(s)`, 18, nextY + 10.5);
 
-      // Card 2: Total Rateado no Recorte
-      doc.setFillColor(248, 250, 252);
-      doc.setDrawColor(226, 232, 240);
-      doc.roundedRect(14 + boxW + gap, nextY, boxW, boxH, 2, 2, 'FD');
-      doc.setFontSize(7);
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(71, 85, 105);
-      doc.text('TOTAL RATEADO NO RECORTE', 18 + boxW + gap, nextY + 4.5);
-      doc.setFontSize(10.5);
-      doc.setTextColor(15, 23, 42);
-      doc.text(formatCurrency(totalFilteredDistributed), 18 + boxW + gap, nextY + 10.5);
+        // Card 2: Vigência / Inativos
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(14 + boxW + gap, nextY, boxW, boxH, 2, 2, 'FD');
+        doc.setFontSize(7);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(71, 85, 105);
+        doc.text('VIGÊNCIA / INATIVOS', 18 + boxW + gap, nextY + 4.5);
+        doc.setFontSize(10.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text(`${ineligibleStats.vigenciaOrInactive} favorecido(s)`, 18 + boxW + gap, nextY + 10.5);
 
-      // Card 3: Elegíveis no Recorte
-      doc.setFillColor(248, 250, 252);
-      doc.setDrawColor(226, 232, 240);
-      doc.roundedRect(14 + (boxW + gap) * 2, nextY, boxW, boxH, 2, 2, 'FD');
-      doc.setFontSize(7);
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(71, 85, 105);
-      doc.text('ELEGÍVEIS NO RECORTE', 18 + (boxW + gap) * 2, nextY + 4.5);
-      doc.setFontSize(10.5);
-      doc.setTextColor(15, 23, 42);
-      doc.text(`${totalFilteredEligible} elegíveis  (${totalFilteredIneligible} fora)`, 18 + (boxW + gap) * 2, nextY + 10.5);
+        // Card 3: Glosas / Metas < 90%
+        doc.setFillColor(255, 251, 235);
+        doc.setDrawColor(253, 230, 138);
+        doc.roundedRect(14 + (boxW + gap) * 2, nextY, boxW, boxH, 2, 2, 'FD');
+        doc.setFontSize(7);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(180, 83, 9);
+        doc.text('GLOSAS / METAS < 90%', 18 + (boxW + gap) * 2, nextY + 4.5);
+        doc.setFontSize(10.5);
+        doc.setTextColor(146, 64, 14);
+        doc.text(`${ineligibleStats.glosaOrGoal} favorecido(s)`, 18 + (boxW + gap) * 2, nextY + 10.5);
 
-      // Card 4: Resíduo Global
-      doc.setFillColor(254, 243, 199);
-      doc.setDrawColor(253, 230, 138);
-      doc.roundedRect(14 + (boxW + gap) * 3, nextY, boxW, boxH, 2, 2, 'FD');
-      doc.setFontSize(7);
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(180, 83, 9);
-      doc.text('RESÍDUO GLOBAL NÃO RATEADO', 18 + (boxW + gap) * 3, nextY + 4.5);
-      doc.setFontSize(10.5);
-      doc.setTextColor(146, 64, 14);
-      doc.text(formatCurrency(summary.residualAmount), 18 + (boxW + gap) * 3, nextY + 10.5);
+        // Card 4: Excluídos Manualmente
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(14 + (boxW + gap) * 3, nextY, boxW, boxH, 2, 2, 'FD');
+        doc.setFontSize(7);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(71, 85, 105);
+        doc.text('EXCLUÍDOS MANUALMENTE', 18 + (boxW + gap) * 3, nextY + 4.5);
+        doc.setFontSize(10.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text(`${ineligibleStats.manualExcluded} favorecido(s)`, 18 + (boxW + gap) * 3, nextY + 10.5);
 
-      nextY += boxH + 4;
+        nextY += boxH + 4;
+      } else {
+        // Card 1: Montante Total
+        doc.setFillColor(240, 253, 244);
+        doc.setDrawColor(187, 247, 208);
+        doc.roundedRect(14, nextY, boxW, boxH, 2, 2, 'FD');
+        doc.setFontSize(7);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(5, 150, 105);
+        doc.text('MONTANTE TOTAL PREVISTO', 18, nextY + 4.5);
+        doc.setFontSize(10.5);
+        doc.setTextColor(6, 95, 70);
+        doc.text(formatCurrency(summary.totalPoolAmount), 18, nextY + 10.5);
+
+        // Card 2: Total Rateado no Recorte
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(14 + boxW + gap, nextY, boxW, boxH, 2, 2, 'FD');
+        doc.setFontSize(7);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(71, 85, 105);
+        doc.text('TOTAL RATEADO NO RECORTE', 18 + boxW + gap, nextY + 4.5);
+        doc.setFontSize(10.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text(formatCurrency(totalFilteredDistributed), 18 + boxW + gap, nextY + 10.5);
+
+        // Card 3: Elegíveis no Recorte
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(14 + (boxW + gap) * 2, nextY, boxW, boxH, 2, 2, 'FD');
+        doc.setFontSize(7);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(71, 85, 105);
+        doc.text('ELEGÍVEIS NO RECORTE', 18 + (boxW + gap) * 2, nextY + 4.5);
+        doc.setFontSize(10.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text(`${totalFilteredEligible} elegíveis  (${totalFilteredIneligible} fora)`, 18 + (boxW + gap) * 2, nextY + 10.5);
+
+        // Card 4: Resíduo Global
+        doc.setFillColor(254, 243, 199);
+        doc.setDrawColor(253, 230, 138);
+        doc.roundedRect(14 + (boxW + gap) * 3, nextY, boxW, boxH, 2, 2, 'FD');
+        doc.setFontSize(7);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(180, 83, 9);
+        doc.text('RESÍDUO GLOBAL NÃO RATEADO', 18 + (boxW + gap) * 3, nextY + 4.5);
+        doc.setFontSize(10.5);
+        doc.setTextColor(146, 64, 14);
+        doc.text(formatCurrency(summary.residualAmount), 18 + (boxW + gap) * 3, nextY + 10.5);
+
+        nextY += boxH + 4;
+      }
     }
 
     // Tabela 1: Resumo das Camadas (Opcional)
-    if (meta?.includeLayerSummary !== false) {
+    if (meta?.includeLayerSummary !== false && isIneligibleOnlyReport) {
+      const layerIneligibleRows = (['E', 'T', 'O_PJ', 'O_CLT'] as BprCamadaVisual[]).map(vk => {
+        const bucket = ineligibleStats.byVisual[vk];
+        return [
+          formatCamadaFullLabel(vk),
+          `${bucket.total} favorecido(s)`,
+          `${bucket.vigencia}`,
+          `${bucket.glosaMeta}`,
+          `${bucket.manual}`,
+        ];
+      });
+      autoTable(doc, {
+        startY: nextY,
+        head: [['Camada / Perfil', 'Qtd. Não Contemplados', 'Vigência / Inativos', 'Glosas / Metas < 90%', 'Excluídos Manualmente']],
+        body: layerIneligibleRows,
+        theme: 'grid',
+        headStyles: {
+          fillColor: [190, 18, 60],
+          textColor: [255, 255, 255],
+          fontStyle: 'bold',
+          fontSize: 7.5,
+          halign: 'left'
+        },
+        bodyStyles: {
+          fontSize: 7.5,
+          textColor: [30, 41, 59]
+        },
+        columnStyles: {
+          0: { cellWidth: 75, fontStyle: 'bold' },
+          1: { cellWidth: 50, halign: 'center', fontStyle: 'bold' },
+          2: { cellWidth: 48, halign: 'center' },
+          3: { cellWidth: 48, halign: 'center' },
+          4: { cellWidth: 48, halign: 'center' },
+        },
+        margin: { left: 14, right: 14 }
+      });
+      const docWithLast = doc as jsPDF & { lastAutoTable?: { finalY?: number } };
+      nextY = docWithLast.lastAutoTable?.finalY ? docWithLast.lastAutoTable.finalY + 4 : nextY + 26;
+    } else if (meta?.includeLayerSummary !== false) {
       const fmtLayerWeight = (layer: typeof summary.layers.E) =>
         (layer.eligibleWithHistoryCount || 0) > 0
           ? `${formatPctPtBr(layer.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(layer.bprMultipleOfMonthlyAvg)})`
@@ -884,7 +1051,98 @@ export class BprPdfService {
       }
     }
 
-    // Tabela 2: Relação dos Colaboradores Selecionados
+    // Tabela 2: Relação Analítica (Não Contemplados x Contemplados)
+    if (isIneligibleOnlyReport) {
+      const ineligibleRows = filteredCandidates.map(c => {
+        const camadaCell = c.dedicatedGroupId
+          ? `Grupo: ${c.dedicatedGroupName} (Ineleg.)`
+          : formatCamadaFullLabel(resolveCandidateVisualKey(c));
+        const datesCell = [
+          c.startDate ? `Adm: ${formatDatePtBr(c.startDate)}` : null,
+          (c.realResignationDate || c.resignationDate) ? `Desl: ${formatDatePtBr(c.realResignationDate || c.resignationDate)}` : null,
+        ].filter(Boolean).join('\n') || '—';
+        return [
+          c.corporateName || c.name,
+          c.company,
+          c.department,
+          c.jobRole,
+          camadaCell,
+          c.linkType,
+          datesCell,
+          c.monthlyAverageScore !== undefined ? `${c.monthlyAverageScore}%` : '100%',
+          formatIneligibleClassification(c),
+          formatIneligibilityReasonsFull(c),
+        ];
+      });
+
+      autoTable(doc, {
+        startY: nextY,
+        head: [[
+          'Favorecido',
+          'Empresa',
+          'Departamento',
+          'Atuação',
+          'Camada',
+          'Regime',
+          'Admissão / Deslig.',
+          'Metas',
+          'Classificação',
+          'Motivo(s) da Não Contemplação'
+        ]],
+        body: ineligibleRows,
+        theme: 'striped',
+        headStyles: {
+          fillColor: [136, 19, 55],
+          textColor: [255, 255, 255],
+          fontStyle: 'bold',
+          fontSize: 6.5,
+          halign: 'left'
+        },
+        bodyStyles: {
+          fontSize: 6.5,
+          textColor: [30, 41, 59]
+        },
+        columnStyles: {
+          0: { cellWidth: 38, fontStyle: 'bold' },
+          1: { cellWidth: 15 },
+          2: { cellWidth: 21 },
+          3: { cellWidth: 24 },
+          4: { cellWidth: 20 },
+          5: { cellWidth: 12 },
+          6: { cellWidth: 22 },
+          7: { cellWidth: 11, halign: 'center' },
+          8: { cellWidth: 22, halign: 'center' },
+          9: { cellWidth: 84 }
+        },
+        alternateRowStyles: {
+          fillColor: [255, 241, 242]
+        },
+        foot: [[
+          `TOTAL NÃO CONTEMPLADOS NO RECORTE: ${filteredCandidates.length} FAVORECIDO(S)`,
+          '', '', '', '', '', '', '', '', ''
+        ]],
+        footStyles: {
+          fillColor: [241, 245, 249],
+          textColor: [136, 19, 55],
+          fontStyle: 'bold',
+          fontSize: 7,
+          halign: 'left'
+        },
+        margin: { left: 14, right: 14, bottom: 15 },
+        didDrawPage: (data) => {
+          const str = `Página ${data.pageNumber} • Emitido em ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR')} • Sistema Executivo Mar Brasil`;
+          doc.setFontSize(7);
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(148, 163, 184);
+          doc.text(str, 14, doc.internal.pageSize.getHeight() - 6);
+        }
+      });
+
+      const safeIneligibleFilename = `Nao_Contemplados_BPR_${config.cycle}_${config.year}_${new Date().toISOString().slice(0, 10)}.pdf`;
+      doc.save(safeIneligibleFilename);
+      return;
+    }
+
     const candidateRows = filteredCandidates.map(c => {
       const hasHist = (c.periodMonthsCount || 0) > 0 && (c.periodReceivedTotal || 0) > 0;
       const histCell = hasHist
@@ -894,6 +1152,14 @@ export class BprPdfService {
         ? `Grupo: ${c.dedicatedGroupName} (${c.isEligible ? formatPctPtBr(c.dedicatedGroupSharePct) : 'Ineleg.'})`
         : formatCamadaFullLabel(resolveCandidateVisualKey(c));
       const fatorCell = formatCandidateFactorCell(c);
+      const statusCell = c.isEligible
+        ? (c.dedicatedGroupId ? 'Grupo Excl.' : 'Elegível')
+        : `Inelegível\n(${formatIneligibilityReasonsFull(c)})`;
+      const rateioCell = c.isEligible
+        ? (c.isRateioOverridden
+            ? `${formatCurrency(c.rateioAmount ?? c.allocatedAmount)}\n(Editado · Orig: ${formatCurrency(c.originalRateioAmount ?? 0)})`
+            : formatCurrency(c.rateioAmount ?? c.allocatedAmount))
+        : 'R$ 0,00';
 
       return [
         c.corporateName || c.name,
@@ -904,8 +1170,8 @@ export class BprPdfService {
         c.linkType,
         c.monthlyAverageScore !== undefined ? `${c.monthlyAverageScore}%` : '100%',
         fatorCell,
-        c.isEligible ? (c.dedicatedGroupId ? 'Grupo Excl.' : 'Elegível') : 'Inelegível',
-        c.isEligible ? formatCurrency(c.rateioAmount ?? c.allocatedAmount) : 'R$ 0,00',
+        statusCell,
+        rateioCell,
         c.isEligible ? formatCurrency(c.additionalAmount || 0) : 'R$ 0,00',
         c.isEligible ? formatCurrency(c.allocatedAmount) : 'R$ 0,00',
         histCell
@@ -987,6 +1253,45 @@ export class BprPdfService {
       }
     });
 
+    // Notas de Auditoria — Edições Manuais de Valor Rateado
+    const auditRateioOverrides = filteredCandidates.filter(c => c.isEligible && c.isRateioOverridden);
+    if (auditRateioOverrides.length > 0) {
+      const docWithTable = doc as jsPDF & { lastAutoTable?: { finalY?: number } };
+      const ovStartY = (docWithTable.lastAutoTable?.finalY ?? nextY) + 6;
+      autoTable(doc, {
+        startY: ovStartY,
+        head: [['Favorecido', 'Camada', 'Rateio Original', 'Novo Rateio', 'Diferença p/ Camada(s)', 'Justificativa']],
+        body: auditRateioOverrides.map(c => [
+          c.corporateName || c.name,
+          formatCamadaFullLabel(resolveCandidateVisualKey(c)),
+          formatCurrency(c.originalRateioAmount ?? 0),
+          formatCurrency(c.rateioAmount ?? c.allocatedAmount),
+          formatRateioOverrideTargetLabel(c.rateioOverrideTargetLayers),
+          c.rateioOverrideReason || '—'
+        ]),
+        theme: 'grid',
+        headStyles: {
+          fillColor: [3, 105, 161],
+          textColor: [255, 255, 255],
+          fontStyle: 'bold',
+          fontSize: 7
+        },
+        bodyStyles: {
+          fontSize: 7,
+          textColor: [30, 41, 59]
+        },
+        columnStyles: {
+          0: { cellWidth: 55, fontStyle: 'bold' },
+          1: { cellWidth: 32 },
+          2: { cellWidth: 28, halign: 'right' },
+          3: { cellWidth: 28, halign: 'right', fontStyle: 'bold' },
+          4: { cellWidth: 48 },
+          5: { cellWidth: 78 }
+        },
+        margin: { left: 14, right: 14, bottom: 15 }
+      });
+    }
+
     // Notas de Auditoria — Justificativas de Valores Adicionais Individuais
     const auditAdditionalNotes = filteredCandidates.filter(
       c => c.isEligible && (c.additionalAmount || 0) > 0 && Boolean((c.additionalReason || '').trim())
@@ -1051,15 +1356,20 @@ export class BprPdfService {
     const scenarioTitle = meta?.scenarioName || `Apuração BPR ${cycleLabel} ${config.year}`;
     const studyDateFormatted = meta?.studyDate ? formatDatePtBr(meta.studyDate) : formatDatePtBr(new Date().toISOString().slice(0, 10));
 
-    // Filtragem dos Colaboradores
+    // Filtragem dos Favorecidos
+    const isIneligibleOnlyReport = meta?.eligibilityFilter === 'ineligible_only';
     const filteredCandidates = this.filterCandidates(summary.candidates || [], meta);
     const totalFilteredRateio = filteredCandidates.reduce((s, c) => s + (c.isEligible ? (c.rateioAmount ?? c.allocatedAmount) : 0), 0);
     const totalFilteredAdditional = filteredCandidates.reduce((s, c) => s + (c.isEligible ? (c.additionalAmount || 0) : 0), 0);
     const totalFilteredDistributed = filteredCandidates.reduce((s, c) => s + (c.isEligible ? c.allocatedAmount : 0), 0);
     const totalFilteredPeriodReceived = filteredCandidates.reduce((s, c) => s + (c.isEligible ? (c.periodReceivedTotal || 0) : 0), 0);
     const totalFilteredEligible = filteredCandidates.filter(c => c.isEligible).length;
+    const ineligibleStats = classifyIneligibilityStats(filteredCandidates);
     const auditAdditionalNotes = filteredCandidates.filter(
       c => c.isEligible && (c.additionalAmount || 0) > 0 && Boolean((c.additionalReason || '').trim())
+    );
+    const auditRateioOverrides = filteredCandidates.filter(
+      c => c.isEligible && Boolean(c.isRateioOverridden)
     );
 
     const eligLabel = meta?.eligibilityFilter === 'all' 
@@ -1280,8 +1590,8 @@ export class BprPdfService {
 
         <div class="header-box">
           <div>
-            <h1 class="title" style="word-break: break-word; overflow-wrap: anywhere; white-space: pre-wrap;">${escapeHtml(scenarioTitle)}</h1>
-            <div class="subtitle">Bônus por Participação nos Resultados • Grupo Mar Brasil</div>
+            <h1 class="title" style="word-break: break-word; overflow-wrap: anywhere; white-space: pre-wrap;${isIneligibleOnlyReport ? ' color: #be123c;' : ''}">${escapeHtml(isIneligibleOnlyReport ? `Não Contemplados (Inelegíveis / Excluídos) — ${scenarioTitle}` : scenarioTitle)}</h1>
+            <div class="subtitle">${isIneligibleOnlyReport ? 'Bônus por Participação nos Resultados • Auditoria de Não Contemplados e Motivos' : 'Bônus por Participação nos Resultados • Grupo Mar Brasil'}</div>
           </div>
           <div style="text-align: right; flex-shrink: 0;">
             <div style="font-weight: 900; font-size: 12px; color: #d97706;">${cycleLabel} / ${config.year}</div>
@@ -1337,7 +1647,26 @@ export class BprPdfService {
           </div>
         ` : ''}
 
-        ${meta?.includeSummaryCards !== false ? `
+        ${meta?.includeSummaryCards !== false ? (isIneligibleOnlyReport ? `
+          <div class="kpi-grid">
+            <div class="kpi-card" style="border-left: 3px solid #be123c; background: #fff1f2;">
+              <div class="kpi-label" style="color: #be123c;">Total Não Contemplados</div>
+              <div class="kpi-value" style="color: #881337;">${ineligibleStats.total} <span style="font-size: 10px; font-weight: normal;">favorecido(s)</span></div>
+            </div>
+            <div class="kpi-card" style="border-left: 3px solid #475569;">
+              <div class="kpi-label">Vigência / Inativos</div>
+              <div class="kpi-value">${ineligibleStats.vigenciaOrInactive}</div>
+            </div>
+            <div class="kpi-card" style="border-left: 3px solid #d97706; background: #fffbeb;">
+              <div class="kpi-label" style="color: #b45309;">Glosas / Metas &lt; 90%</div>
+              <div class="kpi-value" style="color: #92400e;">${ineligibleStats.glosaOrGoal}</div>
+            </div>
+            <div class="kpi-card" style="border-left: 3px solid #0f172a;">
+              <div class="kpi-label">Excluídos Manualmente</div>
+              <div class="kpi-value">${ineligibleStats.manualExcluded}</div>
+            </div>
+          </div>
+        ` : `
           <div class="kpi-grid">
             <div class="kpi-card" style="border-left: 3px solid #059669;">
               <div class="kpi-label">Montante Total Previsto</div>
@@ -1347,7 +1676,7 @@ export class BprPdfService {
               <div class="kpi-label">Total Rateado no Recorte</div>
               <div class="kpi-value">${formatCurrency(totalFilteredDistributed)}</div>
             </div>
-            <div class="kpi-card" style="border-left: 3px solid #6366f1;">
+            <div class="kpi-card" style="border-left: 3px solid #0284c7;">
               <div class="kpi-label">Elegíveis no Recorte</div>
               <div class="kpi-value">${totalFilteredEligible} <span style="font-size: 10px; color: #64748b; font-weight: normal;">de ${filteredCandidates.length}</span></div>
             </div>
@@ -1356,9 +1685,38 @@ export class BprPdfService {
               <div class="kpi-value" style="color: #b45309;">${formatCurrency(summary.residualAmount)}</div>
             </div>
           </div>
+        `) : ''}
+
+        ${meta?.includeLayerSummary !== false && isIneligibleOnlyReport ? `
+          <div class="table-title" style="color: #be123c;">Distribuição de Não Contemplados por Camada</div>
+          <table>
+            <thead>
+              <tr>
+                <th style="background: #be123c; border-color: #be123c;">Camada / Perfil</th>
+                <th style="background: #be123c; border-color: #be123c; text-align: center;">Qtd. Não Contemplados</th>
+                <th style="background: #be123c; border-color: #be123c; text-align: center;">Vigência / Inativos</th>
+                <th style="background: #be123c; border-color: #be123c; text-align: center;">Glosas / Metas &lt; 90%</th>
+                <th style="background: #be123c; border-color: #be123c; text-align: center;">Excluídos Manualmente</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(['E', 'T', 'O_PJ', 'O_CLT'] as BprCamadaVisual[]).map(vk => {
+                const bucket = ineligibleStats.byVisual[vk];
+                return `
+                  <tr>
+                    <td><strong>${escapeHtml(formatCamadaFullLabel(vk))}</strong></td>
+                    <td style="text-align: center; font-weight: 800;">${bucket.total}</td>
+                    <td style="text-align: center;">${bucket.vigencia}</td>
+                    <td style="text-align: center;">${bucket.glosaMeta}</td>
+                    <td style="text-align: center;">${bucket.manual}</td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
         ` : ''}
 
-        ${meta?.includeLayerSummary !== false ? `
+        ${meta?.includeLayerSummary !== false && !isIneligibleOnlyReport ? `
           <div class="table-title">Distribuição por Camada (Rateio Per Capita)</div>
           <table>
             <thead>
@@ -1453,114 +1811,198 @@ export class BprPdfService {
           ` : ''}
         ` : ''}
 
-        <div class="table-title">Relação Analítica de Favorecidos e Valores Individuais</div>
-        <table>
-          <thead>
-            <tr>
-              <th>Favorecido</th>
-              <th>Empresa</th>
-              <th>Departamento</th>
-              <th>Atuação</th>
-              <th>Camada / Grupo</th>
-              <th>Regime</th>
-              <th style="text-align: center;">Metas</th>
-              <th style="text-align: center;">Fator</th>
-              <th style="text-align: center;">Status</th>
-              <th style="text-align: right;">Rateio Nível (R$)</th>
-              <th style="text-align: right;">+ Adicional (R$)</th>
-              <th style="text-align: right;">Valor Final BPR</th>
-              <th style="text-align: right;">Histórico Período (3 linhas)</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${filteredCandidates.length === 0 ? `
-              <tr>
-                <td colspan="13" style="text-align: center; padding: 20px; color: #94a3b8;">
-                  Nenhum favorecido encontrado para os filtros selecionados neste recorte.
-                </td>
-              </tr>
-            ` : filteredCandidates.map(c => {
-              const hasHist = (c.periodMonthsCount || 0) > 0 && (c.periodReceivedTotal || 0) > 0;
-              const visualKey = resolveCandidateVisualKey(c);
-              return `
-              <tr>
-                <td><strong>${escapeHtml(c.corporateName || c.name)}</strong></td>
-                <td>${escapeHtml(c.company)}</td>
-                <td>${escapeHtml(c.department)}</td>
-                <td>${escapeHtml(c.jobRole)}</td>
-                <td>${c.dedicatedGroupId ? `<strong style="color: #0f766e;">Grupo: ${escapeHtml(c.dedicatedGroupName || '')}</strong><div style="font-size: 8px; color: #64748b;">${c.isEligible ? formatPctPtBr(c.dedicatedGroupSharePct) : 'Inelegível'} · Origem ${escapeHtml(formatCamadaFullLabel(visualKey))}</div>` : `<span style="font-weight: 700; color: ${visualKey === 'E' ? '#1d4ed8' : visualKey === 'T' ? '#334155' : visualKey === 'O_PJ' ? '#0f766e' : '#047857'};">${escapeHtml(formatCamadaFullLabel(visualKey))}</span>`}</td>
-                <td>${escapeHtml(c.linkType)}</td>
-                <td style="text-align: center;">${c.monthlyAverageScore !== undefined ? `${c.monthlyAverageScore}%` : '100%'}</td>
-                <td style="text-align: center;">${escapeHtml(formatCandidateFactorCell(c))}</td>
-                <td style="text-align: center;">
-                  <span class="${c.isEligible ? 'badge-eligible' : 'badge-ineligible'}">
-                    ${c.isEligible ? (c.dedicatedGroupId ? 'Grupo Excl.' : 'Elegível') : 'Inelegível'}
-                  </span>
-                </td>
-                <td class="amount-cell" style="color: ${c.isEligible ? '#334155' : '#94a3b8'};">
-                  ${c.isEligible ? formatCurrency(c.rateioAmount ?? c.allocatedAmount) : 'R$ 0,00'}
-                </td>
-                <td class="amount-cell" style="color: ${c.isEligible && (c.additionalAmount || 0) > 0 ? '#b45309' : '#94a3b8'};">
-                  ${c.isEligible ? formatCurrency(c.additionalAmount || 0) : 'R$ 0,00'}
-                </td>
-                <td class="amount-cell" style="color: ${c.isEligible ? '#047857' : '#94a3b8'};">
-                  ${c.isEligible ? formatCurrency(c.allocatedAmount) : 'R$ 0,00'}
-                </td>
-                <td class="amount-cell" style="font-weight: normal; font-size: 8.5px; line-height: 1.3; white-space: nowrap;">
-                  ${hasHist ? `
-                    <div style="font-weight: 800; color: #0f172a;">Mont.: ${formatCurrency(c.periodReceivedTotal || 0)}</div>
-                    <div style="color: #475569;">Média (${c.periodMonthsCount}m): ${formatCurrency(c.periodReceivedAverage || 0)}</div>
-                    <div style="font-weight: 800; color: ${c.isEligible ? '#0369a1' : '#94a3b8'};">BPR: ${formatPctPtBr(c.bprVsAveragePct)} méd. · ${formatPctPtBr(c.bprVsTotalPct)} mont.</div>
-                  ` : '<span style="color: #94a3b8; font-style: italic;">Sem histórico</span>'}
-                </td>
-              </tr>
-            `;
-            }).join('')}
-          </tbody>
-          <tfoot>
-            <tr style="background: #f1f5f9; font-weight: 900;">
-              <td colspan="9">TOTAL NO RECORTE (${totalFilteredEligible} FAVORECIDOS ELEGÍVEIS)</td>
-              <td class="amount-cell" style="color: #334155; font-size: 10px;">
-                ${formatCurrency(totalFilteredRateio)}
-              </td>
-              <td class="amount-cell" style="color: #b45309; font-size: 10px;">
-                ${formatCurrency(totalFilteredAdditional)}
-              </td>
-              <td class="amount-cell" style="color: #047857; font-size: 10.5px;">
-                ${formatCurrency(totalFilteredDistributed)}
-              </td>
-              <td class="amount-cell" style="color: #0f172a; font-size: 9.5px;">
-                ${totalFilteredPeriodReceived > 0 ? `Mont.: ${formatCurrency(totalFilteredPeriodReceived)}` : '—'}
-              </td>
-            </tr>
-          </tfoot>
-        </table>
-
-        ${auditAdditionalNotes.length > 0 ? `
-          <div class="table-title" style="color: #b45309;">Notas de Auditoria — Justificativas de Valores Adicionais Individuais</div>
+        ${isIneligibleOnlyReport ? `
+          <div class="table-title" style="color: #be123c;">Relação Analítica de Não Contemplados e Motivos</div>
           <table>
             <thead>
               <tr>
-                <th style="background: #b45309; border-color: #b45309;">Beneficiário</th>
-                <th style="background: #b45309; border-color: #b45309;">Empresa</th>
-                <th style="background: #b45309; border-color: #b45309;">Camada</th>
-                <th style="background: #b45309; border-color: #b45309; text-align: right;">Adicional (R$)</th>
-                <th style="background: #b45309; border-color: #b45309;">Motivo / Observação Registrada</th>
+                <th style="background: #881337; border-color: #881337;">Favorecido</th>
+                <th style="background: #881337; border-color: #881337;">Empresa</th>
+                <th style="background: #881337; border-color: #881337;">Departamento</th>
+                <th style="background: #881337; border-color: #881337;">Atuação</th>
+                <th style="background: #881337; border-color: #881337;">Camada / Grupo</th>
+                <th style="background: #881337; border-color: #881337;">Regime</th>
+                <th style="background: #881337; border-color: #881337;">Admissão / Deslig.</th>
+                <th style="background: #881337; border-color: #881337; text-align: center;">Metas</th>
+                <th style="background: #881337; border-color: #881337; text-align: center;">Classificação</th>
+                <th style="background: #881337; border-color: #881337;">Motivo(s) da Não Contemplação</th>
               </tr>
             </thead>
             <tbody>
-              ${auditAdditionalNotes.map(c => `
+              ${filteredCandidates.length === 0 ? `
+                <tr>
+                  <td colspan="10" style="text-align: center; padding: 20px; color: #94a3b8;">
+                    Nenhum favorecido não contemplado encontrado para os filtros selecionados neste recorte.
+                  </td>
+                </tr>
+              ` : filteredCandidates.map(c => {
+                const visualKey = resolveCandidateVisualKey(c);
+                const datesHtml = [
+                  c.startDate ? `Adm: ${formatDatePtBr(c.startDate)}` : null,
+                  (c.realResignationDate || c.resignationDate) ? `Desl: ${formatDatePtBr(c.realResignationDate || c.resignationDate)}` : null,
+                ].filter(Boolean).join('<br />') || '—';
+                return `
+                  <tr>
+                    <td><strong>${escapeHtml(c.corporateName || c.name)}</strong></td>
+                    <td>${escapeHtml(c.company)}</td>
+                    <td>${escapeHtml(c.department)}</td>
+                    <td>${escapeHtml(c.jobRole)}</td>
+                    <td>${escapeHtml(c.dedicatedGroupId ? `Grupo: ${c.dedicatedGroupName || ''}` : formatCamadaFullLabel(visualKey))}</td>
+                    <td>${escapeHtml(c.linkType)}</td>
+                    <td style="font-size: 9px; white-space: nowrap;">${datesHtml}</td>
+                    <td style="text-align: center;">${c.monthlyAverageScore !== undefined ? `${c.monthlyAverageScore}%` : '100%'}</td>
+                    <td style="text-align: center;"><span class="badge-ineligible">${escapeHtml(formatIneligibleClassification(c))}</span></td>
+                    <td style="font-size: 9.5px; color: #881337;">${escapeHtml(formatIneligibilityReasonsFull(c))}</td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+            <tfoot>
+              <tr style="background: #f1f5f9; font-weight: 900; color: #881337;">
+                <td colspan="10">TOTAL NÃO CONTEMPLADOS NO RECORTE (${filteredCandidates.length} FAVORECIDOS)</td>
+              </tr>
+            </tfoot>
+          </table>
+        ` : `
+          <div class="table-title">Relação Analítica de Favorecidos e Valores Individuais</div>
+          <table>
+            <thead>
+              <tr>
+                <th>Favorecido</th>
+                <th>Empresa</th>
+                <th>Departamento</th>
+                <th>Atuação</th>
+                <th>Camada / Grupo</th>
+                <th>Regime</th>
+                <th style="text-align: center;">Metas</th>
+                <th style="text-align: center;">Fator</th>
+                <th style="text-align: center;">Status</th>
+                <th style="text-align: right;">Rateio Nível (R$)</th>
+                <th style="text-align: right;">+ Adicional (R$)</th>
+                <th style="text-align: right;">Valor Final BPR</th>
+                <th style="text-align: right;">Histórico Período (3 linhas)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filteredCandidates.length === 0 ? `
+                <tr>
+                  <td colspan="13" style="text-align: center; padding: 20px; color: #94a3b8;">
+                    Nenhum favorecido encontrado para os filtros selecionados neste recorte.
+                  </td>
+                </tr>
+              ` : filteredCandidates.map(c => {
+                const hasHist = (c.periodMonthsCount || 0) > 0 && (c.periodReceivedTotal || 0) > 0;
+                const visualKey = resolveCandidateVisualKey(c);
+                return `
                 <tr>
                   <td><strong>${escapeHtml(c.corporateName || c.name)}</strong></td>
                   <td>${escapeHtml(c.company)}</td>
-                  <td>${escapeHtml(c.camadaLabel)}</td>
-                  <td class="amount-cell" style="color: #b45309;">${formatCurrency(c.additionalAmount || 0)}</td>
-                  <td>${escapeHtml(c.additionalReason)}</td>
+                  <td>${escapeHtml(c.department)}</td>
+                  <td>${escapeHtml(c.jobRole)}</td>
+                  <td>${c.dedicatedGroupId ? `<strong style="color: #0f766e;">Grupo: ${escapeHtml(c.dedicatedGroupName || '')}</strong><div style="font-size: 8px; color: #64748b;">${c.isEligible ? formatPctPtBr(c.dedicatedGroupSharePct) : 'Inelegível'} · Origem ${escapeHtml(formatCamadaFullLabel(visualKey))}</div>` : `<span style="font-weight: 700; color: ${visualKey === 'E' ? '#1d4ed8' : visualKey === 'T' ? '#334155' : visualKey === 'O_PJ' ? '#0f766e' : '#047857'};">${escapeHtml(formatCamadaFullLabel(visualKey))}</span>`}</td>
+                  <td>${escapeHtml(c.linkType)}</td>
+                  <td style="text-align: center;">${c.monthlyAverageScore !== undefined ? `${c.monthlyAverageScore}%` : '100%'}</td>
+                  <td style="text-align: center;">${escapeHtml(formatCandidateFactorCell(c))}</td>
+                  <td style="text-align: center;">
+                    <span class="${c.isEligible ? 'badge-eligible' : 'badge-ineligible'}">
+                      ${c.isEligible ? (c.dedicatedGroupId ? 'Grupo Excl.' : 'Elegível') : 'Inelegível'}
+                    </span>
+                    ${!c.isEligible ? `<div style="font-size: 8px; color: #be123c; margin-top: 2px;">${escapeHtml(formatIneligibilityReasonsFull(c))}</div>` : ''}
+                  </td>
+                  <td class="amount-cell" style="color: ${c.isEligible ? '#334155' : '#94a3b8'};">
+                    ${c.isEligible ? formatCurrency(c.rateioAmount ?? c.allocatedAmount) : 'R$ 0,00'}
+                    ${c.isEligible && c.isRateioOverridden ? `<div style="font-size: 8px; color: #0369a1; font-weight: 700;">Editado (Orig: ${formatCurrency(c.originalRateioAmount ?? 0)})</div>` : ''}
+                  </td>
+                  <td class="amount-cell" style="color: ${c.isEligible && (c.additionalAmount || 0) > 0 ? '#b45309' : '#94a3b8'};">
+                    ${c.isEligible ? formatCurrency(c.additionalAmount || 0) : 'R$ 0,00'}
+                  </td>
+                  <td class="amount-cell" style="color: ${c.isEligible ? '#047857' : '#94a3b8'};">
+                    ${c.isEligible ? formatCurrency(c.allocatedAmount) : 'R$ 0,00'}
+                  </td>
+                  <td class="amount-cell" style="font-weight: normal; font-size: 8.5px; line-height: 1.3; white-space: nowrap;">
+                    ${hasHist ? `
+                      <div style="font-weight: 800; color: #0f172a;">Mont.: ${formatCurrency(c.periodReceivedTotal || 0)}</div>
+                      <div style="color: #475569;">Média (${c.periodMonthsCount}m): ${formatCurrency(c.periodReceivedAverage || 0)}</div>
+                      <div style="font-weight: 800; color: ${c.isEligible ? '#0369a1' : '#94a3b8'};">BPR: ${formatPctPtBr(c.bprVsAveragePct)} méd. · ${formatPctPtBr(c.bprVsTotalPct)} mont.</div>
+                    ` : '<span style="color: #94a3b8; font-style: italic;">Sem histórico</span>'}
+                  </td>
                 </tr>
-              `).join('')}
+              `;
+              }).join('')}
             </tbody>
+            <tfoot>
+              <tr style="background: #f1f5f9; font-weight: 900;">
+                <td colspan="9">TOTAL NO RECORTE (${totalFilteredEligible} FAVORECIDOS ELEGÍVEIS)</td>
+                <td class="amount-cell" style="color: #334155; font-size: 10px;">
+                  ${formatCurrency(totalFilteredRateio)}
+                </td>
+                <td class="amount-cell" style="color: #b45309; font-size: 10px;">
+                  ${formatCurrency(totalFilteredAdditional)}
+                </td>
+                <td class="amount-cell" style="color: #047857; font-size: 10.5px;">
+                  ${formatCurrency(totalFilteredDistributed)}
+                </td>
+                <td class="amount-cell" style="color: #0f172a; font-size: 9.5px;">
+                  ${totalFilteredPeriodReceived > 0 ? `Mont.: ${formatCurrency(totalFilteredPeriodReceived)}` : '—'}
+                </td>
+              </tr>
+            </tfoot>
           </table>
-        ` : ''}
+
+          ${auditRateioOverrides.length > 0 ? `
+            <div class="table-title" style="color: #0369a1;">Notas de Auditoria — Edições Manuais de Valor Rateado</div>
+            <table>
+              <thead>
+                <tr>
+                  <th style="background: #0369a1; border-color: #0369a1;">Favorecido</th>
+                  <th style="background: #0369a1; border-color: #0369a1;">Camada</th>
+                  <th style="background: #0369a1; border-color: #0369a1; text-align: right;">Rateio Original</th>
+                  <th style="background: #0369a1; border-color: #0369a1; text-align: right;">Novo Rateio</th>
+                  <th style="background: #0369a1; border-color: #0369a1;">Diferença p/ Camada(s)</th>
+                  <th style="background: #0369a1; border-color: #0369a1;">Justificativa</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${auditRateioOverrides.map(c => `
+                  <tr>
+                    <td><strong>${escapeHtml(c.corporateName || c.name)}</strong></td>
+                    <td>${escapeHtml(formatCamadaFullLabel(resolveCandidateVisualKey(c)))}</td>
+                    <td class="amount-cell">${formatCurrency(c.originalRateioAmount ?? 0)}</td>
+                    <td class="amount-cell" style="color: #0369a1;">${formatCurrency(c.rateioAmount ?? c.allocatedAmount)}</td>
+                    <td>${escapeHtml(formatRateioOverrideTargetLabel(c.rateioOverrideTargetLayers))}</td>
+                    <td>${escapeHtml(c.rateioOverrideReason || '—')}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          ` : ''}
+
+          ${auditAdditionalNotes.length > 0 ? `
+            <div class="table-title" style="color: #b45309;">Notas de Auditoria — Justificativas de Valores Adicionais Individuais</div>
+            <table>
+              <thead>
+                <tr>
+                  <th style="background: #b45309; border-color: #b45309;">Favorecido</th>
+                  <th style="background: #b45309; border-color: #b45309;">Empresa</th>
+                  <th style="background: #b45309; border-color: #b45309;">Camada</th>
+                  <th style="background: #b45309; border-color: #b45309; text-align: right;">Adicional (R$)</th>
+                  <th style="background: #b45309; border-color: #b45309;">Motivo / Observação Registrada</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${auditAdditionalNotes.map(c => `
+                  <tr>
+                    <td><strong>${escapeHtml(c.corporateName || c.name)}</strong></td>
+                    <td>${escapeHtml(c.company)}</td>
+                    <td>${escapeHtml(c.camadaLabel)}</td>
+                    <td class="amount-cell" style="color: #b45309;">${formatCurrency(c.additionalAmount || 0)}</td>
+                    <td>${escapeHtml(c.additionalReason)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          ` : ''}
+        `}
 
         ${meta?.includeSignatures !== false ? `
           <div class="signatures">

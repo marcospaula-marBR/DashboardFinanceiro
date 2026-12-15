@@ -9,6 +9,7 @@ import {
   BprTierSplit,
   BprTierAmounts,
   BprAdditionalDeductionSource,
+  BprRateioOverride,
   BprLayerSummary,
   BprLayerRelativeWeight,
   BprTargetMultipleLayerProjection,
@@ -1254,11 +1255,24 @@ export class BprService {
       O: buildLayerSummary('O', layerPctO),
     };
 
-    // 5. Atribuição Individual (grupo dedicado exclusivo OU rateio da camada * desempenho + valor adicional) e comparativo histórico
+    // 5. Atribuição Individual (grupo dedicado exclusivo OU rateio da camada * desempenho + valor adicional) e overrides manuais de rateio
     let totalDistributed = 0;
     let totalPeriodReceivedAmount = 0;
     const reasonsMap = config.additionalReasons || {};
-    const updatedCandidates: BprCandidateResult[] = normalizedCandidates.map(c => {
+    const rateioOverridesMap = config.rateioOverrides || {};
+
+    interface InitialCandidateComputed {
+      candidate: BprCandidateResult;
+      isDedicatedEligible: boolean;
+      origBaseAmount: number;
+      origRateioAmount: number;
+      addVal: number;
+      addReason?: string;
+      overrideSpec?: BprRateioOverride;
+      dedicatedFields: Partial<BprCandidateResult>;
+    }
+
+    const initialComputed: InitialCandidateComputed[] = normalizedCandidates.map(c => {
       const periodTotal = round2(c.periodReceivedTotal || 0);
       const periodAvg = round2(c.periodReceivedAverage || 0);
       const periodMonths = c.periodMonthsCount || 0;
@@ -1267,24 +1281,31 @@ export class BprService {
       if (dedicated) {
         if (!dedicated.isEligibleInGroup) {
           return {
-            ...c,
-            isEligible: false,
-            dedicatedGroupId: dedicated.groupId,
-            dedicatedGroupName: dedicated.groupName,
-            dedicatedGroupSharePct: 0,
-            dedicatedGroupScorePct: 0,
-            dedicatedGroupEffectiveFactorPct: 0,
-            dedicatedGroupRedistributedBonus: 0,
-            baseAmount: 0,
-            rateioAmount: 0,
-            additionalAmount: 0,
-            additionalReason: undefined,
-            allocatedAmount: 0,
-            periodReceivedTotal: periodTotal,
-            periodReceivedAverage: periodAvg,
-            periodMonthsCount: periodMonths,
-            bprVsAveragePct: 0,
-            bprVsTotalPct: 0
+            candidate: {
+              ...c,
+              isEligible: false,
+              dedicatedGroupId: dedicated.groupId,
+              dedicatedGroupName: dedicated.groupName,
+              dedicatedGroupSharePct: 0,
+              dedicatedGroupScorePct: 0,
+              dedicatedGroupEffectiveFactorPct: 0,
+              dedicatedGroupRedistributedBonus: 0,
+              baseAmount: 0,
+              rateioAmount: 0,
+              additionalAmount: 0,
+              additionalReason: undefined,
+              allocatedAmount: 0,
+              periodReceivedTotal: periodTotal,
+              periodReceivedAverage: periodAvg,
+              periodMonthsCount: periodMonths,
+              bprVsAveragePct: 0,
+              bprVsTotalPct: 0
+            },
+            isDedicatedEligible: false,
+            origBaseAmount: 0,
+            origRateioAmount: 0,
+            addVal: 0,
+            dedicatedFields: {}
           };
         }
 
@@ -1293,32 +1314,34 @@ export class BprService {
         const rateioVal = dedicated.shareAmount;
         const addVal = Math.max(0, round2(Number(additionalMap[c.employeeId] || 0)));
         const addReason = addVal > 0 ? ((reasonsMap[c.employeeId] || '').trim() || undefined) : undefined;
-        const finalVal = round2(rateioVal + addVal);
-        const bprVsAveragePct = periodAvg > 0 ? Number(((finalVal / periodAvg) * 100).toFixed(1)) : 0;
-        const bprVsTotalPct = periodTotal > 0 ? Number(((finalVal / periodTotal) * 100).toFixed(1)) : 0;
+        const rawOv = rateioOverridesMap[c.employeeId];
+        const overrideSpec = rawOv && Number.isFinite(Number(rawOv.amount)) && Number(rawOv.amount) >= 0
+          ? rawOv
+          : undefined;
 
-        totalDistributed += finalVal;
-        totalPeriodReceivedAmount += periodTotal;
         return {
-          ...c,
-          isEligible: true,
-          isExceptionApplied: c.isExceptionApplied || wasIneligible,
-          dedicatedGroupId: dedicated.groupId,
-          dedicatedGroupName: dedicated.groupName,
-          dedicatedGroupSharePct: dedicated.sharePct,
-          dedicatedGroupScorePct: dedicated.scorePct,
-          dedicatedGroupEffectiveFactorPct: dedicated.effectiveFactorPct,
-          dedicatedGroupRedistributedBonus: dedicated.redistributedBonus,
-          baseAmount: baseVal,
-          rateioAmount: rateioVal,
-          additionalAmount: addVal,
-          additionalReason: addReason,
-          allocatedAmount: finalVal,
-          periodReceivedTotal: periodTotal,
-          periodReceivedAverage: periodAvg,
-          periodMonthsCount: periodMonths,
-          bprVsAveragePct,
-          bprVsTotalPct
+          candidate: {
+            ...c,
+            isEligible: true,
+            isExceptionApplied: c.isExceptionApplied || wasIneligible,
+            periodReceivedTotal: periodTotal,
+            periodReceivedAverage: periodAvg,
+            periodMonthsCount: periodMonths
+          },
+          isDedicatedEligible: true,
+          origBaseAmount: baseVal,
+          origRateioAmount: rateioVal,
+          addVal,
+          addReason,
+          overrideSpec,
+          dedicatedFields: {
+            dedicatedGroupId: dedicated.groupId,
+            dedicatedGroupName: dedicated.groupName,
+            dedicatedGroupSharePct: dedicated.sharePct,
+            dedicatedGroupScorePct: dedicated.scorePct,
+            dedicatedGroupEffectiveFactorPct: dedicated.effectiveFactorPct,
+            dedicatedGroupRedistributedBonus: dedicated.redistributedBonus
+          }
         };
       }
 
@@ -1327,13 +1350,37 @@ export class BprService {
         const rateioVal = round2(baseVal * (c.performanceFactor ?? 1.0));
         const addVal = Math.max(0, round2(Number(additionalMap[c.employeeId] || 0)));
         const addReason = addVal > 0 ? ((reasonsMap[c.employeeId] || '').trim() || undefined) : undefined;
-        const finalVal = round2(rateioVal + addVal);
-        const bprVsAveragePct = periodAvg > 0 ? Number(((finalVal / periodAvg) * 100).toFixed(1)) : 0;
-        const bprVsTotalPct = periodTotal > 0 ? Number(((finalVal / periodTotal) * 100).toFixed(1)) : 0;
+        const rawOv = rateioOverridesMap[c.employeeId];
+        const overrideSpec = rawOv && Number.isFinite(Number(rawOv.amount)) && Number(rawOv.amount) >= 0
+          ? rawOv
+          : undefined;
 
-        totalDistributed += finalVal;
-        totalPeriodReceivedAmount += periodTotal;
         return {
+          candidate: {
+            ...c,
+            periodReceivedTotal: periodTotal,
+            periodReceivedAverage: periodAvg,
+            periodMonthsCount: periodMonths
+          },
+          isDedicatedEligible: false,
+          origBaseAmount: baseVal,
+          origRateioAmount: rateioVal,
+          addVal,
+          addReason,
+          overrideSpec,
+          dedicatedFields: {
+            dedicatedGroupId: undefined,
+            dedicatedGroupName: undefined,
+            dedicatedGroupSharePct: undefined,
+            dedicatedGroupScorePct: undefined,
+            dedicatedGroupEffectiveFactorPct: undefined,
+            dedicatedGroupRedistributedBonus: undefined
+          }
+        };
+      }
+
+      return {
+        candidate: {
           ...c,
           dedicatedGroupId: undefined,
           dedicatedGroupName: undefined,
@@ -1341,37 +1388,246 @@ export class BprService {
           dedicatedGroupScorePct: undefined,
           dedicatedGroupEffectiveFactorPct: undefined,
           dedicatedGroupRedistributedBonus: undefined,
-          baseAmount: baseVal,
-          rateioAmount: rateioVal,
-          additionalAmount: addVal,
-          additionalReason: addReason,
-          allocatedAmount: finalVal,
+          baseAmount: 0,
+          rateioAmount: 0,
+          additionalAmount: 0,
+          additionalReason: undefined,
+          allocatedAmount: 0,
           periodReceivedTotal: periodTotal,
           periodReceivedAverage: periodAvg,
           periodMonthsCount: periodMonths,
-          bprVsAveragePct,
-          bprVsTotalPct
-        };
+          bprVsAveragePct: 0,
+          bprVsTotalPct: 0
+        },
+        isDedicatedEligible: false,
+        origBaseAmount: 0,
+        origRateioAmount: 0,
+        addVal: 0,
+        dedicatedFields: {}
+      };
+    });
+
+    // 5b. Redistribuição exata de diferenças provenientes de edições manuais de Valor Rateado
+    const hasAnyRateioOverride = initialComputed.some(item => Boolean(item.overrideSpec));
+    const finalRateioByEmployeeId = new Map<string, number>();
+    const overrideMetaByEmployeeId = new Map<string, {
+      originalRateioAmount: number;
+      targetLayers: BprCamada[];
+      reason?: string;
+    }>();
+
+    if (hasAnyRateioOverride) {
+      const nonOverriddenIndicesByLayer: Record<BprCamada, number[]> = { E: [], T: [], O: [] };
+      const nonOverriddenBaseSum: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
+
+      initialComputed.forEach((item, idx) => {
+        if (item.candidate.isEligible && !item.isDedicatedEligible && !item.overrideSpec) {
+          const layerKey = item.candidate.camada;
+          nonOverriddenIndicesByLayer[layerKey].push(idx);
+          nonOverriddenBaseSum[layerKey] += item.origRateioAmount;
+        }
+      });
+
+      const layerPoolNow: Record<BprCamada, number> = {
+        E: nonOverriddenBaseSum.E,
+        T: nonOverriddenBaseSum.T,
+        O: nonOverriddenBaseSum.O,
+      };
+      const targetDelta: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
+      const standardOverrideShiftOut: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
+
+      const distributeAmountAcrossTargets = (targets: BprCamada[], deltaAmount: number) => {
+        if (Math.abs(deltaAmount) < 0.005) return;
+        const cleanTargets = ALL_CAMADAS.filter(k => targets.includes(k));
+        const activeTargets = cleanTargets.filter(k => nonOverriddenIndicesByLayer[k].length > 0);
+        const recipients = activeTargets.length > 0
+          ? activeTargets
+          : ALL_CAMADAS.filter(k => nonOverriddenIndicesByLayer[k].length > 0);
+        if (recipients.length === 0) return;
+
+        if (deltaAmount > 0) {
+          // Excesso a distribuir entre as camadas destino selecionadas
+          const totalWeight = recipients.reduce((acc, k) => acc + Math.max(0, layerPoolNow[k]), 0);
+          let allocatedCents = 0;
+          const totalCents = Math.round(deltaAmount * 100);
+          recipients.forEach((k, pos) => {
+            let shareCents: number;
+            if (pos === recipients.length - 1) {
+              shareCents = totalCents - allocatedCents;
+            } else {
+              const weight = totalWeight > 0 ? Math.max(0, layerPoolNow[k]) / totalWeight : 1 / recipients.length;
+              shareCents = Math.round(totalCents * weight);
+            }
+            allocatedCents += shareCents;
+            const shareVal = shareCents / 100;
+            layerPoolNow[k] = round2(layerPoolNow[k] + shareVal);
+            targetDelta[k] = round2(targetDelta[k] + shareVal);
+          });
+        } else {
+          // Aumento individual exige abatimento proporcional das camadas destino com overflow se faltar saldo
+          let remainingToDeduct = -deltaAmount;
+          const tryDeductFrom = (keys: BprCamada[]) => {
+            if (remainingToDeduct <= 0.005 || keys.length === 0) return;
+            const poolSnapshot: Record<BprCamada, number> = { ...layerPoolNow };
+            const totalCap = keys.reduce((acc, k) => acc + Math.max(0, poolSnapshot[k]), 0);
+            if (totalCap <= 0) return;
+            const toDeduct = Math.min(totalCap, remainingToDeduct);
+            let deductedInPass = 0;
+            keys.forEach((k, pos) => {
+              const capK = Math.max(0, poolSnapshot[k]);
+              const share = pos === keys.length - 1
+                ? Math.min(capK, Math.max(0, round2(toDeduct - deductedInPass)))
+                : Math.min(capK, round2(toDeduct * (capK / totalCap)));
+              deductedInPass = round2(deductedInPass + share);
+              layerPoolNow[k] = Math.max(0, round2(layerPoolNow[k] - share));
+              targetDelta[k] = round2(targetDelta[k] - share);
+              remainingToDeduct = Math.max(0, round2(remainingToDeduct - share));
+            });
+          };
+
+          tryDeductFrom(activeTargets);
+          if (remainingToDeduct > 0.005) {
+            const overflowKeys = ALL_CAMADAS.filter(
+              k => !activeTargets.includes(k) && nonOverriddenIndicesByLayer[k].length > 0
+            );
+            tryDeductFrom(overflowKeys);
+          }
+        }
+      };
+
+      // Passo A: Aplicar overrides e calcular necessidade/sobra líquida
+      initialComputed.forEach(item => {
+        if (!item.overrideSpec || !item.candidate.isEligible) return;
+        const newAmt = Math.max(0, round2(Number(item.overrideSpec.amount)));
+        const diff = round2(item.origRateioAmount - newAmt);
+        const sanitizedTargets: BprCamada[] = Array.isArray(item.overrideSpec.targetLayers)
+          ? ALL_CAMADAS.filter(k =>
+              item.overrideSpec!.targetLayers.some(t => ((t as string) === 'OCLT' ? 'O' : t) === k)
+            )
+          : [];
+        const resolvedTargets = sanitizedTargets.length > 0 ? sanitizedTargets : [item.candidate.camada];
+
+        finalRateioByEmployeeId.set(item.candidate.employeeId, newAmt);
+        overrideMetaByEmployeeId.set(item.candidate.employeeId, {
+          originalRateioAmount: item.origRateioAmount,
+          targetLayers: resolvedTargets,
+          reason: (item.overrideSpec.reason || '').trim() || undefined,
+        });
+
+        if (!item.isDedicatedEligible) {
+          standardOverrideShiftOut[item.candidate.camada] = round2(
+            standardOverrideShiftOut[item.candidate.camada] + diff
+          );
+        }
+
+        if (Math.abs(diff) >= 0.005) {
+          distributeAmountAcrossTargets(resolvedTargets, diff);
+        }
+      });
+
+      // Passo B: Ratear o saldo atualizado de cada camada pelos favorecidos elegíveis não editados (com centavo exato)
+      ALL_CAMADAS.forEach(k => {
+        const indices = nonOverriddenIndicesByLayer[k];
+        if (indices.length === 0) return;
+
+        const targetPool = Math.max(0, round2(nonOverriddenBaseSum[k] + targetDelta[k]));
+        const targetCents = Math.round(targetPool * 100);
+        const weights = indices.map(idx => {
+          const it = initialComputed[idx];
+          if (nonOverriddenBaseSum[k] > 0) return Math.max(0, it.origRateioAmount);
+          return (it.candidate.performanceFactor ?? 1.0) > 0 ? (it.candidate.performanceFactor ?? 1.0) : 1;
+        });
+        const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+
+        const rawCents = indices.map((_, pos) => {
+          const exact = totalWeight > 0 ? (targetCents * weights[pos]) / totalWeight : targetCents / indices.length;
+          return {
+            pos,
+            floored: Math.floor(exact),
+            frac: exact - Math.floor(exact),
+          };
+        });
+        let remainderCents = targetCents - rawCents.reduce((acc, r) => acc + r.floored, 0);
+        const byRemainder = [...rawCents].sort((a, b) => b.frac - a.frac);
+        let cursor = 0;
+        while (remainderCents > 0 && byRemainder.length > 0) {
+          byRemainder[cursor % byRemainder.length].floored += 1;
+          remainderCents -= 1;
+          cursor += 1;
+        }
+
+        rawCents.forEach(r => {
+          const item = initialComputed[indices[r.pos]];
+          finalRateioByEmployeeId.set(item.candidate.employeeId, round2(r.floored / 100));
+        });
+
+        // Passo C: Atualizar resumo da camada refletindo o ajuste líquido das redistribuições
+        const netAdj = round2(targetDelta[k] - standardOverrideShiftOut[k]);
+        if (Math.abs(netAdj) >= 0.005) {
+          layers[k].rateioOverrideAdjustment = netAdj;
+          layers[k].totalLayerAmount = Math.max(0, round2(layers[k].totalLayerAmount + netAdj));
+          layers[k].amountPerEligible = layers[k].eligibleCount > 0
+            ? round2(layers[k].totalLayerAmount / layers[k].eligibleCount)
+            : 0;
+        }
+      });
+
+      // Se alguma camada só teve membros editados (ou nenhum não editado) mas recebeu/cedeu saldo líquido
+      ALL_CAMADAS.forEach(k => {
+        if (nonOverriddenIndicesByLayer[k].length === 0) {
+          const netAdj = round2(targetDelta[k] - standardOverrideShiftOut[k]);
+          if (Math.abs(netAdj) >= 0.005) {
+            layers[k].rateioOverrideAdjustment = netAdj;
+            layers[k].totalLayerAmount = Math.max(0, round2(layers[k].totalLayerAmount + netAdj));
+            layers[k].amountPerEligible = layers[k].eligibleCount > 0
+              ? round2(layers[k].totalLayerAmount / layers[k].eligibleCount)
+              : 0;
+          }
+        }
+      });
+    }
+
+    // Passo Final: Montar resultados finais dos favorecidos
+    const updatedCandidates: BprCandidateResult[] = initialComputed.map(item => {
+      const { candidate: c, origBaseAmount, origRateioAmount, addVal, addReason, dedicatedFields } = item;
+      if (!c.isEligible) {
+        return c;
       }
+
+      const ovMeta = overrideMetaByEmployeeId.get(c.employeeId);
+      const effectiveRateio = finalRateioByEmployeeId.has(c.employeeId)
+        ? (finalRateioByEmployeeId.get(c.employeeId) as number)
+        : origRateioAmount;
+      const finalVal = round2(effectiveRateio + addVal);
+      const periodTotal = c.periodReceivedTotal || 0;
+      const periodAvg = c.periodReceivedAverage || 0;
+      const bprVsAveragePct = periodAvg > 0 ? Number(((finalVal / periodAvg) * 100).toFixed(1)) : 0;
+      const bprVsTotalPct = periodTotal > 0 ? Number(((finalVal / periodTotal) * 100).toFixed(1)) : 0;
+
+      totalDistributed += finalVal;
+      totalPeriodReceivedAmount += periodTotal;
 
       return {
         ...c,
-        dedicatedGroupId: undefined,
-        dedicatedGroupName: undefined,
-        dedicatedGroupSharePct: undefined,
-        dedicatedGroupScorePct: undefined,
-        dedicatedGroupEffectiveFactorPct: undefined,
-        dedicatedGroupRedistributedBonus: undefined,
-        baseAmount: 0,
-        rateioAmount: 0,
-        additionalAmount: 0,
-        additionalReason: undefined,
-        allocatedAmount: 0,
-        periodReceivedTotal: periodTotal,
-        periodReceivedAverage: periodAvg,
-        periodMonthsCount: periodMonths,
-        bprVsAveragePct: 0,
-        bprVsTotalPct: 0
+        ...dedicatedFields,
+        baseAmount: origBaseAmount,
+        rateioAmount: effectiveRateio,
+        ...(ovMeta ? {
+          isRateioOverridden: true,
+          originalRateioAmount: ovMeta.originalRateioAmount,
+          rateioOverrideTargetLayers: ovMeta.targetLayers,
+          rateioOverrideReason: ovMeta.reason,
+        } : {
+          isRateioOverridden: false,
+          originalRateioAmount: undefined,
+          rateioOverrideTargetLayers: undefined,
+          rateioOverrideReason: undefined,
+        }),
+        additionalAmount: addVal,
+        additionalReason: addReason,
+        allocatedAmount: finalVal,
+        bprVsAveragePct,
+        bprVsTotalPct
       };
     });
 
@@ -1391,7 +1647,7 @@ export class BprService {
       layers[k].bprVsPeriodTotalPct = relativeWeights[k].bprVsPeriodTotalPct;
     });
 
-    const netPoolForLayers = round2(net.E + net.T + net.O);
+    const netPoolForLayers = round2(layers.E.totalLayerAmount + layers.T.totalLayerAmount + layers.O.totalLayerAmount);
     const totalDistributedRounded = round2(totalDistributed);
     const totalPeriodReceivedRounded = round2(totalPeriodReceivedAmount);
     const residualAmount = Math.max(0, round2(effectiveTotalPool - totalDistributedRounded));
@@ -1896,6 +2152,24 @@ export class BprService {
       ...(rawDeductionLayers !== undefined ? { additionalDeductionLayers: rawDeductionLayers } : {}),
       additionalAmounts: config.additionalAmounts && typeof config.additionalAmounts === 'object' ? { ...config.additionalAmounts } : {},
       additionalReasons: config.additionalReasons && typeof config.additionalReasons === 'object' ? { ...config.additionalReasons } : {},
+      rateioOverrides: config.rateioOverrides && typeof config.rateioOverrides === 'object'
+        ? Object.fromEntries(
+            Object.entries(config.rateioOverrides)
+              .filter(([, v]) => v && Number.isFinite(Number(v.amount)) && Number(v.amount) >= 0)
+              .map(([empId, v]) => [
+                empId,
+                {
+                  amount: Number(Number(v.amount).toFixed(2)),
+                  targetLayers: Array.isArray(v.targetLayers)
+                    ? ALL_CAMADAS.filter(k =>
+                        v.targetLayers.some(t => ((t as string) === 'OCLT' ? 'O' : t) === k)
+                      )
+                    : [],
+                  ...(v.reason ? { reason: String(v.reason).trim().slice(0, 120) } : {}),
+                }
+              ])
+          )
+        : {},
       dedicatedGroups: Array.isArray(config.dedicatedGroups) ? config.dedicatedGroups : [],
       selectedGlosadosExceptions: Array.isArray(config.selectedGlosadosExceptions) ? config.selectedGlosadosExceptions : [],
       selectedInativosExceptions: Array.isArray(config.selectedInativosExceptions) ? config.selectedInativosExceptions : [],

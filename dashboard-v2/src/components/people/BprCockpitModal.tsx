@@ -37,7 +37,7 @@ import {
   DollarSign, FileText, Printer, Download, Save, FileUp, Sparkles, 
   Search, Calendar, ArrowLeft, FolderArchive, Scale, Trash2, 
   RotateCcw, Check, Eye, HelpCircle, Copy, Users, Plus, Star,
-  Cloud, CloudOff, RefreshCw
+  Cloud, CloudOff, RefreshCw, Edit3
 } from "lucide-react";
 
 interface BprCockpitModalProps {
@@ -167,6 +167,12 @@ export function BprCockpitModal({
   const [exportIncludeSummaryCards, setExportIncludeSummaryCards] = useState(true);
   const [exportIncludeLayerSummary, setExportIncludeLayerSummary] = useState(true);
   const [exportIncludeSignatures, setExportIncludeSignatures] = useState(true);
+
+  // Modal de Edição Manual de Valor Rateado com Redistribuição por Camada
+  const [rateioEditCandidate, setRateioEditCandidate] = useState<BprCandidateResult | null>(null);
+  const [rateioEditAmountInput, setRateioEditAmountInput] = useState('');
+  const [rateioEditTargetLayers, setRateioEditTargetLayers] = useState<BprCamada[]>(['E']);
+  const [rateioEditReasonInput, setRateioEditReasonInput] = useState('');
 
   // Campos do Modal de Salvar Cenário
   const [scenarioNameInput, setScenarioNameInput] = useState('');
@@ -424,6 +430,107 @@ export function BprCockpitModal({
         additionalReasons: nextReasons
       };
     });
+  };
+
+  const rateioOverridesCount = useMemo(
+    () => Object.keys(config.rateioOverrides || {}).length,
+    [config.rateioOverrides]
+  );
+
+  const handleOpenRateioEditModal = (candidate: BprCandidateResult) => {
+    if (!candidate.isEligible) return;
+    const currentRateio = candidate.rateioAmount ?? candidate.allocatedAmount ?? 0;
+    const defaultTargets: BprCamada[] =
+      candidate.rateioOverrideTargetLayers && candidate.rateioOverrideTargetLayers.length > 0
+        ? candidate.rateioOverrideTargetLayers
+        : [candidate.camada];
+    setRateioEditCandidate(candidate);
+    setRateioEditAmountInput(currentRateio.toFixed(2));
+    setRateioEditTargetLayers(defaultTargets);
+    setRateioEditReasonInput(candidate.rateioOverrideReason || '');
+  };
+
+  const handleToggleRateioTargetLayer = (layer: BprCamada) => {
+    setRateioEditTargetLayers(prev => {
+      const exists = prev.includes(layer);
+      if (exists && prev.length <= 1) return prev;
+      const next = exists ? prev.filter(k => k !== layer) : [...prev, layer];
+      return (['E', 'T', 'O'] as BprCamada[]).filter(k => next.includes(k));
+    });
+  };
+
+  const rateioEditParsedAmount = useMemo(() => {
+    const normalized = rateioEditAmountInput.trim().replace(',', '.');
+    const parsed = parseFloat(normalized);
+    if (!Number.isFinite(parsed) || parsed < 0) return 0;
+    return Number(parsed.toFixed(2));
+  }, [rateioEditAmountInput]);
+
+  const rateioEditOrigAmount = useMemo(() => {
+    if (!rateioEditCandidate) return 0;
+    return rateioEditCandidate.isRateioOverridden
+      ? (rateioEditCandidate.originalRateioAmount ?? rateioEditCandidate.rateioAmount ?? 0)
+      : (rateioEditCandidate.rateioAmount ?? rateioEditCandidate.allocatedAmount ?? 0);
+  }, [rateioEditCandidate]);
+
+  const rateioEditDiff = useMemo(
+    () => Number((rateioEditOrigAmount - rateioEditParsedAmount).toFixed(2)),
+    [rateioEditOrigAmount, rateioEditParsedAmount]
+  );
+
+  const rateioEditPreviewSummary = useMemo(() => {
+    if (!rateioEditCandidate) return null;
+    const previewConfig: BprRuleConfig = {
+      ...config,
+      rateioOverrides: {
+        ...(config.rateioOverrides || {}),
+        [rateioEditCandidate.employeeId]: {
+          amount: rateioEditParsedAmount,
+          targetLayers: rateioEditTargetLayers,
+          reason: rateioEditReasonInput.trim().slice(0, 120) || undefined,
+        },
+      },
+    };
+    return BprService.calculateBpr(employees, monthlyCosts, previewConfig);
+  }, [rateioEditCandidate, config, rateioEditParsedAmount, rateioEditTargetLayers, rateioEditReasonInput, employees, monthlyCosts]);
+
+  const handleConfirmRateioEdit = () => {
+    if (!rateioEditCandidate) return;
+    setConfig(prev => {
+      const nextOverrides = { ...(prev.rateioOverrides || {}) };
+      if (Math.abs(rateioEditDiff) < 0.01 && !rateioEditReasonInput.trim()) {
+        delete nextOverrides[rateioEditCandidate.employeeId];
+      } else {
+        nextOverrides[rateioEditCandidate.employeeId] = {
+          amount: rateioEditParsedAmount,
+          targetLayers: rateioEditTargetLayers,
+          reason: rateioEditReasonInput.trim().slice(0, 120) || undefined,
+        };
+      }
+      return {
+        ...prev,
+        rateioOverrides: nextOverrides,
+      };
+    });
+    setRateioEditCandidate(null);
+  };
+
+  const handleRemoveRateioOverride = (employeeId: string) => {
+    setConfig(prev => {
+      const nextOverrides = { ...(prev.rateioOverrides || {}) };
+      delete nextOverrides[employeeId];
+      return {
+        ...prev,
+        rateioOverrides: nextOverrides,
+      };
+    });
+  };
+
+  const handleClearAllRateioOverrides = () => {
+    setConfig(prev => ({
+      ...prev,
+      rateioOverrides: {},
+    }));
   };
 
   const handleClearAllAdditionalAmounts = () => {
@@ -1004,8 +1111,12 @@ export function BprCockpitModal({
     const dedicatedDesc = (summary.dedicatedGroupsCount || 0) > 0
       ? ` | Grupos de Montante Específico: ${summary.dedicatedGroupsCount} grupo(s) · ${summary.dedicatedMembersCount || 0} pessoa(s) · R$ ${(summary.dedicatedGroupsAllocatedTotal || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
       : '';
+    const rateioOvCount = Object.keys(config.rateioOverrides || {}).length;
+    const rateioOvDesc = rateioOvCount > 0
+      ? ` | Ajustes Manuais de Rateio: ${rateioOvCount} favorecido(s)`
+      : '';
 
-    return `Ciclo ${cycleLabel} ${config.year} | Montante R$ ${summary.totalPoolAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} | ${splitDesc}${dedicatedDesc}${addDesc} | ${glosaDesc} | ${inativoDesc} | ${empresasDesc} | ${vinculosDesc}`;
+    return `Ciclo ${cycleLabel} ${config.year} | Montante R$ ${summary.totalPoolAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} | ${splitDesc}${dedicatedDesc}${addDesc}${rateioOvDesc} | ${glosaDesc} | ${inativoDesc} | ${empresasDesc} | ${vinculosDesc}`;
   };
 
   // Abrir Modal de Salvar Cenário
@@ -1261,8 +1372,10 @@ export function BprCockpitModal({
       studyDate: new Date().toISOString().slice(0, 10),
       criteria: generateCurrentCriteriaSummary()
     });
-    // Padrão executivo: foco estrito em elegíveis
-    setExportEligibility('eligible_only');
+    // Respeita filtro passado por meta ou abre pré-selecionado em Inelegíveis quando usuário está na aba de Não Contemplados
+    setExportEligibility(
+      meta?.eligibilityFilter || (statusFilter === 'ineligible' ? 'ineligible_only' : 'eligible_only')
+    );
     setExportSelectedCamadas(['E', 'T', 'O_PJ', 'O_CLT']);
     setExportSelectedCompanies([]);
     setExportSelectedDedicatedGroupIds([]);
@@ -3040,6 +3153,34 @@ export function BprCockpitModal({
                 </button>
               </div>
 
+              <div className="flex flex-wrap items-center gap-2">
+                {rateioOverridesCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearAllRateioOverrides}
+                    className="min-h-[40px] px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-300 text-xs font-black transition-all cursor-pointer flex items-center gap-1.5"
+                    title="Desfazer todas as edições manuais de Valor Rateado"
+                  >
+                    <RotateCcw size={13} />
+                    <span>Restaurar Rateios ({rateioOverridesCount})</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleOpenExportOptionsModal(undefined, undefined, {
+                    scenarioName: `Não Contemplados BPR — ${BprService.resolveReferenceSemesterLabel(config, 'short')} ${config.year}`,
+                    studyDate: new Date().toISOString().slice(0, 10),
+                    criteria: generateCurrentCriteriaSummary(),
+                    eligibilityFilter: 'ineligible_only',
+                  })}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 shadow-sm active:scale-95"
+                  title="Gerar PDF ou visualização de impressão somente com os não contemplados (inelegíveis e excluídos) e seus motivos"
+                >
+                  <Download size={14} />
+                  <span>PDF Não Contemplados ({summary.totalIneligible})</span>
+                </button>
+              </div>
+
               {/* Filtro Multi-Seleção por Camada */}
               <div className="flex flex-wrap items-center gap-1 bg-white p-1 rounded-xl border border-slate-200 shadow-sm">
                 <span className="text-xs font-bold text-slate-400 uppercase px-2" title="Clique em 1 ou mais camadas para combinar filtros">
@@ -3503,12 +3644,44 @@ export function BprCockpitModal({
 
                         {/* Rateio Nível / Grupo (R$) */}
                         <td className="py-3.5 px-4 text-right">
-                          <div className="space-y-0.5">
-                            <span className={`text-sm font-bold font-mono block ${
-                              c.isEligible ? (c.dedicatedGroupId ? 'text-teal-800' : 'text-slate-700') : 'text-slate-300'
-                            }`}>
-                              {c.isEligible ? formatCurrency(c.rateioAmount ?? c.allocatedAmount) : 'R$ 0,00'}
-                            </span>
+                          <div className="space-y-1 flex flex-col items-end">
+                            {c.isEligible ? (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenRateioEditModal(c)}
+                                title="Clique para editar este valor rateado e escolher em quais camadas (E/T/O) a diferença será distribuída ou abatida"
+                                className={`group inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg border transition-all cursor-pointer font-mono ${
+                                  c.isRateioOverridden
+                                    ? 'bg-sky-50 border-sky-300 text-sky-900 hover:bg-sky-100'
+                                    : c.dedicatedGroupId
+                                      ? 'bg-transparent border-transparent hover:bg-teal-50 hover:border-teal-200 text-teal-800'
+                                      : 'bg-transparent border-transparent hover:bg-slate-100 hover:border-slate-300 text-slate-700'
+                                }`}
+                              >
+                                <span className="text-sm font-bold">
+                                  {formatCurrency(c.rateioAmount ?? c.allocatedAmount)}
+                                </span>
+                                <Edit3 size={12} className={c.isRateioOverridden ? 'text-sky-600' : 'text-slate-400 group-hover:text-slate-700'} />
+                              </button>
+                            ) : (
+                              <span className="text-sm font-bold font-mono block text-slate-300">
+                                R$ 0,00
+                              </span>
+                            )}
+                            {c.isEligible && c.isRateioOverridden && (
+                              <div className="flex flex-col items-end gap-0.5">
+                                <span className="text-[10px] font-bold text-sky-700 font-mono">
+                                  Orig: {formatCurrency(c.originalRateioAmount ?? 0)} → {(c.rateioOverrideTargetLayers || []).join('+')}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveRateioOverride(c.employeeId)}
+                                  className="text-[10px] font-black text-sky-600 hover:text-rose-600 underline cursor-pointer"
+                                >
+                                  Restaurar padrão
+                                </button>
+                              </div>
+                            )}
                             {c.isEligible && c.dedicatedGroupId ? (
                               <div className="space-y-0.5">
                                 <span className="text-[11px] text-teal-700 block font-mono">
@@ -6056,18 +6229,35 @@ export function BprCockpitModal({
               </div>
 
               {/* 7. PRÉ-VISUALIZAÇÃO DO ESCOPO FINAL */}
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 font-mono">
+              <div className={`border rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 font-mono ${
+                exportEligibility === 'ineligible_only'
+                  ? 'bg-rose-50 border-rose-200'
+                  : 'bg-slate-50 border-slate-200'
+              }`}>
                 <div>
-                  <span className="text-[10px] text-slate-400 font-sans font-bold uppercase block">Recorte Selecionado</span>
+                  <span className="text-[10px] text-slate-500 font-sans font-bold uppercase block">Recorte Selecionado</span>
                   <strong className="text-sm text-slate-900 font-black font-sans">
-                    {exportPreviewCandidates.length} favorecido(s) no relatório
+                    {exportEligibility === 'ineligible_only'
+                      ? `${exportPreviewCandidates.length} favorecido(s) não contemplado(s)`
+                      : `${exportPreviewCandidates.length} favorecido(s) no relatório`}
                   </strong>
                 </div>
                 <div>
-                  <span className="text-[10px] text-slate-400 font-sans font-bold uppercase block sm:text-right">Total Rateado no Recorte</span>
-                  <strong className="text-sm text-emerald-700 font-black sm:text-right block">
-                    {formatCurrency(exportPreviewTotalDistributed)}
-                  </strong>
+                  {exportEligibility === 'ineligible_only' ? (
+                    <>
+                      <span className="text-[10px] text-rose-600 font-sans font-bold uppercase block sm:text-right">Tipo de Relatório</span>
+                      <strong className="text-xs text-rose-800 font-black sm:text-right block font-sans">
+                        Auditoria de Exclusões, Glosas &amp; Motivos
+                      </strong>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-[10px] text-slate-400 font-sans font-bold uppercase block sm:text-right">Total Rateado no Recorte</span>
+                      <strong className="text-sm text-emerald-700 font-black sm:text-right block">
+                        {formatCurrency(exportPreviewTotalDistributed)}
+                      </strong>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -7057,6 +7247,208 @@ export function BprCockpitModal({
                 >
                   <Save size={15} />
                   <span>Aplicar e Salvar Novo Cenário</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE EDIÇÃO DO VALOR RATEADO COM REDISTRIBUIÇÃO POR CAMADA */}
+      {rateioEditCandidate && (
+        <div className="fixed inset-0 z-[130] flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-sm p-0 sm:p-4 animate-in fade-in">
+          <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
+            <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="font-black text-base flex items-center gap-2">
+                  <Edit3 size={17} className="text-sky-400 shrink-0" />
+                  <span className="truncate">Editar Valor Rateado Individual</span>
+                </h3>
+                <p className="text-xs text-slate-300 mt-0.5 truncate">
+                  {rateioEditCandidate.corporateName || rateioEditCandidate.name} · {rateioEditCandidate.camadaLabel}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRateioEditCandidate(null)}
+                aria-label="Fechar edição de valor rateado"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
+              {/* Resumo Antes / Novo */}
+              <div className="grid grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Valor Rateado Original</span>
+                  <strong className="text-sm font-black font-mono text-slate-800">
+                    {formatCurrency(rateioEditOrigAmount)}
+                  </strong>
+                </div>
+                <div className="text-right">
+                  <span className="text-[10px] font-bold uppercase text-slate-500 block">
+                    {rateioEditDiff > 0 ? 'Sobra p/ Distribuir' : rateioEditDiff < 0 ? 'Diferença p/ Abater' : 'Sem Diferença'}
+                  </span>
+                  <strong className={`text-sm font-black font-mono ${
+                    rateioEditDiff > 0 ? 'text-emerald-700' : rateioEditDiff < 0 ? 'text-amber-700' : 'text-slate-500'
+                  }`}>
+                    {rateioEditDiff > 0
+                      ? `+${formatCurrency(rateioEditDiff)}`
+                      : rateioEditDiff < 0
+                        ? `-${formatCurrency(Math.abs(rateioEditDiff))}`
+                        : 'R$ 0,00'}
+                  </strong>
+                </div>
+              </div>
+
+              {/* Input do Novo Valor Rateado */}
+              <div>
+                <label className="text-xs font-black text-slate-700 uppercase tracking-wider block mb-1.5">
+                  Novo Valor Rateado (R$)
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-black text-slate-400">R$</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={rateioEditAmountInput}
+                    onChange={e => setRateioEditAmountInput(e.target.value)}
+                    className="w-full min-h-[46px] pl-10 pr-4 py-2 rounded-xl border border-slate-300 focus:border-sky-500 bg-white font-mono font-black text-base text-slate-900 outline-none"
+                    placeholder="0.00"
+                  />
+                </div>
+              </div>
+
+              {/* Seleção da(s) Camada(s) para Distribuição / Abatimento da Diferença */}
+              <div className="space-y-2">
+                <label className="text-xs font-black text-slate-700 uppercase tracking-wider block">
+                  {rateioEditDiff >= 0
+                    ? 'Onde distribuir a diferença excedente? (1 ou mais níveis)'
+                    : 'De onde abater a diferença adicional? (1 ou mais níveis)'}
+                </label>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  {rateioEditDiff >= 0
+                    ? 'O saldo liberado por este favorecido será rateado proporcionalmente entre os elegíveis não editados da(s) camada(s) marcada(s).'
+                    : 'O acréscimo concedido será abatido proporcionalmente da(s) camada(s) marcada(s), mantendo o montante global equilibrado.'}
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {([
+                    { key: 'E' as BprCamada, label: 'Estratégico (E)' },
+                    { key: 'T' as BprCamada, label: 'Tático (T)' },
+                    { key: 'O' as BprCamada, label: 'Operacional (O)' },
+                  ]).map(item => {
+                    const selected = rateioEditTargetLayers.includes(item.key);
+                    const layerNet = summary.layers[item.key]?.totalLayerAmount ?? 0;
+                    const layerElig = summary.layers[item.key]?.eligibleCount ?? 0;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => handleToggleRateioTargetLayer(item.key)}
+                        className={`min-h-[54px] p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+                          selected
+                            ? 'bg-sky-50 border-sky-400 text-sky-900 ring-2 ring-sky-500/15'
+                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-black">{item.label}</span>
+                          {selected && <Check size={14} className="text-sky-600 shrink-0" />}
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-500 block">
+                          {layerElig} eleg. · {formatCurrency(layerNet)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Prévia de Impacto nas Camadas */}
+              {rateioEditPreviewSummary && (
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
+                  <span className="text-[10px] font-black uppercase text-slate-500 block">
+                    Prévia de Distribuição Real Pós-Ajuste (Antes → Depois)
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono">
+                    {(['E', 'T', 'O'] as BprCamada[]).map(k => {
+                      const beforeAmt = summary.layers[k].realDistributedAmount ?? summary.layers[k].totalLayerAmount;
+                      const afterAmt = rateioEditPreviewSummary.layers[k].realDistributedAmount ?? rateioEditPreviewSummary.layers[k].totalLayerAmount;
+                      const beforePct = summary.layers[k].allocatedPercentage;
+                      const afterPct = rateioEditPreviewSummary.layers[k].allocatedPercentage;
+                      const delta = Number((afterAmt - beforeAmt).toFixed(2));
+                      return (
+                        <div key={k} className="bg-white border border-slate-200 rounded-lg p-2">
+                          <div className="flex items-center justify-between font-sans font-bold text-slate-700">
+                            <span>Camada {k}</span>
+                            <span className="text-[10px] text-sky-700">{afterPct.toFixed(1).replace('.', ',')}%</span>
+                          </div>
+                          <div className="text-xs font-black text-slate-900 mt-0.5">{formatCurrency(afterAmt)}</div>
+                          <div className={`text-[10px] font-bold ${
+                            delta > 0.01 ? 'text-emerald-700' : delta < -0.01 ? 'text-rose-700' : 'text-slate-400'
+                          }`}>
+                            {delta > 0.01 ? `+${formatCurrency(delta)}` : delta < -0.01 ? formatCurrency(delta) : `${beforePct.toFixed(1).replace('.', ',')}% (sem dif.)`}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Justificativa Opcional */}
+              <div>
+                <label className="text-xs font-black text-slate-700 uppercase tracking-wider block mb-1.5">
+                  Justificativa / Nota de Auditoria (Opcional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={rateioEditReasonInput}
+                  onChange={e => setRateioEditReasonInput(e.target.value)}
+                  placeholder="Ex.: Ajuste proporcional acordado com a diretoria"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-300 focus:border-sky-500 bg-white text-xs text-slate-800 outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              {rateioEditCandidate.isRateioOverridden ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleRemoveRateioOverride(rateioEditCandidate.employeeId);
+                    setRateioEditCandidate(null);
+                  }}
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-xs font-black cursor-pointer flex items-center gap-1.5"
+                >
+                  <RotateCcw size={14} />
+                  <span>Restaurar Padrão</span>
+                </button>
+              ) : (
+                <span className="text-[11px] text-slate-500 font-medium">
+                  % reais recalculados automaticamente
+                </span>
+              )}
+
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setRateioEditCandidate(null)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-black uppercase cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmRateioEdit}
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black uppercase shadow-md cursor-pointer flex items-center gap-1.5 active:scale-95"
+                >
+                  <Check size={15} />
+                  <span>Aplicar Redistribuição</span>
                 </button>
               </div>
             </div>

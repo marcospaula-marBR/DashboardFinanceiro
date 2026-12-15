@@ -86,6 +86,12 @@ export interface BprTierAmounts {
   O: number; // R$ Operacional (montante único para PJ e CLT; ex: 30000)
 }
 
+export interface BprRateioOverride {
+  amount: number; // Novo valor rateado definido manualmente em R$
+  targetLayers: BprCamada[]; // Camadas destino onde a diferença será distribuída (se reduzido) ou abatida (se aumentado)
+  reason?: string; // Justificativa opcional da alteração
+}
+
 export interface BprRuleConfig {
   cycle: BprCycle;
   year: number;
@@ -98,6 +104,7 @@ export interface BprRuleConfig {
   tierAmounts?: BprTierAmounts; // Valores fixos em R$ por camada
   additionalAmounts?: Record<string, number>; // Mapa employeeId -> valor adicional em R$
   additionalReasons?: Record<string, string>; // Mapa employeeId -> motivo / observação curta do adicional
+  rateioOverrides?: Record<string, BprRateioOverride>; // Overrides individuais do Valor Rateado com redistribuição em E/T/O
   additionalDeductionSource?: BprAdditionalDeductionSource; // 'total_pool' (padrão) | 'own_layer' | 'selected_layers' | 'E' | 'T' | 'O' | 'extra_bonus'
   additionalDeductionLayers?: BprCamada[]; // Camadas selecionadas como origem quando additionalDeductionSource === 'selected_layers' (ex: ['E', 'T'])
   allowDedicatedGroups?: boolean; // Permissão/chave para habilitar grupos de montante específico exclusivo
@@ -170,7 +177,11 @@ export interface BprCandidateResult {
   
   // Valores Financeiros Calculados
   baseAmount: number;        // R$ valor base cheio da camada
-  rateioAmount?: number;     // R$ valor do rateio da camada após fator de desempenho (baseAmount * performanceFactor)
+  rateioAmount?: number;     // R$ valor do rateio da camada após fator de desempenho (baseAmount * performanceFactor) ou override manual
+  isRateioOverridden?: boolean; // Indica edição manual do valor rateado
+  originalRateioAmount?: number; // Valor rateado calculado originalmente antes do ajuste manual
+  rateioOverrideTargetLayers?: BprCamada[]; // Camadas selecionadas para absorver/distribuir a diferença
+  rateioOverrideReason?: string; // Justificativa registrada na edição manual do rateio
   additionalAmount?: number; // R$ valor adicional individual inserido para o colaborador
   additionalReason?: string; // Motivo / observação curta vinculada ao adicional individual
   allocatedAmount: number;   // R$ valor individual final (rateioAmount + additionalAmount)
@@ -212,6 +223,7 @@ export interface BprLayerSummary {
   grossLayerAmount?: number;                 // R$ montante bruto da camada antes de abatimento de adicionais/grupos
   dedicatedGroupsDeductedFromLayer?: number; // R$ valor de grupos dedicados descontado desta camada
   additionalDeductedFromLayer?: number;      // R$ valor de adicionais individuais descontado desta camada
+  rateioOverrideAdjustment?: number;         // R$ ajuste líquido nesta camada vindo de edições manuais de valor rateado (+/-)
   eligibleCount: number;
   ineligibleCount: number;
   amountPerEligible: number;
