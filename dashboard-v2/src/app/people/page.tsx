@@ -1728,24 +1728,24 @@ export default function PeoplePage() {
               <MapPin size={14} /> Postos &amp; Rotas
             </button>
 
-            {/* Redirect button to the separate Consignado Loans Page & Standalone Terceirização CLT Page (somente RH CLT) */}
+            {/* Botão de Empréstimos Corporativos (visível tanto para CLT quanto PJ/MEI) */}
+            <Link
+              href="/emprestimos"
+              className="flex items-center gap-1.5 px-4 py-2 min-h-[40px] border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase"
+              title="Ir para o módulo de Empréstimos Corporativos / Operações"
+            >
+              <HandCoins size={14} /> Empréstimos
+            </Link>
+
+            {/* Atalho Terceirização Standalone (exclusivo CLT) */}
             {activeScope === 'rh_clt' && (
-              <>
-                <Link
-                  href="/emprestimos"
-                  className="flex items-center gap-1.5 px-4 py-2 border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase"
-                  title="Ir para a página de Empréstimos Consignados"
-                >
-                  <HandCoins size={14} /> Empréstimos
-                </Link>
-                <Link
-                  href="/terceirizacao"
-                  className="flex items-center gap-1.5 px-4 py-2 border border-slate-300 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase shadow-md"
-                  title="Ir para o módulo independente de Terceirização (Exclusivo CLT)"
-                >
-                  <Building2 size={15} /> Terceirização
-                </Link>
-              </>
+              <Link
+                href="/terceirizacao"
+                className="flex items-center gap-1.5 px-4 py-2 min-h-[40px] border border-slate-300 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase shadow-md"
+                title="Ir para o módulo independente de Terceirização (Exclusivo CLT)"
+              >
+                <Building2 size={15} /> Terceirização
+              </Link>
             )}
 
             {/* Modo Seleção em Lote no Cockpit */}
@@ -2098,6 +2098,14 @@ export default function PeoplePage() {
                     { label: "Fixo", value: showValues ? formatCurrency(cockpitKpis.pjCostFixed) : '••••' },
                     { label: "Bônus / Variável", value: showValues ? formatCurrency(cockpitKpis.pjCostBonus) : '••••' },
                   ]}
+                />
+                <PeopleKpiCard
+                  title="Saldo Empréstimos"
+                  value={showValues ? formatCurrency(cockpitKpis.totalLoansDebt) : '••••••'}
+                  icon={<HandCoins size={20} />}
+                  color="slate"
+                  onClick={() => { setActiveKpiMode('loans'); setIsKpiDrawerOpen(true); }}
+                  sub="Capital ativo em operações no escopo PJ"
                 />
                 <PeopleKpiCard
                   title="Aditivos ZapSign"
@@ -2565,17 +2573,15 @@ export default function PeoplePage() {
                    />
                  </>
                )}
-               {activeScope === 'rh_clt' && (
-                 <PeopleKpiCard
-                   title="Com Empréstimo"
-                   value={insightCounts.emprestimo}
-                   icon={<Coins size={20} />}
-                   color="blue"
-                   onClick={() => setFilterInsight(filterInsight === 'emprestimo' ? null : 'emprestimo')}
-                   isActive={filterInsight === 'emprestimo'}
-                   sub="Saldo devedor ativo"
-                 />
-               )}
+               <PeopleKpiCard
+                 title="Com Empréstimo"
+                 value={insightCounts.emprestimo}
+                 icon={<Coins size={20} />}
+                 color="blue"
+                 onClick={() => setFilterInsight(filterInsight === 'emprestimo' ? null : 'emprestimo')}
+                 isActive={filterInsight === 'emprestimo'}
+                 sub="Saldo devedor ativo"
+               />
                <PeopleKpiCard
                  title="Mesmo R$ Base"
                  value={insightCounts.aumento}
