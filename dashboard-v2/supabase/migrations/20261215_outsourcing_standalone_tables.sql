@@ -92,6 +92,9 @@ CREATE TABLE IF NOT EXISTS public.outsourcing_repasses (
 CREATE INDEX IF NOT EXISTS idx_outsourcing_repasses_comp_test
   ON public.outsourcing_repasses (competencia, is_test, date);
 
+CREATE INDEX IF NOT EXISTS idx_outsourcing_repasses_competence
+  ON public.outsourcing_repasses (competence_id);
+
 -- 4. Políticas RLS compatíveis com o portal interno
 ALTER TABLE public.outsourcing_competences ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.outsourcing_items ENABLE ROW LEVEL SECURITY;
@@ -266,6 +269,11 @@ BEGIN
     END IF;
   END LOOP;
 END $$;
+
+-- 6. Grants explícitos para exposição imediata na Data API (PostgREST)
+GRANT SELECT, INSERT, UPDATE, DELETE
+  ON TABLE public.outsourcing_competences, public.outsourcing_items, public.outsourcing_repasses
+  TO anon, authenticated, service_role;
 
 COMMIT;
 
