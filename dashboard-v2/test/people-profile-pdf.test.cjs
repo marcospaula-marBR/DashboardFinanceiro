@@ -91,6 +91,7 @@ const {
   exportBatchProfilesIndividualPdfs,
   buildBatchProfilesZipArchive,
   exportBatchProfilesZip,
+  resolveEffectiveLoanSummary,
 } = svc;
 
 console.log('=== TESTES UNITÁRIOS: PEOPLE PDF PJ (RAZÃO SOCIAL, SEM FOTO, RESPONSÁVEL LEGAL) ===\n');
@@ -878,7 +879,191 @@ const createMockJsPdfRecorder = () => {
   assert.strictEqual(downloadedZips[0].name, 'Fichas_Cadastrais_Lote_3_2026-12-15.zip');
 
   console.log('✓ 12. Empacotamento ZIP único com fichas PDF individuais, deduplicação e blindagem PJ validado');
-  console.log('\nTodos os 12 blocos de teste People Profile PDF passaram com sucesso!');
+
+  // 13. Quadro de Empréstimos Corporativos em Ficha Individual, Lote HTML e PDF Vetorial (incluindo vínculo anterior unificado)
+  assert.strictEqual(resolveEffectiveLoanSummary({ id: 'x' }, null, null, true), null, 'Sem empréstimo deve retornar null');
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(resolveEffectiveLoanSummary(
+      { id: 'pj-now', totalTaken: 0, totalReceived: 0, balance: 0 },
+      null,
+      { id: 'clt-old', totalTaken: 6000, totalReceived: 2500, balance: 3500 },
+      true
+    ))),
+    { totalTaken: 6000, totalReceived: 2500, balance: 3500 },
+    'Deve somar empréstimo do vínculo anterior quando unificado'
+  );
+  assert.strictEqual(
+    resolveEffectiveLoanSummary(
+      { id: 'pj-now', totalTaken: 0, totalReceived: 0, balance: 0 },
+      null,
+      { id: 'clt-old', totalTaken: 6000, totalReceived: 2500, balance: 3500 },
+      false
+    ),
+    null,
+    'Não deve herdar empréstimo anterior quando isUnified=false'
+  );
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(resolveEffectiveLoanSummary(
+      { id: 'pj-q', totalTaken: 5000, totalReceived: 5000, balance: 0 },
+      null,
+      null,
+      true
+    ))),
+    { totalTaken: 5000, totalReceived: 5000, balance: 0 },
+    'Empréstimo quitado com totalTaken > 0 deve ser resolvido'
+  );
+
+  const singleWithLoanNoCostsHtml = buildSingleProfileFullPdfHtml({
+    profile: { ...samplePjMei, totalTaken: 5000, totalReceived: 2000, balance: 3000 },
+    history: [],
+    sortedCosts: [],
+    costTotals: null,
+    loanSummary: null,
+    previousProfile: null,
+    isUnifiedExport: true,
+    remBrutoLabel: 'Valor Contrato',
+    options: {
+      includePersonal: true,
+      includeContractual: false,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: false,
+      includeTrajectory: false,
+      includeCostsHistory: false,
+      includeCostsChart: false,
+      includeLoans: true,
+    },
+    companyLogoUrl: null,
+  });
+  assert(
+    singleWithLoanNoCostsHtml.includes('Resumo do Empréstimo Corporativo (Posição Financeira)'),
+    'Ficha individual deve exibir quadro de empréstimo mesmo sem histórico de custos'
+  );
+  assert(singleWithLoanNoCostsHtml.includes('3.000,00'));
+
+  const singleLoanHiddenHtml = buildSingleProfileFullPdfHtml({
+    profile: { ...samplePjMei, totalTaken: 5000, totalReceived: 2000, balance: 3000 },
+    history: [],
+    sortedCosts: sampleCostsPj,
+    costTotals: sampleTotalsPj,
+    loanSummary: { totalTaken: 5000, totalReceived: 2000, balance: 3000 },
+    previousProfile: null,
+    isUnifiedExport: true,
+    remBrutoLabel: 'Valor Contrato',
+    options: {
+      includePersonal: true,
+      includeContractual: false,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: false,
+      includeTrajectory: false,
+      includeCostsHistory: true,
+      includeCostsChart: false,
+      includeLoans: false,
+    },
+    companyLogoUrl: null,
+  });
+  assert(
+    !singleLoanHiddenHtml.includes('Resumo do Empréstimo Corporativo (Posição Financeira)'),
+    'Não deve renderizar quadro de empréstimo quando includeLoans=false'
+  );
+
+  const prevWithLoan = {
+    ...linkedPreviousClt,
+    totalTaken: 8000,
+    totalReceived: 3000,
+    balance: 5000,
+  };
+  const batchWithLoanHtml = buildBatchProfilesFullPdfHtml({
+    employees: [samplePjWithPrev],
+    allEmployees: [prevWithLoan, samplePjWithPrev],
+    allMonthlyCosts: costsWithMilestones,
+    options: {
+      includePersonal: true,
+      includeContractual: true,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: true,
+      includeTrajectory: false,
+      includeCostsHistory: true,
+      includeCostsChart: false,
+      includeLoans: true,
+    },
+    getCompanyLogoUrl: () => 'https://cdn.example.com/logos/marbr.png',
+  });
+  assert(
+    batchWithLoanHtml.includes('Resumo do Empréstimo Corporativo (Posição Financeira)'),
+    'PDF em lote HTML deve exibir quadro de empréstimo (incluindo vínculo anterior unificado)'
+  );
+  assert(batchWithLoanHtml.includes('8.000,00') && batchWithLoanHtml.includes('5.000,00'));
+
+  const batchLoanHiddenHtml = buildBatchProfilesFullPdfHtml({
+    employees: [samplePjWithPrev],
+    allEmployees: [prevWithLoan, samplePjWithPrev],
+    allMonthlyCosts: costsWithMilestones,
+    options: {
+      includePersonal: true,
+      includeContractual: false,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: false,
+      includeTrajectory: false,
+      includeCostsHistory: true,
+      includeCostsChart: false,
+      includeLoans: false,
+    },
+    getCompanyLogoUrl: () => '',
+  });
+  assert(!batchLoanHiddenHtml.includes('Resumo do Empréstimo Corporativo (Posição Financeira)'));
+
+  const loanVectorDoc = new rec.TrackedMockJsPdf({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  renderProfilesVectorPdf(loanVectorDoc, rec.mockAutoTable, {
+    employees: [samplePjWithPrev],
+    allEmployees: [prevWithLoan, samplePjWithPrev],
+    allMonthlyCosts: costsWithMilestones,
+    options: {
+      includePersonal: true,
+      includeContractual: false,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: false,
+      includeTrajectory: false,
+      includeCostsHistory: true,
+      includeCostsChart: false,
+      includeLoans: true,
+    },
+    getCompanyLogoUrl: () => '',
+  });
+  assert(
+    loanVectorDoc.texts.includes('EMPRÉSTIMO CORPORATIVO — POSIÇÃO FINANCEIRA'),
+    'PDF vetorial deve incluir seção de Empréstimo Corporativo'
+  );
+
+  const loanVectorHiddenDoc = new rec.TrackedMockJsPdf({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  renderProfilesVectorPdf(loanVectorHiddenDoc, rec.mockAutoTable, {
+    employees: [samplePjWithPrev],
+    allEmployees: [prevWithLoan, samplePjWithPrev],
+    allMonthlyCosts: costsWithMilestones,
+    options: {
+      includePersonal: true,
+      includeContractual: false,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: false,
+      includeTrajectory: false,
+      includeCostsHistory: true,
+      includeCostsChart: false,
+      includeLoans: false,
+    },
+    getCompanyLogoUrl: () => '',
+  });
+  assert(
+    !loanVectorHiddenDoc.texts.includes('EMPRÉSTIMO CORPORATIVO — POSIÇÃO FINANCEIRA'),
+    'PDF vetorial não deve emitir Empréstimo quando includeLoans=false'
+  );
+
+  console.log('✓ 13. Quadro de Empréstimos Corporativos em Ficha Individual, Lote HTML e PDF Vetorial validado');
+  console.log('\nTodos os 13 blocos de teste People Profile PDF passaram com sucesso!');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

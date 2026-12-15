@@ -108,6 +108,7 @@ export interface ProfileFullPdfOptions {
   includeTrajectory: boolean;
   includeCostsHistory: boolean;
   includeCostsChart: boolean;
+  includeLoans?: boolean;
 }
 
 export interface ProfileFullPdfParams {
@@ -136,6 +137,7 @@ export interface BatchProfilePdfOptions {
   includeCostsHistory: boolean;
   includeTrajectory?: boolean;
   includeCostsChart?: boolean;
+  includeLoans?: boolean;
 }
 
 export interface BatchProfilesFullPdfParams {
@@ -144,6 +146,7 @@ export interface BatchProfilesFullPdfParams {
   options: BatchProfilePdfOptions;
   getCompanyLogoUrl: (company?: string) => string;
   historyByEmployeeId?: Record<string, ProfilePdfHistoryItem[]>;
+  loanSummaryByEmployeeId?: Record<string, ProfilePdfLoanSummary>;
   allEmployees?: Partial<Employee>[];
   generatedAt?: Date;
 }
@@ -613,6 +616,90 @@ function renderCompetenciaMilestoneBadgesHtml(milestone?: CompetenciaMilestoneSu
       `
         )
         .join('')}
+    </div>
+  `;
+}
+
+function extractProfileLoanValues(p: Partial<Employee> | null | undefined): ProfilePdfLoanSummary {
+  if (!p) return { totalTaken: 0, totalReceived: 0, balance: 0 };
+  const rawTaken = Number(p.totalTaken ?? (p as Record<string, unknown>).loan_amount ?? 0);
+  const rawReceived = Number(p.totalReceived ?? 0);
+  const rawBalance = Number(p.balance ?? 0);
+  return {
+    totalTaken: Number.isFinite(rawTaken) ? rawTaken : 0,
+    totalReceived: Number.isFinite(rawReceived) ? rawReceived : 0,
+    balance: Number.isFinite(rawBalance) ? rawBalance : 0,
+  };
+}
+
+/**
+ * Resolve o resumo financeiro de Empréstimos Corporativos combinando resumo explícito,
+ * campos do perfil atual e vínculo anterior unificado (ex.: transição CLT -> PJ).
+ */
+export function resolveEffectiveLoanSummary(
+  profile: Partial<Employee> | null | undefined,
+  explicitLoanSummary?: ProfilePdfLoanSummary | null,
+  previousProfile?: Partial<Employee> | null,
+  isUnified = true
+): ProfilePdfLoanSummary | null {
+  if (explicitLoanSummary) {
+    const t = Number(explicitLoanSummary.totalTaken || 0);
+    const r = Number(explicitLoanSummary.totalReceived || 0);
+    const b = Number(explicitLoanSummary.balance || 0);
+    if (t > 0 || r > 0 || b > 0) {
+      return {
+        totalTaken: Number.isFinite(t) ? t : 0,
+        totalReceived: Number.isFinite(r) ? r : 0,
+        balance: Number.isFinite(b) ? b : 0,
+      };
+    }
+  }
+
+  const own = extractProfileLoanValues(profile);
+  const shouldIncludePrev = Boolean(isUnified && previousProfile && previousProfile.id !== profile?.id);
+  const prev = shouldIncludePrev ? extractProfileLoanValues(previousProfile) : { totalTaken: 0, totalReceived: 0, balance: 0 };
+
+  const totalTaken = own.totalTaken + prev.totalTaken;
+  const totalReceived = own.totalReceived + prev.totalReceived;
+  const balance = own.balance + prev.balance;
+
+  if (totalTaken > 0 || totalReceived > 0 || balance > 0) {
+    return { totalTaken, totalReceived, balance };
+  }
+  return null;
+}
+
+function buildLoanSummaryCardHtml(loan: ProfilePdfLoanSummary | null): string {
+  if (!loan || (loan.totalTaken <= 0 && loan.totalReceived <= 0 && loan.balance <= 0)) {
+    return '';
+  }
+  const statusBadge =
+    loan.balance > 0
+      ? '<span style="background: rgba(244,63,94,0.18); color: #fda4af; border: 1px solid rgba(244,63,94,0.35); padding: 2px 8px; border-radius: 999px; font-size: 9px; font-weight: 800; text-transform: uppercase;">Em Aberto</span>'
+      : '<span style="background: rgba(16,185,129,0.18); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.35); padding: 2px 8px; border-radius: 999px; font-size: 9px; font-weight: 800; text-transform: uppercase;">Quitado</span>';
+
+  return `
+    <div style="margin-top: 14px; margin-bottom: 16px; background: #0f172a; border: 1px solid #1e293b; padding: 14px; border-radius: 8px; color: #ffffff; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px;">
+        <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #fbbf24; font-family: sans-serif; letter-spacing: 0.5px;">
+          Resumo do Empréstimo Corporativo (Posição Financeira)
+        </div>
+        ${statusBadge}
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
+        <div style="background: #1e293b; padding: 10px 12px; border-radius: 6px; border-left: 4px solid #f59e0b;">
+          <span style="font-size: 9px; font-weight: 700; color: #94a3b8; text-transform: uppercase; display: block; font-family: sans-serif;">Total Tomado</span>
+          <span style="font-size: 13px; font-weight: 800; color: #fef08a; display: block; margin-top: 3px; font-family: sans-serif;">${formatCurrencyBrl(loan.totalTaken)}</span>
+        </div>
+        <div style="background: #1e293b; padding: 10px 12px; border-radius: 6px; border-left: 4px solid #10b981;">
+          <span style="font-size: 9px; font-weight: 700; color: #94a3b8; text-transform: uppercase; display: block; font-family: sans-serif;">Total Pago</span>
+          <span style="font-size: 13px; font-weight: 800; color: #6ee7b7; display: block; margin-top: 3px; font-family: sans-serif;">${formatCurrencyBrl(loan.totalReceived)}</span>
+        </div>
+        <div style="background: #1e293b; padding: 10px 12px; border-radius: 6px; border-left: 4px solid #f43f5e;">
+          <span style="font-size: 9px; font-weight: 700; color: #94a3b8; text-transform: uppercase; display: block; font-family: sans-serif;">Saldo Devedor</span>
+          <span style="font-size: 13px; font-weight: 800; color: #fda4af; display: block; margin-top: 3px; font-family: sans-serif;">${formatCurrencyBrl(loan.balance)}</span>
+        </div>
+      </div>
     </div>
   `;
 }
@@ -1155,17 +1242,13 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
     `;
   }
 
+  const effectiveLoan =
+    options.includeLoans !== false
+      ? resolveEffectiveLoanSummary(profile, loanSummary, previousProfile, isUnifiedExport)
+      : null;
+
   if (options.includeCostsHistory && sortedCosts.length > 0) {
     const avgMonthlyCost = costTotals && sortedCosts.length > 0 ? costTotals.realCost / sortedCosts.length : 0;
-    const effectiveLoan =
-      loanSummary ||
-      (profile.totalTaken || (profile as Record<string, unknown>).loan_amount
-        ? {
-            totalTaken: Number(profile.totalTaken || (profile as Record<string, unknown>).loan_amount || 0),
-            totalReceived: Number(profile.totalReceived || 0),
-            balance: Number(profile.balance || 0),
-          }
-        : null);
 
     html += `
       <div class="section">
@@ -1216,28 +1299,8 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
               </div>
             </div>
           </div>
-          ${effectiveLoan && (effectiveLoan.totalTaken > 0 || effectiveLoan.balance > 0 || effectiveLoan.totalReceived > 0) ? `
-            <div style="margin-top: 14px; margin-bottom: 16px; background: #0f172a; border: 1px solid #1e293b; padding: 14px; border-radius: 8px; color: #ffffff; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
-              <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #fbbf24; margin-bottom: 10px; font-family: sans-serif; letter-spacing: 0.5px;">
-                Resumo do Empréstimo Corporativo (Posição Financeira)
-              </div>
-              <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
-                <div style="background: #1e293b; padding: 10px 12px; border-radius: 6px; border-left: 4px solid #f59e0b;">
-                  <span style="font-size: 9px; font-weight: 700; color: #94a3b8; text-transform: uppercase; display: block; font-family: sans-serif;">Total Tomado</span>
-                  <span style="font-size: 13px; font-weight: 800; color: #fef08a; display: block; margin-top: 3px; font-family: sans-serif;">${formatCurrencyBrl(effectiveLoan.totalTaken)}</span>
-                </div>
-                <div style="background: #1e293b; padding: 10px 12px; border-radius: 6px; border-left: 4px solid #10b981;">
-                  <span style="font-size: 9px; font-weight: 700; color: #94a3b8; text-transform: uppercase; display: block; font-family: sans-serif;">Total Pago</span>
-                  <span style="font-size: 13px; font-weight: 800; color: #6ee7b7; display: block; margin-top: 3px; font-family: sans-serif;">${formatCurrencyBrl(effectiveLoan.totalReceived)}</span>
-                </div>
-                <div style="background: #1e293b; padding: 10px 12px; border-radius: 6px; border-left: 4px solid #f43f5e;">
-                  <span style="font-size: 9px; font-weight: 700; color: #94a3b8; text-transform: uppercase; display: block; font-family: sans-serif;">Saldo Devedor</span>
-                  <span style="font-size: 13px; font-weight: 800; color: #fda4af; display: block; margin-top: 3px; font-family: sans-serif;">${formatCurrencyBrl(effectiveLoan.balance)}</span>
-                </div>
-              </div>
-            </div>
-          ` : ''}
-        ` : ''}
+          ${buildLoanSummaryCardHtml(effectiveLoan)}
+        ` : buildLoanSummaryCardHtml(effectiveLoan)}
 
         ${options.includeCostsChart && sortedCosts.length > 0 ? `
           <div style="margin-top: 15px; margin-bottom: 16px; background: #ffffff; border: 1px solid #cbd5e1; padding: 14px; border-radius: 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
@@ -1307,6 +1370,13 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
         </table>
       </div>
     `;
+  } else if (effectiveLoan) {
+    html += `
+      <div class="section">
+        <div class="section-title">Empréstimos Corporativos (Posição Financeira)</div>
+        ${buildLoanSummaryCardHtml(effectiveLoan)}
+      </div>
+    `;
   }
 
   html += `
@@ -1329,6 +1399,7 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
     options,
     getCompanyLogoUrl,
     historyByEmployeeId = {},
+    loanSummaryByEmployeeId = {},
     allEmployees = [],
   } = params;
 
@@ -1619,6 +1690,16 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
       `;
     }
 
+    const effectiveLoan =
+      options.includeLoans !== false
+        ? resolveEffectiveLoanSummary(
+            profile,
+            profile.id ? loanSummaryByEmployeeId[profile.id] : null,
+            previousProfile,
+            profile.is_unified_history !== false
+          )
+        : null;
+
     if (options.includeCostsHistory && costTotals) {
       const sortedCosts = [...empCosts].sort((a, b) => a.competencia.localeCompare(b.competencia));
       batchHtml += `
@@ -1634,6 +1715,7 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
               <div class="field" style="border-left: 4px solid #b45309; background: #fef3c7;"><span class="field-label" style="color: #92400e; font-weight:800;">TOTAL ACUMULADO</span><span class="field-value" style="color: #b45309;">${formatCurrencyBrl(costTotals.realCost)}</span></div>
             </div>
           </div>
+          ${buildLoanSummaryCardHtml(effectiveLoan)}
           ${options.includeCostsChart && sortedCosts.length > 0 ? `
             <div style="margin-top: 10px; margin-bottom: 12px; background: #ffffff; border: 1px solid #cbd5e1; padding: 10px; border-radius: 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
               <div style="font-size: 9.5px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 8px;">
@@ -1687,6 +1769,13 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
                 .join('')}
             </tbody>
           </table>
+        </div>
+      `;
+    } else if (effectiveLoan) {
+      batchHtml += `
+        <div class="section">
+          <div class="section-title">Empréstimos Corporativos (Posição Financeira)</div>
+          ${buildLoanSummaryCardHtml(effectiveLoan)}
         </div>
       `;
     }
@@ -2164,6 +2253,7 @@ export function renderProfilesVectorPdf(
     allMonthlyCosts = [],
     options,
     historyByEmployeeId = {},
+    loanSummaryByEmployeeId = {},
     allEmployees = [],
     generatedAt,
   } = params;
@@ -2426,6 +2516,31 @@ export function renderProfilesVectorPdf(
         `${options.includeTrajectory ? '7.' : '6.'} HISTÓRICO DE CUSTOS POR COMPETÊNCIA`,
         costRows,
         costHead
+      );
+    }
+
+    const effectiveVectorLoan =
+      options.includeLoans !== false
+        ? resolveEffectiveLoanSummary(
+            profile,
+            profile.id ? loanSummaryByEmployeeId[profile.id] : null,
+            previousProfile,
+            profile.is_unified_history !== false
+          )
+        : null;
+
+    if (effectiveVectorLoan) {
+      pushSectionTable(
+        'EMPRÉSTIMO CORPORATIVO — POSIÇÃO FINANCEIRA',
+        [
+          [
+            formatCurrencyBrl(effectiveVectorLoan.totalTaken),
+            formatCurrencyBrl(effectiveVectorLoan.totalReceived),
+            formatCurrencyBrl(effectiveVectorLoan.balance),
+            effectiveVectorLoan.balance > 0 ? 'Em Aberto' : 'Quitado',
+          ],
+        ],
+        ['Total Tomado', 'Total Pago', 'Saldo Devedor', 'Situação']
       );
     }
   });

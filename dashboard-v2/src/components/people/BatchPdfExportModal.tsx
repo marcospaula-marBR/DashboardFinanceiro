@@ -160,6 +160,7 @@ export function BatchPdfExportModal({
   const [includeTrajectory, setIncludeTrajectory] = useState(true);
   const [includeCostsHistory, setIncludeCostsHistory] = useState(true);
   const [includeCostsChart, setIncludeCostsChart] = useState(true);
+  const [includeLoans, setIncludeLoans] = useState(true);
 
   // Estados de processamento de PDF em lote (Modo Fichas Completas)
   const [isExportingFull, setIsExportingFull] = useState(false);
@@ -555,6 +556,7 @@ export function BatchPdfExportModal({
         includeTrajectory,
         includeCostsHistory,
         includeCostsChart,
+        includeLoans,
       },
       getCompanyLogoUrl,
     });
@@ -592,6 +594,7 @@ export function BatchPdfExportModal({
       includeTrajectory,
       includeCostsHistory,
       includeCostsChart,
+      includeLoans,
     },
     getCompanyLogoUrl,
   });
@@ -1492,6 +1495,10 @@ export function BatchPdfExportModal({
                     <label className="flex items-center gap-2 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 cursor-pointer font-bold text-slate-700">
                       <input type="checkbox" checked={includeCostsChart} onChange={e => setIncludeCostsChart(e.target.checked)} className="w-4 h-4 text-amber-500 rounded border-slate-300" />
                       <span>8. Gráfico SVG (Impressão)</span>
+                    </label>
+                    <label className="flex items-center gap-2 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 cursor-pointer font-bold text-slate-700">
+                      <input type="checkbox" checked={includeLoans} onChange={e => setIncludeLoans(e.target.checked)} className="w-4 h-4 text-amber-500 rounded border-slate-300" />
+                      <span>9. Empréstimos Corporativos</span>
                     </label>
                   </div>
 

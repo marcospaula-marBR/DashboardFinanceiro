@@ -138,6 +138,7 @@ export default function PeoplePage() {
   const [exportTargetHistory, setExportTargetHistory] = useState<any[]>([]);
   const [exportTargetBonds, setExportTargetBonds] = useState<EmploymentContract[]>([]);
   const [exportTargetPrevProfile, setExportTargetPrevProfile] = useState<Partial<Employee> | null>(null);
+  const [exportTargetLoanSummary, setExportTargetLoanSummary] = useState<{ totalTaken: number; totalReceived: number; balance: number } | null>(null);
   const [isDiannaBatchModalOpen, setIsDiannaBatchModalOpen] = useState(false);
   const [isClearCostHistoryModalOpen, setIsClearCostHistoryModalOpen] = useState(false);
   const [isCltImportModalOpen, setIsCltImportModalOpen] = useState(false);
@@ -994,10 +995,18 @@ export default function PeoplePage() {
 
   const handleOpenSinglePdfExport = async (emp: Employee) => {
     if (!canAccessEmployee(emp, activeScope, scopePolicy)) return;
+    const ownTaken = Number(emp.totalTaken || 0);
+    const ownReceived = Number(emp.totalReceived || 0);
+    const ownBalance = Number(emp.balance || 0);
     setExportTargetEmp(emp);
     setExportTargetHistory([]);
     setExportTargetBonds([]);
     setExportTargetPrevProfile(null);
+    setExportTargetLoanSummary(
+      ownTaken > 0 || ownReceived > 0 || ownBalance > 0
+        ? { totalTaken: ownTaken, totalReceived: ownReceived, balance: ownBalance }
+        : null
+    );
     try {
       const [fullProfile, hist, bds] = await Promise.all([
         PeopleService.getEmployeeProfile(emp.id, isTestMode),
@@ -1005,14 +1014,44 @@ export default function PeoplePage() {
         PeopleHRService.getEmploymentContracts(emp.id),
       ]);
       if (fullProfile) {
-        setExportTargetEmp(fullProfile);
+        const mergedProfile: Partial<Employee> = {
+          ...fullProfile,
+          totalTaken: emp.totalTaken ?? fullProfile.totalTaken ?? 0,
+          totalReceived: emp.totalReceived ?? fullProfile.totalReceived ?? 0,
+          balance: emp.balance ?? fullProfile.balance ?? 0,
+        };
+        setExportTargetEmp(mergedProfile);
         const prevId = fullProfile.linked_previous_employee_id || fullProfile.metadata?.linked_previous_employee_id;
+        let combinedTaken = Number(mergedProfile.totalTaken || 0);
+        let combinedReceived = Number(mergedProfile.totalReceived || 0);
+        let combinedBalance = Number(mergedProfile.balance || 0);
         if (prevId) {
+          const prevFromList = employees.find(e => e.id === prevId);
           const prevProf = await PeopleService.getEmployeeProfile(prevId, isTestMode);
           if (prevProf && scopePolicy.allowedScopes.includes(getEmployeeDomainScope(prevProf))) {
-            setExportTargetPrevProfile(prevProf);
+            const mergedPrev: Partial<Employee> = {
+              ...prevProf,
+              totalTaken: prevFromList?.totalTaken ?? prevProf.totalTaken ?? 0,
+              totalReceived: prevFromList?.totalReceived ?? prevProf.totalReceived ?? 0,
+              balance: prevFromList?.balance ?? prevProf.balance ?? 0,
+            };
+            setExportTargetPrevProfile(mergedPrev);
+            if (fullProfile.is_unified_history !== false) {
+              combinedTaken += Number(mergedPrev.totalTaken || 0);
+              combinedReceived += Number(mergedPrev.totalReceived || 0);
+              combinedBalance += Number(mergedPrev.balance || 0);
+            }
+          } else if (prevFromList && fullProfile.is_unified_history !== false) {
+            combinedTaken += Number(prevFromList.totalTaken || 0);
+            combinedReceived += Number(prevFromList.totalReceived || 0);
+            combinedBalance += Number(prevFromList.balance || 0);
           }
         }
+        setExportTargetLoanSummary(
+          combinedTaken > 0 || combinedReceived > 0 || combinedBalance > 0
+            ? { totalTaken: combinedTaken, totalReceived: combinedReceived, balance: combinedBalance }
+            : null
+        );
       }
       if (hist) setExportTargetHistory(hist);
       if (bds) setExportTargetBonds(bds);
@@ -3071,10 +3110,12 @@ export default function PeoplePage() {
             setExportTargetHistory([]);
             setExportTargetBonds([]);
             setExportTargetPrevProfile(null);
+            setExportTargetLoanSummary(null);
           }}
           profile={exportTargetEmp}
           history={exportTargetHistory}
           bonds={exportTargetBonds}
+          loanSummary={exportTargetLoanSummary}
           costs={
             exportTargetPrevProfile?.id && exportTargetPrevProfile.id !== exportTargetEmp.id
               ? [

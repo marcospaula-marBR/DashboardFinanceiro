@@ -450,13 +450,18 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
 
       try {
         const loansEmps = await LoansService.getEmployees({ showAll: true }, isTestMode);
+        const prevId = data.linked_previous_employee_id;
         const empLoan = loansEmps.find(e => e.id === id);
-        if (empLoan) {
-          setLoanSummary({
-            totalTaken: empLoan.totalTaken || 0,
-            totalReceived: empLoan.totalReceived || 0,
-            balance: empLoan.balance || 0
-          });
+        const prevEmpLoan = prevId && data.is_unified_history !== false ? loansEmps.find(e => e.id === prevId) : undefined;
+        const totalTaken = (empLoan?.totalTaken || 0) + (prevEmpLoan?.totalTaken || 0);
+        const totalReceived = (empLoan?.totalReceived || 0) + (prevEmpLoan?.totalReceived || 0);
+        const balance = (empLoan?.balance || 0) + (prevEmpLoan?.balance || 0);
+        if (empLoan || prevEmpLoan) {
+          setLoanSummary(
+            totalTaken > 0 || totalReceived > 0 || balance > 0
+              ? { totalTaken, totalReceived, balance }
+              : null
+          );
         } else {
           setLoanSummary(null);
         }
@@ -537,16 +542,21 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
       setCosts(mergedCosts);
       setHistory(mergedHistory);
 
-      // Buscar posição de empréstimos corporativos
+      // Buscar posição de empréstimos corporativos (atual + vínculo anterior se unificado)
       try {
         const loansEmps = await LoansService.getEmployees({ showAll: true }, isTestMode);
+        const prevId = data?.linked_previous_employee_id;
         const empLoan = loansEmps.find(e => e.id === id);
-        if (empLoan) {
-          setLoanSummary({
-            totalTaken: empLoan.totalTaken || 0,
-            totalReceived: empLoan.totalReceived || 0,
-            balance: empLoan.balance || 0
-          });
+        const prevEmpLoan = prevId && data?.is_unified_history !== false ? loansEmps.find(e => e.id === prevId) : undefined;
+        const totalTaken = (empLoan?.totalTaken || 0) + (prevEmpLoan?.totalTaken || 0);
+        const totalReceived = (empLoan?.totalReceived || 0) + (prevEmpLoan?.totalReceived || 0);
+        const balance = (empLoan?.balance || 0) + (prevEmpLoan?.balance || 0);
+        if (empLoan || prevEmpLoan) {
+          setLoanSummary(
+            totalTaken > 0 || totalReceived > 0 || balance > 0
+              ? { totalTaken, totalReceived, balance }
+              : null
+          );
         } else {
           setLoanSummary(null);
         }

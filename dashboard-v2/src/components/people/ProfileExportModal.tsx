@@ -8,6 +8,7 @@ import {
   formatCostOrigem,
   getCostOrigemBadgeStyle,
   resolveProfilePdfIdentity,
+  resolveEffectiveLoanSummary,
   buildSingleProfileAuditPdfHtml,
   buildSingleProfileFullPdfHtml,
 } from '@/services/people-profile-pdf.service';
@@ -74,6 +75,7 @@ export function ProfileExportModal({
       setIncludeTrajectory(false);
       setIncludeCostsHistory(true);
       setIncludeCostsChart(true);
+      setIncludeLoans(false);
     }
   }, [initialOnlyCosts]);
 
@@ -113,6 +115,20 @@ export function ProfileExportModal({
   const [includeTrajectory, setIncludeTrajectory] = useState(!initialOnlyCosts);
   const [includeCostsHistory, setIncludeCostsHistory] = useState(true);
   const [includeCostsChart, setIncludeCostsChart] = useState(true);
+  const [includeLoans, setIncludeLoans] = useState(!initialOnlyCosts);
+
+  const previewEffectiveLoan = useMemo(
+    () =>
+      resolveEffectiveLoanSummary(
+        profile,
+        previousProfile && !isUnifiedExport && (profile.totalTaken !== undefined || profile.balance !== undefined)
+          ? null
+          : loanSummary,
+        previousProfile,
+        isUnifiedExport
+      ),
+    [profile, loanSummary, previousProfile, isUnifiedExport]
+  );
 
   // Totalizadores acumulados do histórico de custos por verbas
   const costTotals = useMemo(() => {
@@ -446,7 +462,10 @@ export function ProfileExportModal({
       history: effectiveHistory,
       sortedCosts,
       costTotals,
-      loanSummary,
+      loanSummary:
+        previousProfile && !isUnifiedExport && (profile.totalTaken !== undefined || profile.balance !== undefined)
+          ? null
+          : loanSummary,
       previousProfile,
       isUnifiedExport,
       previousTenureLabel: previousProfile
@@ -474,6 +493,7 @@ export function ProfileExportModal({
         includeTrajectory,
         includeCostsHistory,
         includeCostsChart,
+        includeLoans,
       },
       companyLogoUrl,
     });
@@ -828,6 +848,29 @@ export function ProfileExportModal({
                     <span className="text-xs font-bold text-slate-800">8. Gráfico de Custos por Competência (com Rótulos R$)</span>
                   </div>
                   <span className="text-[10px] text-slate-400 ml-auto font-medium">Gráfico de barras em PDF</span>
+                </div>
+
+                {/* 9. Resumo de Empréstimos Corporativos */}
+                <div
+                  onClick={() => setIncludeLoans(!includeLoans)}
+                  className={`p-3.5 rounded-2xl border cursor-pointer transition-all flex items-center gap-3 ${
+                    includeLoans ? 'bg-amber-50/50 border-amber-300' : 'bg-white border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  <div className={includeLoans ? 'text-amber-600' : 'text-slate-400'}>
+                    {includeLoans ? <CheckSquare size={18} /> : <Square size={18} />}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <DollarSign size={15} className="text-amber-600" />
+                    <span className="text-xs font-bold text-slate-800">9. Resumo de Empréstimos Corporativos</span>
+                  </div>
+                  <span className="text-[10px] text-slate-500 ml-auto font-bold">
+                    {previewEffectiveLoan
+                      ? previewEffectiveLoan.balance > 0
+                        ? `Saldo: ${formatCurrency(previewEffectiveLoan.balance)}`
+                        : 'Quitado'
+                      : 'Sem empréstimo'}
+                  </span>
                 </div>
 
               </div>
