@@ -1662,9 +1662,16 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
     return `${months[monthIdx]}/${parts[0]}`;
   };
 
-  const formatDateBR = (dateStr: string) => {
-    const parts = dateStr.split('-');
-    return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  const formatDateBR = (dateStr?: string | null) => {
+    const raw = String(dateStr || '').trim();
+    if (!raw) return '—';
+    if (/^\d{2}\/\d{2}\/\d{4}$/.test(raw)) return raw;
+    const isoPart = raw.split('T')[0].split(' ')[0];
+    const parts = isoPart.split('-');
+    if (parts.length === 3 && parts[0].length === 4) {
+      return `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`;
+    }
+    return raw;
   };
 
   useEffect(() => {
@@ -3383,7 +3390,7 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
                               }).map((h, i) => (
                                 <div key={i} className="flex items-center gap-3 p-2 bg-slate-50 dark:bg-slate-800/60 rounded-lg border border-slate-100 dark:border-slate-800">
                                   <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/40 px-2 py-0.5 rounded">{formatHistoryType(h.event_type)}</span>
-                                  <span className="text-[10px] text-slate-500 dark:text-slate-400">{h.change_date}</span>
+                                  <span className="text-[10px] text-slate-500 dark:text-slate-400">{h.change_date ? formatDateBR(h.change_date) : '—'}</span>
                                   {h.observations && <span className="text-[10px] text-slate-600 dark:text-slate-300 truncate">{formatHistoryObservations(h.observations)}</span>}
                                 </div>
                               ))}

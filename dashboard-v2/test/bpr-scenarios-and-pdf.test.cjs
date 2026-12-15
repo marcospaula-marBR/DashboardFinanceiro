@@ -4380,6 +4380,113 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.ok(openedHtml37.includes('&#128274; 4 fixados:') && openedHtml37.includes('Grupos:'), 'Impressão comparativa HTML deve incluir pílulas de impacto do cenário ajustado');
 
   console.log('   ✅ Bloco 37 (Badges de Impacto por Camada nos PDFs e Impressões Individuais & Comparativos) aprovado!');
+
+  // ------------------------------------------------------------------
+  // Bloco 38: Padronização dd/mm/aaaa + Distribuição de Montante Específico (Acréscimo Extra vs Proporcional E+T) + Prévia de Grupos
+  // ------------------------------------------------------------------
+  assert.strictEqual(RealBprService.formatDatePtBr('2025-12-17'), '17/12/2025');
+  assert.strictEqual(RealBprService.formatDatePtBr('2025-09-08T14:30:00Z'), '08/09/2025');
+  assert.strictEqual(RealBprService.formatDatePtBr('15/12/2026'), '15/12/2026');
+  assert.strictEqual(RealBprService.formatDatePtBr(null), '—');
+  assert.strictEqual(RealBprService.formatDatePtBr(''), '—');
+
+  // Validar que motivos de inelegibilidade em calculateBpr exibem datas apenas em dd/mm/aaaa
+  const empsDates38 = [
+    { id: 'd-adm', name: 'Admitido Depois', company: 'DZM', department: 'Ops', job_role: 'Auxiliar', link_type: 'CLT', status: 'Ativo', start_date: '2026-03-10' },
+    { id: 'd-res', name: 'Desligado Antes', company: 'DZM', department: 'Ops', job_role: 'Auxiliar', link_type: 'CLT', status: 'Inativo', start_date: '2024-01-01', resignation_date: '2026-05-15' },
+    { id: 'd-pgto', name: 'Inativo Pgto', company: 'DZM', department: 'Ops', job_role: 'Auxiliar', link_type: 'CLT', status: 'Inativo', start_date: '2024-01-01', resignation_date: '2026-08-20' },
+  ];
+  const cfgDates38 = RealBprService.createCleanScenarioConfig({
+    cycle: 'ciclo_2',
+    year: 2026,
+    periodStartDate: '2026-01-01',
+    periodEndDate: '2026-06-30',
+    paymentDate: '2026-09-30',
+    totalPoolAmount: 10000,
+    tierSplits: { E: 40, T: 35, O: 25 },
+  });
+  const calcDates38 = RealBprService.calculateBpr(empsDates38, [], cfgDates38);
+  const reasonsJoined38 = calcDates38.candidates.flatMap(c => c.ineligibilityReasons || []).join(' | ');
+  assert.ok(reasonsJoined38.includes('10/03/2026') && reasonsJoined38.includes('01/01/2026'), reasonsJoined38);
+  assert.ok(reasonsJoined38.includes('15/05/2026') && reasonsJoined38.includes('30/06/2026'), reasonsJoined38);
+  assert.ok(reasonsJoined38.includes('30/09/2026'), reasonsJoined38);
+  assert.ok(!/\b\d{4}-\d{2}-\d{2}\b/.test(reasonsJoined38), `Motivos não podem conter datas ISO YYYY-MM-DD: ${reasonsJoined38}`);
+
+  // Testar buildSpecificAmountAdditionalDistribution (vazio, zerado e divisão conservadora ao centavo de R$ 5.000 por 6 fav.)
+  const emptySpec38 = RealBprService.buildSpecificAmountAdditionalDistribution(cands33Base, [], 5000);
+  assert.strictEqual(emptySpec38.appliedIds.length, 0);
+  assert.strictEqual(emptySpec38.totalAllocated, 0);
+  const zeroSpec38 = RealBprService.buildSpecificAmountAdditionalDistribution(cands33Base, ['33-opj1'], 0);
+  assert.strictEqual(zeroSpec38.totalAllocated, 0);
+
+  const sixCands38 = [
+    ...cands33Base.map(c => ({ ...c, performanceFactor: 1.0 })),
+    { ...cands33Base[4], employeeId: '38-o5', name: 'Op5', performanceFactor: 1.0 },
+    { ...cands33Base[5], employeeId: '38-o6', name: 'Op6', performanceFactor: 1.0 },
+  ];
+  const dist6Result38 = RealBprService.buildSpecificAmountAdditionalDistribution(
+    sixCands38,
+    ['33-opj1', '33-opj2', '33-oclt1', '33-oclt2', '38-o5', '38-o6'],
+    5000,
+    { reason: 'Equipe Tenda' }
+  );
+  assert.strictEqual(dist6Result38.appliedIds.length, 6);
+  assert.strictEqual(dist6Result38.totalAllocated, 5000, 'Divisão de R$ 5.000 por 6 deve conservar centavos em R$ 5.000,00 exatos');
+  assert.strictEqual(dist6Result38.additionalReasonsPatch['33-opj1'], 'Equipe Tenda');
+
+  // Estudo A: Acréscimo Extra ao Total (extra_bonus) não abate E, T ou O
+  const sumExtra38 = RealBprService.recalculateSnapshotWithNewConfig(sixCands38, {
+    ...cfg33,
+    additionalAmounts: dist6Result38.additionalAmountsPatch,
+    additionalDeductionSource: 'extra_bonus',
+  });
+  assert.strictEqual(sumExtra38.totalDistributedAmount, 25000, 'Modo extra_bonus deve somar +5.000 aos 20.000 originais');
+  assert.strictEqual(sumExtra38.layers.E.totalLayerAmount, 9000);
+  assert.strictEqual(sumExtra38.layers.T.totalLayerAmount, 8000);
+
+  // Estudo B: Retirar proporcionalmente de E + T (selected_layers: ['E', 'T']) preserva O e total = 20.000
+  const sumPropEt38 = RealBprService.recalculateSnapshotWithNewConfig(sixCands38, {
+    ...cfg33,
+    additionalAmounts: dist6Result38.additionalAmountsPatch,
+    additionalDeductionSource: 'selected_layers',
+    additionalDeductionLayers: ['E', 'T'],
+  });
+  assert.strictEqual(sumPropEt38.totalDistributedAmount, 20000);
+  assert.strictEqual(sumPropEt38.layers.O.additionalDeductedFromLayer, 0);
+  assert.strictEqual(
+    Number(((sumPropEt38.layers.E.additionalDeductedFromLayer || 0) + (sumPropEt38.layers.T.additionalDeductedFromLayer || 0)).toFixed(2)),
+    5000,
+    'E + T devem absorver proporcionalmente os R$ 5.000,00 exatos'
+  );
+
+  // Prévia de impacto de Grupo Dedicado financiado por E + T (selected_layers)
+  const previewEt38 = RealBprService.previewDedicatedGroupImpactFromCandidates(
+    cands33Base,
+    {
+      ...cfg33,
+      allowDedicatedGroups: true,
+      dedicatedGroups: [{
+        id: 'grp-38-et',
+        name: 'Grupo E+T',
+        enabled: true,
+        poolAmount: 4250,
+        distributionMode: 'equal',
+        fundingSource: 'selected_layers',
+        fundingSourceLayers: ['E', 'T'],
+        eligibilityPolicy: 'follow_bpr_rules',
+        applyPerformanceFactor: false,
+        members: [{ employeeId: '33-opj1' }, { employeeId: '33-opj2' }],
+      }],
+    },
+    'grp-38-et'
+  );
+  assert.strictEqual(previewEt38.beforeLayers.E.totalLayerAmount, 9000);
+  assert.strictEqual(previewEt38.afterLayers.E.totalLayerAmount, 6750);
+  assert.strictEqual(previewEt38.beforeLayers.T.totalLayerAmount, 8000);
+  assert.strictEqual(previewEt38.afterLayers.T.totalLayerAmount, 6000);
+  assert.strictEqual(previewEt38.hasFundingOverflow, false);
+
+  console.log('   ✅ Bloco 38 (Datas dd/mm/aaaa + Montante Específico E+T / Extra + Prévia Antes/Depois E+T) aprovado!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);

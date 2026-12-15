@@ -34,6 +34,7 @@ import { formatCurrency } from "@/services/loans.service";
 import type { PeopleScopePolicy } from "@/services/people-access-scope.service";
 import { isPjContractProfile } from "@/services/people-profile-pdf.service";
 import { normalizeSearchText } from "@/lib/text-search";
+import { formatDatePtBr } from "@/lib/date-utils";
 import { 
   Award, X, CheckCircle2, AlertTriangle,
   DollarSign, FileText, Printer, Download, Save, FileUp, Sparkles, 
@@ -164,6 +165,18 @@ export function BprCockpitModal({
   const [floorSourceLayers, setFloorSourceLayers] = useState<BprCamada[]>(['E', 'T']);
   const [floorMinAmountInput, setFloorMinAmountInput] = useState<string>('1000');
 
+  // Distribuir Montante Específico & Seleção de Favorecidos integrado ao Abatimento de Valores
+  const [isSpecificAmountHelperOpen, setIsSpecificAmountHelperOpen] = useState(false);
+  const [specificAmountMode, setSpecificAmountMode] = useState<'additional' | 'exclusive_group'>('additional');
+  const [specificAmountValueInput, setSpecificAmountValueInput] = useState<string>('5000');
+  const [specificAmountOrigin, setSpecificAmountOrigin] = useState<'selected_layers' | 'extra_bonus' | 'total_pool'>('selected_layers');
+  const [specificAmountSourceLayers, setSpecificAmountSourceLayers] = useState<BprCamada[]>(['E', 'T']);
+  const [specificAmountReasonInput, setSpecificAmountReasonInput] = useState<string>('');
+  const [specificAmountSelectedIds, setSpecificAmountSelectedIds] = useState<string[]>([]);
+  const [specificAmountSearch, setSpecificAmountSearch] = useState<string>('');
+  const [specificAmountEligibilityFilter, setSpecificAmountEligibilityFilter] = useState<'all' | 'eligible' | 'ineligible' | 'excluded'>('eligible');
+  const [specificAmountCamadaFilter, setSpecificAmountCamadaFilter] = useState<string>('');
+
   // Rastreabilidade de sincronização das preferências na nuvem (Supabase)
   const [prefSyncStatus, setPrefSyncStatus] = useState<BprPreferencesSyncStatus>('idle');
   const [prefLastSyncedAt, setPrefLastSyncedAt] = useState<string | null>(null);
@@ -177,6 +190,7 @@ export function BprCockpitModal({
   const [dedicatedMemberSearchByGroup, setDedicatedMemberSearchByGroup] = useState<Record<string, string>>({});
   const [dedicatedRoleFilterByGroup, setDedicatedRoleFilterByGroup] = useState<Record<string, string>>({});
   const [dedicatedCamadaFilterByGroup, setDedicatedCamadaFilterByGroup] = useState<Record<string, string>>({});
+  const [dedicatedEligibilityFilterByGroup, setDedicatedEligibilityFilterByGroup] = useState<Record<string, 'all' | 'eligible' | 'ineligible' | 'excluded'>>({});
   const [activeEditingGroupId, setActiveEditingGroupId] = useState<string | null>(null);
   const [isDocImportModalOpen, setIsDocImportModalOpen] = useState(false);
   const [docImportText, setDocImportText] = useState('');
@@ -976,7 +990,8 @@ export function BprCockpitModal({
       enabled: true,
       poolAmount: 5000,
       distributionMode: 'equal',
-      fundingSource: 'total_pool',
+      fundingSource: 'selected_layers',
+      fundingSourceLayers: ['E', 'T'],
       eligibilityPolicy: 'follow_bpr_rules',
       applyPerformanceFactor: true,
       reducedFactorPct: 75,
@@ -1575,6 +1590,140 @@ export function BprCockpitModal({
     setIsDedicatedGroupsModalOpen(true);
   };
 
+  const specificAmountStatusCounts = useMemo(() => {
+    const excludedSet = new Set(config.manuallyExcludedEmployeeIds || []);
+    let eligible = 0;
+    let ineligible = 0;
+    let excluded = 0;
+    summary.candidates.forEach(c => {
+      if (excludedSet.has(c.employeeId)) excluded += 1;
+      else if (c.isEligible) eligible += 1;
+      else ineligible += 1;
+    });
+    return {
+      all: summary.candidates.length,
+      eligible,
+      ineligible,
+      excluded,
+    };
+  }, [summary.candidates, config.manuallyExcludedEmployeeIds]);
+
+  const specificAmountFilteredCandidates = useMemo(() => {
+    const excludedSet = new Set(config.manuallyExcludedEmployeeIds || []);
+    const q = normalizeSearchText(specificAmountSearch);
+    return summary.candidates
+      .filter(c => {
+        const isExcl = excludedSet.has(c.employeeId);
+        if (specificAmountEligibilityFilter === 'eligible' && (!c.isEligible || isExcl)) return false;
+        if (specificAmountEligibilityFilter === 'ineligible' && (c.isEligible || isExcl)) return false;
+        if (specificAmountEligibilityFilter === 'excluded' && !isExcl) return false;
+        if (specificAmountCamadaFilter && BprService.resolveCandidateVisualCamada(c) !== specificAmountCamadaFilter) {
+          return false;
+        }
+        if (!q) return true;
+        return normalizeSearchText(
+          `${c.corporateName || ''} ${c.name} ${c.jobRole || ''} ${c.department || ''} ${c.company || ''}`
+        ).includes(q);
+      })
+      .sort((a, b) => {
+        const aSel = specificAmountSelectedIds.includes(a.employeeId) ? 0 : 1;
+        const bSel = specificAmountSelectedIds.includes(b.employeeId) ? 0 : 1;
+        if (aSel !== bSel) return aSel - bSel;
+        return (a.corporateName || a.name).localeCompare(b.corporateName || b.name, 'pt-BR');
+      });
+  }, [
+    summary.candidates,
+    config.manuallyExcludedEmployeeIds,
+    specificAmountSearch,
+    specificAmountEligibilityFilter,
+    specificAmountCamadaFilter,
+    specificAmountSelectedIds,
+  ]);
+
+  const specificAmountBuildPreview = useMemo(() => {
+    const parsedAmt = Math.max(0, Number((parseFloat(specificAmountValueInput.replace(',', '.')) || 0).toFixed(2)));
+    const dist = BprService.buildSpecificAmountAdditionalDistribution(
+      summary.candidates,
+      specificAmountSelectedIds,
+      parsedAmt,
+      {
+        reason: specificAmountReasonInput,
+        includeIneligible: specificAmountMode === 'exclusive_group',
+      }
+    );
+    return { parsedAmt, ...dist };
+  }, [summary.candidates, specificAmountSelectedIds, specificAmountValueInput, specificAmountReasonInput, specificAmountMode]);
+
+  const handleToggleSpecificAmountSourceLayer = (layer: BprCamada) => {
+    setSpecificAmountOrigin('selected_layers');
+    setSpecificAmountSourceLayers(prev => {
+      const exists = prev.includes(layer);
+      if (exists && prev.length <= 1) return prev;
+      const rawNext = exists ? prev.filter(k => k !== layer) : [...prev, layer];
+      return (['E', 'T', 'O'] as BprCamada[]).filter(k => rawNext.includes(k));
+    });
+  };
+
+  const handleApplySpecificAmountToCockpit = () => {
+    const { parsedAmt, appliedIds, additionalAmountsPatch, additionalReasonsPatch } = specificAmountBuildPreview;
+    if (parsedAmt <= 0 || specificAmountSelectedIds.length === 0) return;
+
+    if (specificAmountMode === 'exclusive_group') {
+      const excludedSet = new Set(config.manuallyExcludedEmployeeIds || []);
+      const hasIneligibleOrExcluded = specificAmountSelectedIds.some(id => {
+        const cand = summary.candidates.find(c => c.employeeId === id);
+        return !cand?.isEligible || excludedSet.has(id);
+      });
+      const nextIdx = (config.dedicatedGroups || []).length + 1;
+      const reasonTrim = specificAmountReasonInput.trim();
+      const newGroup: BprDedicatedGroup = {
+        id: `bpr-grp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: reasonTrim ? reasonTrim.slice(0, 60) : `Montante Específico ${nextIdx}`,
+        criteriaDescription: reasonTrim,
+        enabled: true,
+        poolAmount: parsedAmt,
+        distributionMode: 'equal',
+        fundingSource: specificAmountOrigin,
+        ...(specificAmountOrigin === 'selected_layers' ? { fundingSourceLayers: specificAmountSourceLayers } : {}),
+        eligibilityPolicy: hasIneligibleOrExcluded ? 'include_all_as_exception' : 'follow_bpr_rules',
+        applyPerformanceFactor: false,
+        reducedFactorPct: 75,
+        redistributePerformanceResidual: true,
+        members: specificAmountSelectedIds.map(id => ({ employeeId: id, percentage: 0, amount: 0 })),
+      };
+      setConfig(prev => ({
+        ...prev,
+        allowDedicatedGroups: true,
+        manuallyExcludedEmployeeIds: (prev.manuallyExcludedEmployeeIds || []).filter(
+          id => !specificAmountSelectedIds.includes(id)
+        ),
+        dedicatedGroups: [...(prev.dedicatedGroups || []), newGroup],
+      }));
+      setSpecificAmountSelectedIds([]);
+      setIsSpecificAmountHelperOpen(false);
+      return;
+    }
+
+    if (appliedIds.length === 0) return;
+    setConfig(prev => {
+      const nextLocked = { ...(prev.lockedValues || {}) };
+      appliedIds.forEach(id => {
+        delete nextLocked[id];
+      });
+      return {
+        ...prev,
+        lockedValues: nextLocked,
+        additionalAmounts: { ...(prev.additionalAmounts || {}), ...additionalAmountsPatch },
+        additionalReasons: { ...(prev.additionalReasons || {}), ...additionalReasonsPatch },
+        additionalDeductionSource: specificAmountOrigin,
+        ...(specificAmountOrigin === 'selected_layers'
+          ? { additionalDeductionLayers: specificAmountSourceLayers }
+          : {}),
+      };
+    });
+    setIsSpecificAmountHelperOpen(false);
+  };
+
   // Prévia Antes x Depois de cada grupo no Modal de Grupos Específicos
   const groupImpactPreviewMap = useMemo(() => {
     const map = new Map<string, BprDedicatedGroupImpactPreview>();
@@ -1584,18 +1733,6 @@ export function BprCockpitModal({
     });
     return map;
   }, [isDedicatedGroupsModalOpen, employees, monthlyCosts, config]);
-
-  const handleApplyGroupsAndSaveScenario = () => {
-    setIsDedicatedGroupsModalOpen(false);
-    const activeNames = (summary.dedicatedGroupSummaries || []).map(g => g.name).filter(Boolean);
-    const cycleLabel = BprService.resolveReferenceSemesterLabel(config, 'short');
-    const suffix = activeNames.length > 0 ? ` — ${activeNames.slice(0, 2).join(' + ')}` : '';
-    setScenarioNameInput(`Cenário BPR ${cycleLabel} ${config.year}${suffix}`);
-    setStudyDateInput(new Date().toISOString().slice(0, 10));
-    setCriteriaDescriptionInput(generateCurrentCriteriaSummary());
-    setSaveAsBaselineInput(false);
-    setIsSaveScenarioModalOpen(true);
-  };
 
   // Resumo Dinâmico dos Critérios Ativos (reflete percentuais e valores reais atualizados no cenário)
   const generateCurrentCriteriaSummary = () => {
@@ -2080,6 +2217,7 @@ export function BprCockpitModal({
     return savedScenarios.filter(s => 
       s.name.toLowerCase().includes(q) ||
       s.studyDate.includes(q) ||
+      formatDatePtBr(s.studyDate, '').includes(q) ||
       s.criteriaDescription.toLowerCase().includes(q) ||
       s.config.cycle.toLowerCase().includes(q) ||
       String(s.config.year).includes(q)
@@ -3074,11 +3212,11 @@ export function BprCockpitModal({
                 </div>
               </div>
 
-              {/* Bloco: Abatimento de Valores Adicionais Individuais */}
+              {/* Bloco: Abatimento de Valores Adicionais & Montante Específico */}
               <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-black uppercase tracking-wider text-amber-800">
-                    Abatimento de Valores Adicionais
+                    Abatimento de Valores &amp; Montante Específico
                   </span>
                   {totalAdditionalAmount > 0 && (
                     <button
@@ -3118,9 +3256,9 @@ export function BprCockpitModal({
                     className="w-full min-h-[40px] bg-white border border-amber-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800 outline-none focus:border-amber-500"
                   >
                     <option value="total_pool">Total Rateado (Padrão — Desconta dos 3 Níveis)</option>
-                    <option value="selected_layers">Níveis Específicos (Selecionar 1 ou mais camadas)</option>
+                    <option value="selected_layers">Proporcional de Níveis Específicos (ex.: Estratégico + Tático)</option>
                     <option value="own_layer">Própria Camada do Favorecido</option>
-                    <option value="extra_bonus">Não descontar — Acréscimo de Bônus ao Total</option>
+                    <option value="extra_bonus">Não descontar — Acréscimo Extra ao Total</option>
                   </select>
                 </div>
 
@@ -3297,6 +3435,422 @@ export function BprCockpitModal({
                   )}
                 </div>
 
+                {/* Atalho Recolhível: Distribuir Montante Específico & Selecionar Favorecidos */}
+                <div className="bg-white/90 border border-teal-200 rounded-xl overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setIsSpecificAmountHelperOpen(prev => !prev)}
+                    className="w-full min-h-[44px] sm:min-h-[38px] px-3 py-1.5 flex items-center justify-between text-left text-[11px] font-black text-teal-900 hover:bg-teal-50 transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Users size={13} className="text-teal-600 shrink-0" />
+                      <span>
+                        Distribuir Montante Específico (Selecionar Favorecidos)
+                        {(config.allowDedicatedGroups && (summary.dedicatedGroupsCount || 0) > 0)
+                          ? ` · ${summary.dedicatedGroupsCount} grupo(s)`
+                          : ''}
+                      </span>
+                    </span>
+                    <span className="text-teal-700">{isSpecificAmountHelperOpen ? 'Ocultar ▲' : 'Selecionar ▼'}</span>
+                  </button>
+
+                  {isSpecificAmountHelperOpen && (
+                    <div className="p-3 border-t border-teal-200/80 space-y-2.5 bg-white">
+                      {/* Escolha entre Modo Adicional (+ R$) e Grupo Exclusivo */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSpecificAmountMode('additional')}
+                          className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer ${
+                            specificAmountMode === 'additional'
+                              ? 'bg-amber-500 text-slate-950 border-amber-600 shadow-xs'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          Como Adicional (+ R$)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSpecificAmountMode('exclusive_group')}
+                          className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer ${
+                            specificAmountMode === 'exclusive_group'
+                              ? 'bg-teal-600 text-white border-teal-700 shadow-xs'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          Como Grupo Exclusivo (Fora E/T/O)
+                        </button>
+                      </div>
+
+                      {/* Valor + Motivo */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                            Montante Específico (R$)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="100"
+                            aria-label="Montante específico em reais"
+                            value={specificAmountValueInput}
+                            onChange={e => setSpecificAmountValueInput(e.target.value)}
+                            className="w-full min-h-[40px] bg-white border border-slate-300 rounded-lg px-2.5 py-1 text-right font-mono font-black text-xs text-slate-900 outline-none focus:border-teal-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                            Motivo / Nome (Opcional)
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={80}
+                            value={specificAmountReasonInput}
+                            onChange={e => setSpecificAmountReasonInput(e.target.value)}
+                            placeholder="Ex.: Equipe Rancho da Praia"
+                            className="w-full min-h-[40px] bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-800 outline-none focus:bg-white focus:border-teal-500"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Origem do Estudo */}
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] font-bold uppercase text-slate-500 block">
+                          De onde sairá este montante no estudo?
+                        </span>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSpecificAmountOrigin('selected_layers');
+                              setSpecificAmountSourceLayers(['E', 'T']);
+                            }}
+                            className={`min-h-[36px] px-2 py-1 rounded-lg border text-[10.5px] font-black cursor-pointer transition-all ${
+                              specificAmountOrigin === 'selected_layers'
+                                ? 'bg-blue-600 text-white border-blue-700'
+                                : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            Proporcional E + T
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSpecificAmountOrigin('extra_bonus')}
+                            className={`min-h-[36px] px-2 py-1 rounded-lg border text-[10.5px] font-black cursor-pointer transition-all ${
+                              specificAmountOrigin === 'extra_bonus'
+                                ? 'bg-emerald-600 text-white border-emerald-700'
+                                : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            Acréscimo Extra (+ Total)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSpecificAmountOrigin('total_pool')}
+                            className={`min-h-[36px] px-2 py-1 rounded-lg border text-[10.5px] font-black cursor-pointer transition-all ${
+                              specificAmountOrigin === 'total_pool'
+                                ? 'bg-slate-800 text-white border-slate-900'
+                                : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            Bolo Geral (E+T+O)
+                          </button>
+                        </div>
+
+                        {specificAmountOrigin === 'selected_layers' && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            {(['E', 'T', 'O'] as BprCamada[]).map(lk => {
+                              const checked = specificAmountSourceLayers.includes(lk);
+                              return (
+                                <button
+                                  key={lk}
+                                  type="button"
+                                  onClick={() => handleToggleSpecificAmountSourceLayer(lk)}
+                                  className={`min-h-[30px] px-2 py-0.5 rounded-md border text-[10.5px] font-black cursor-pointer inline-flex items-center gap-1 ${
+                                    checked
+                                      ? 'bg-amber-100 border-amber-400 text-amber-900'
+                                      : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {checked && <Check size={11} />}
+                                  <span>{lk === 'E' ? 'Estratégico (E)' : lk === 'T' ? 'Tático (T)' : 'Operacional (O)'}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Filtro Todos / Elegíveis / Inelegíveis / Excluídos + Busca */}
+                      <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                        <div className="flex flex-wrap gap-1">
+                          {([
+                            { key: 'all', label: `Todos (${specificAmountStatusCounts.all})` },
+                            { key: 'eligible', label: `Elegíveis (${specificAmountStatusCounts.eligible})` },
+                            { key: 'ineligible', label: `Inelegíveis (${specificAmountStatusCounts.ineligible})` },
+                            { key: 'excluded', label: `Excluídos (${specificAmountStatusCounts.excluded})` },
+                          ] as const).map(tab => (
+                            <button
+                              key={tab.key}
+                              type="button"
+                              onClick={() => setSpecificAmountEligibilityFilter(tab.key)}
+                              className={`min-h-[30px] px-2 py-0.5 rounded-md border text-[10.5px] font-black cursor-pointer transition-all ${
+                                specificAmountEligibilityFilter === tab.key
+                                  ? tab.key === 'ineligible' || tab.key === 'excluded'
+                                    ? 'bg-rose-600 text-white border-rose-700'
+                                    : tab.key === 'eligible'
+                                      ? 'bg-emerald-600 text-white border-emerald-700'
+                                      : 'bg-slate-800 text-white border-slate-900'
+                                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              {tab.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          <div className="relative">
+                            <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                            <input
+                              type="text"
+                              value={specificAmountSearch}
+                              onChange={e => setSpecificAmountSearch(e.target.value)}
+                              placeholder="Buscar favorecido..."
+                              className="w-full min-h-[36px] bg-slate-50 border border-slate-200 rounded-lg pl-7 pr-6 py-1 text-[11px] text-slate-800 outline-none focus:bg-white focus:border-teal-500"
+                            />
+                            {specificAmountSearch && (
+                              <button
+                                type="button"
+                                onClick={() => setSpecificAmountSearch('')}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                              >
+                                <X size={12} />
+                              </button>
+                            )}
+                          </div>
+
+                          <select
+                            aria-label="Filtrar camada na distribuição de montante específico"
+                            value={specificAmountCamadaFilter}
+                            onChange={e => setSpecificAmountCamadaFilter(e.target.value)}
+                            className="w-full min-h-[36px] bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-bold text-slate-700 outline-none cursor-pointer"
+                          >
+                            <option value="">Todas as Camadas</option>
+                            <option value="E">Estratégico (E)</option>
+                            <option value="T">Tático (T)</option>
+                            <option value="O_PJ">Operacional - PJ</option>
+                            <option value="O_CLT">Operacional - CLT</option>
+                          </select>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10.5px]">
+                          <span className="font-bold text-slate-500">
+                            {specificAmountSelectedIds.length} marcado(s)
+                            {specificAmountBuildPreview.appliedIds.length > 0 && (
+                              <> · <span className="font-mono text-teal-800">{formatCurrency(specificAmountBuildPreview.perPersonAmount)}/fav.</span></>
+                            )}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const visibleIds = specificAmountFilteredCandidates.map(c => c.employeeId);
+                                setSpecificAmountSelectedIds(prev => Array.from(new Set([...prev, ...visibleIds])));
+                              }}
+                              className="px-2 py-0.5 rounded bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 font-black cursor-pointer"
+                            >
+                              Marcar filtrados ({specificAmountFilteredCandidates.length})
+                            </button>
+                            {specificAmountSelectedIds.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setSpecificAmountSelectedIds([])}
+                                className="px-2 py-0.5 rounded bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-700 border border-slate-200 font-bold cursor-pointer"
+                              >
+                                Limpar
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="max-h-44 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg bg-slate-50/40">
+                          {specificAmountFilteredCandidates.length === 0 ? (
+                            <div className="py-4 text-center text-[11px] text-slate-400">
+                              Nenhum favorecido encontrado no filtro selecionado.
+                            </div>
+                          ) : (
+                            specificAmountFilteredCandidates.map(c => {
+                              const checked = specificAmountSelectedIds.includes(c.employeeId);
+                              const isExcl = (config.manuallyExcludedEmployeeIds || []).includes(c.employeeId);
+                              const blockedAdditional = specificAmountMode === 'additional' && !c.isEligible;
+                              return (
+                                <div
+                                  key={c.employeeId}
+                                  className={`flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] ${
+                                    checked ? 'bg-teal-50/70' : 'bg-white'
+                                  }`}
+                                >
+                                  <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() =>
+                                        setSpecificAmountSelectedIds(prev =>
+                                          prev.includes(c.employeeId)
+                                            ? prev.filter(id => id !== c.employeeId)
+                                            : [...prev, c.employeeId]
+                                        )
+                                      }
+                                      className="w-3.5 h-3.5 accent-teal-600 rounded shrink-0 cursor-pointer"
+                                    />
+                                    <span className="min-w-0 truncate">
+                                      <strong className="text-slate-900 font-bold">{c.corporateName || c.name}</strong>
+                                      <span className="text-slate-400 ml-1">({c.camada})</span>
+                                    </span>
+                                  </label>
+
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {isExcl ? (
+                                      <>
+                                        <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[9.5px] font-bold">
+                                          Excluído
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setConfig(prev => ({
+                                              ...prev,
+                                              manuallyExcludedEmployeeIds: (prev.manuallyExcludedEmployeeIds || []).filter(
+                                                id => id !== c.employeeId
+                                              ),
+                                            }));
+                                            setSpecificAmountSelectedIds(prev =>
+                                              prev.includes(c.employeeId) ? prev : [...prev, c.employeeId]
+                                            );
+                                          }}
+                                          className="px-1.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[9.5px] font-black cursor-pointer"
+                                        >
+                                          Reativar
+                                        </button>
+                                      </>
+                                    ) : !c.isEligible ? (
+                                      <span
+                                        className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[9.5px] font-bold"
+                                        title={c.ineligibilityReasons.join(', ')}
+                                      >
+                                        Inelegível{blockedAdditional ? ' (só Grupo)' : ''}
+                                      </span>
+                                    ) : (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9.5px] font-bold">
+                                        Elegível
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+
+                      {specificAmountMode === 'additional' &&
+                        specificAmountSelectedIds.length > 0 &&
+                        specificAmountBuildPreview.ignoredIds.length > 0 && (
+                          <div className="text-[10.5px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium">
+                            {specificAmountBuildPreview.ignoredIds.length} marcado(s) está(ão) inelegível(is)/excluído(s). Reative ou altere para <strong>Como Grupo Exclusivo</strong> para incluí-los como exceção.
+                          </div>
+                        )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={
+                            specificAmountBuildPreview.parsedAmt <= 0 ||
+                            specificAmountSelectedIds.length === 0 ||
+                            (specificAmountMode === 'additional' && specificAmountBuildPreview.appliedIds.length === 0)
+                          }
+                          onClick={handleApplySpecificAmountToCockpit}
+                          className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-40 text-white text-xs font-black uppercase tracking-wider shadow-xs transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-1.5"
+                        >
+                          <Check size={14} />
+                          <span>
+                            {specificAmountMode === 'exclusive_group'
+                              ? 'Criar Grupo & Aplicar no Cockpit'
+                              : 'Aplicar no Cockpit p/ Análise'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfig(prev => ({ ...prev, allowDedicatedGroups: true }));
+                            setIsDedicatedGroupsModalOpen(true);
+                          }}
+                          className="min-h-[42px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[11px] font-black cursor-pointer"
+                          title="Abrir editor avançado de Grupos de Montante Específico (divisão % / R$, meta e prévia Antes × Depois)"
+                        >
+                          Grupos ({dedicatedGroups.length})
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Resumo compacto de Grupos Exclusivos quando já houver grupos */}
+                  {(config.allowDedicatedGroups && dedicatedGroups.length > 0) && (
+                    <div className="px-3 py-2 border-t border-teal-200/70 bg-teal-50/50 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-teal-800">
+                          Grupos Exclusivos ({dedicatedGroups.filter(g => g.enabled).length} ativo(s))
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setIsDedicatedGroupsModalOpen(true)}
+                          className="text-[10.5px] font-black text-teal-700 hover:underline cursor-pointer"
+                        >
+                          Gerenciar Grupos →
+                        </button>
+                      </div>
+                      <div className="space-y-1">
+                        {dedicatedGroups.map(g => {
+                          const gs = (summary.dedicatedGroupSummaries || []).find(s => s.groupId === g.id);
+                          return (
+                            <div
+                              key={g.id}
+                              className="bg-white border border-teal-200 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveEditingGroupId(g.id);
+                                  setIsDedicatedGroupsModalOpen(true);
+                                }}
+                                className="min-w-0 flex-1 text-left cursor-pointer"
+                              >
+                                <strong className={`font-black block truncate ${g.enabled ? 'text-teal-900' : 'text-slate-400 line-through'}`}>
+                                  {g.name}
+                                </strong>
+                                <span className="text-[10px] text-slate-500 block truncate">
+                                  {g.members.length} fav. · {formatDedicatedModeLabel(g.distributionMode)} · {formatDedicatedFundingLabel(g.fundingSource, g.fundingSourceLayers)}
+                                </span>
+                              </button>
+                              <div className="flex items-center gap-1.5 shrink-0 font-mono">
+                                <span className="font-black text-teal-900">{formatCurrency(gs?.allocatedTotal ?? g.poolAmount)}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateDedicatedGroup(g.id, { enabled: !g.enabled })}
+                                  className="text-[9.5px] font-sans font-black px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer"
+                                >
+                                  {g.enabled ? 'Pausar' : 'Ativar'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 {totalAdditionalAmount > 0 ? (
                   config.additionalDeductionSource === 'extra_bonus' ? (
                     <div className="bg-white border border-emerald-200 rounded-lg p-2.5 space-y-1 text-xs font-mono">
@@ -3323,8 +3877,8 @@ export function BprCockpitModal({
                         <span className="font-sans font-semibold">(-) Adicionais Individuais:</span>
                         <span className="font-bold">- {formatCurrency(totalAdditionalAmount)}</span>
                       </div>
-                      {(['E', 'T', 'O'] as BprCamada[]).some(k => (summary.layers[k]?.additionalDeductedFromLayer || 0) > 0) && (
-                        <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-amber-800/90 font-sans pt-0.5">
+                      <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-amber-800/90 font-sans pt-0.5">
+                          <span className="font-bold">Origem: {BprService.formatAdditionalDeductionSourceLabel(config)}</span>
                           {(['E', 'T', 'O'] as BprCamada[])
                             .filter(k => (summary.layers[k]?.additionalDeductedFromLayer || 0) > 0)
                             .map(k => (
@@ -3333,7 +3887,6 @@ export function BprCockpitModal({
                               </span>
                             ))}
                         </div>
-                      )}
                       <div className="flex justify-between text-emerald-700 pt-1 border-t border-slate-100 font-black">
                         <span className="font-sans">(=) Líquido Rateado nos Níveis:</span>
                         <span>{formatCurrency(summary.netPoolForLayers ?? summary.totalPoolAmount)}</span>
@@ -3594,7 +4147,7 @@ export function BprCockpitModal({
 
                     {!targetMultipleSimulation.hasAnyHistory && (
                       <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3 font-medium">
-                        Nenhum lançamento no custo histórico do People foi encontrado para os elegíveis no período atual ({config.periodStartDate} a {config.periodEndDate}).
+                        Nenhum lançamento no custo histórico do People foi encontrado para os elegíveis no período atual ({formatDatePtBr(config.periodStartDate)} a {formatDatePtBr(config.periodEndDate)}).
                       </div>
                     )}
 
@@ -3634,7 +4187,7 @@ export function BprCockpitModal({
                   Políticas Especiais de Exceção
                 </span>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {/* Toggle Glosados */}
                   <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 flex items-center justify-between gap-3">
                     <div>
@@ -3720,134 +4273,7 @@ export function BprCockpitModal({
                       )}
                     </div>
                   </div>
-
-                  {/* Toggle Grupos de Montante Específico (Permissão) */}
-                  <div className={`rounded-xl p-3.5 flex items-center justify-between gap-3 border transition-colors ${
-                    config.allowDedicatedGroups
-                      ? 'bg-teal-50/70 border-teal-200'
-                      : 'bg-slate-50 border-slate-200'
-                  }`}>
-                    <div className="min-w-0">
-                      <strong className="text-sm font-black text-slate-800 block">Montante Específico</strong>
-                      <span className="text-xs text-slate-500 block mt-0.5">
-                        {config.allowDedicatedGroups
-                          ? `${summary.dedicatedGroupsCount || 0} grupo(s) · ${summary.dedicatedMembersCount || 0} pessoa(s)`
-                          : 'Desabilitado por padrão'}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        aria-label="Habilitar permissão de grupos de montante específico"
-                        onClick={() => {
-                          const newVal = !config.allowDedicatedGroups;
-                          setConfig(prev => ({
-                            ...prev,
-                            allowDedicatedGroups: newVal
-                          }));
-                          if (!newVal) {
-                            setSelectedIdsForNewGroup([]);
-                          }
-                        }}
-                        className={`w-11 h-6 rounded-full transition-colors relative cursor-pointer ${
-                          config.allowDedicatedGroups ? 'bg-teal-600' : 'bg-slate-300'
-                        }`}
-                      >
-                        <div className={`w-4 h-4 rounded-full bg-white transition-transform absolute top-1 ${
-                          config.allowDedicatedGroups ? 'left-6' : 'left-1'
-                        }`} />
-                      </button>
-
-                      {config.allowDedicatedGroups && (
-                        <button
-                          type="button"
-                          onClick={() => setIsDedicatedGroupsModalOpen(true)}
-                          className="text-xs font-black text-teal-700 underline hover:text-teal-800 cursor-pointer"
-                        >
-                          Grupos ({dedicatedGroups.length})
-                        </button>
-                      )}
-                    </div>
-                  </div>
                 </div>
-
-                {/* Faixa Resumo de Grupos de Montante Específico Ativos */}
-                {config.allowDedicatedGroups && (
-                  <div className="pt-2 border-t border-slate-100 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] font-black uppercase tracking-wider text-teal-800 flex items-center gap-1.5">
-                        <Users size={13} className="text-teal-600" />
-                        Grupos de Montante Específico (Rateio Exclusivo fora das Camadas E/T/O)
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setIsDedicatedGroupsModalOpen(true)}
-                        className="min-h-[34px] px-3 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 shadow-sm"
-                      >
-                        <Plus size={13} />
-                        <span>Gerenciar Grupos ({dedicatedGroups.length})</span>
-                      </button>
-                    </div>
-
-                    {(summary.dedicatedGroupSummaries || []).length > 0 ? (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {(summary.dedicatedGroupSummaries || []).map(gs => (
-                          <div
-                            key={gs.groupId}
-                            className="bg-teal-50/70 border border-teal-200 rounded-xl px-3 py-2 flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-2"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <strong className="text-xs font-black text-teal-900 block truncate">
-                                {gs.name}
-                              </strong>
-                              <span className="text-[11px] text-teal-700 font-semibold block truncate">
-                                {gs.memberCount} eleg.{gs.ineligibleMemberCount ? ` (+${gs.ineligibleMemberCount} inel.)` : ''} · {formatDedicatedModeLabel(gs.distributionMode)} · {formatDedicatedFundingLabel(gs.fundingSource, gs.fundingSourceLayers)}
-                              </span>
-                              {((gs.tierPartialCount || 0) > 0 || (gs.tierZeroCount || 0) > 0) && (
-                                <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[10px] font-bold">
-                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                    {gs.tierFullCount ?? 0} em 100%
-                                  </span>
-                                  <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
-                                    {gs.tierPartialCount ?? 0} em 90–99%
-                                  </span>
-                                  <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">
-                                    {gs.tierZeroCount ?? 0} &lt;90%
-                                  </span>
-                                  {(gs.redistributedStep1Amount || 0) > 0 && (
-                                    <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-mono">
-                                      Et.1: {formatCurrency(gs.redistributedStep1Amount || 0)}
-                                    </span>
-                                  )}
-                                  {(gs.redistributedStep2Amount || 0) > 0 && (
-                                    <span className="px-1.5 py-0.5 rounded bg-teal-100 text-teal-900 border border-teal-200 font-mono">
-                                      Et.2: {formatCurrency(gs.redistributedStep2Amount || 0)}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                            <div className="text-right shrink-0 font-mono">
-                              <strong className="text-xs font-black text-teal-900 block">
-                                {formatCurrency(gs.allocatedTotal)}
-                              </strong>
-                              {gs.residualAmount > 0 && (
-                                <span className="text-[10px] font-bold text-amber-700 block">
-                                  Res.: {formatCurrency(gs.residualAmount)}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="text-xs text-slate-600">
-                        Modo seleção ativo: marque os favorecidos diretamente na grade abaixo (ex.: filtre por Atuação &quot;Técnico&quot;) ou clique em <strong>Gerenciar Grupos</strong> para montar um grupo e destinar um montante específico.
-                      </p>
-                    )}
-                  </div>
-                )}
               </div>
             </div>
           </div>
@@ -4353,11 +4779,11 @@ export function BprCockpitModal({
                         </td>
 
                         {/* Datas */}
-                        <td className="py-3.5 px-4 font-mono text-xs text-slate-500">
-                          <span>{c.startDate ? c.startDate.slice(0, 10) : '—'}</span>
+                        <td className="py-3.5 px-4 font-mono text-xs text-slate-500 whitespace-nowrap">
+                          <span>{c.startDate ? formatDatePtBr(c.startDate) : '—'}</span>
                           <span className="text-slate-300 mx-1">➔</span>
                           <span className={c.realResignationDate ? 'text-rose-500 font-bold' : 'text-emerald-600'}>
-                            {c.realResignationDate ? c.realResignationDate.slice(0, 10) : 'Ativo'}
+                            {c.realResignationDate ? formatDatePtBr(c.realResignationDate) : 'Ativo'}
                           </span>
                         </td>
 
@@ -4596,7 +5022,7 @@ export function BprCockpitModal({
                           {(c.periodMonthsCount || 0) > 0 && (c.periodReceivedTotal || 0) > 0 ? (
                             <div
                               className="space-y-0.5 font-mono"
-                              title={`Histórico People (${c.periodMonthsCount} comp. no período ${config.periodStartDate} a ${config.periodEndDate}): Montante ${formatCurrency(c.periodReceivedTotal || 0)} | Média ${formatCurrency(c.periodReceivedAverage || 0)} | BPR equivale a ${formatPctPtBr(c.bprVsAveragePct)} da média e ${formatPctPtBr(c.bprVsTotalPct)} do montante`}
+                              title={`Histórico People (${c.periodMonthsCount} comp. no período ${formatDatePtBr(config.periodStartDate)} a ${formatDatePtBr(config.periodEndDate)}): Montante ${formatCurrency(c.periodReceivedTotal || 0)} | Média ${formatCurrency(c.periodReceivedAverage || 0)} | BPR equivale a ${formatPctPtBr(c.bprVsAveragePct)} da média e ${formatPctPtBr(c.bprVsTotalPct)} do montante`}
                             >
                               <div className="text-xs font-black text-slate-800">
                                 <span className="font-sans font-bold text-[10px] text-slate-400 mr-1">Mont.:</span>
@@ -4619,7 +5045,7 @@ export function BprCockpitModal({
                           ) : (
                             <span
                               className="text-[11px] font-medium text-slate-400 italic"
-                              title={`Nenhum lançamento encontrado no custo histórico do People entre ${config.periodStartDate} e ${config.periodEndDate}`}
+                              title={`Nenhum lançamento encontrado no custo histórico do People entre ${formatDatePtBr(config.periodStartDate)} e ${formatDatePtBr(config.periodEndDate)}`}
                             >
                               Sem histórico no período
                             </span>
@@ -4873,7 +5299,7 @@ export function BprCockpitModal({
               <div>
                 <h3 className="text-base font-black text-slate-900 uppercase">Inativos entre o Fim do Ciclo e a Data de Pagamento</h3>
                 <p className="text-sm text-slate-500">
-                  Exibe apenas contratados que cumpriram 100% do período ({config.periodStartDate} a {config.periodEndDate}) e saíram antes do pagamento ({config.paymentDate})
+                  Exibe apenas contratados que cumpriram 100% do período ({formatDatePtBr(config.periodStartDate)} a {formatDatePtBr(config.periodEndDate)}) e saíram antes do pagamento ({formatDatePtBr(config.paymentDate)})
                 </p>
               </div>
               <button onClick={() => setIsInativosModalOpen(false)} className="text-slate-400 hover:text-slate-700 text-lg leading-none">✕</button>
@@ -4904,7 +5330,7 @@ export function BprCockpitModal({
                         <div>
                           <strong className="text-sm text-slate-900 block">{i.corporateName || i.name}</strong>
                           <span className="text-xs text-rose-500 block">
-                            Desligado em: {i.realResignationDate ? i.realResignationDate.slice(0, 10) : 'Desligamento pós-ciclo'}
+                            Desligado em: {i.realResignationDate ? formatDatePtBr(i.realResignationDate) : 'Desligamento pós-ciclo'}
                           </span>
                         </div>
                       </div>
@@ -5032,9 +5458,9 @@ export function BprCockpitModal({
                   {/* Período Eletivo */}
                   <tr>
                     <td className="py-3 px-4 font-bold text-slate-700">Período Eletivo</td>
-                    <td className="py-3 px-4 font-mono text-slate-500">{config.periodStartDate} a {config.periodEndDate}</td>
+                    <td className="py-3 px-4 font-mono text-slate-500">{formatDatePtBr(config.periodStartDate)} a {formatDatePtBr(config.periodEndDate)}</td>
                     <td className="py-3 px-4 font-mono font-bold text-slate-800">
-                      {importedPatch.periodStartDate ? `${importedPatch.periodStartDate} a ${importedPatch.periodEndDate}` : 'Sem alteração'}
+                      {importedPatch.periodStartDate ? `${formatDatePtBr(importedPatch.periodStartDate)} a ${formatDatePtBr(importedPatch.periodEndDate)}` : 'Sem alteração'}
                     </td>
                   </tr>
 
@@ -5436,7 +5862,7 @@ export function BprCockpitModal({
                             <div className="flex flex-wrap items-center gap-2 mt-1">
                               <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-700 border border-amber-200 text-[11px] font-bold px-2 py-0.5 rounded-md">
                                 <Calendar size={12} />
-                                Data do Estudo: {scenario.studyDate ? scenario.studyDate.split('-').reverse().join('/') : '-'}
+                                Data do Estudo: {scenario.studyDate ? formatDatePtBr(scenario.studyDate) : '-'}
                               </span>
                               <span className="bg-slate-100 text-slate-700 text-[11px] font-bold px-2 py-0.5 rounded-md">
                                 {cycleName} / {scenario.config.year}
@@ -5754,7 +6180,7 @@ export function BprCockpitModal({
                           )}
                         </div>
                         <span className="text-[11px] font-bold text-slate-500">
-                          {sc.studyDate ? sc.studyDate.split('-').reverse().join('/') : '-'}
+                          {sc.studyDate ? formatDatePtBr(sc.studyDate) : '-'}
                         </span>
                       </div>
                       <h5 className="font-black text-sm text-slate-900 break-words whitespace-normal leading-snug">{sc.name}</h5>
@@ -6351,7 +6777,7 @@ export function BprCockpitModal({
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Estudo Base Original</span>
                   <strong className="text-sm font-black text-slate-800">{cloneTargetScenario.name}</strong>
                   <p className="text-slate-500 text-[11px] mt-0.5">
-                    Data do estudo: {cloneTargetScenario.studyDate ? cloneTargetScenario.studyDate.split('-').reverse().join('/') : '-'} · {cloneTargetScenario.summary.totalEligible} elegíveis apurados
+                    Data do estudo: {cloneTargetScenario.studyDate ? formatDatePtBr(cloneTargetScenario.studyDate) : '-'} · {cloneTargetScenario.summary.totalEligible} elegíveis apurados
                   </p>
                 </div>
                 <div className="flex items-center gap-4 border-t sm:border-t-0 sm:border-l border-slate-200 pt-2 sm:pt-0 sm:pl-4">
@@ -7233,18 +7659,35 @@ export function BprCockpitModal({
                   const searchTerm = dedicatedMemberSearchByGroup[group.id] || '';
                   const roleFilter = dedicatedRoleFilterByGroup[group.id] || '';
                   const camadaPickFilter = dedicatedCamadaFilterByGroup[group.id] || '';
+                  const eligPickFilter = dedicatedEligibilityFilterByGroup[group.id] || 'all';
                   const normSearch = normalizeSearchText(searchTerm);
+                  const excludedSetForGroup = new Set(config.manuallyExcludedEmployeeIds || []);
 
                   const targetRoleFilterNorm = roleFilter ? normalizeSearchText(roleFilter) : '';
-                  const filteredCandidatesForGroup = summary.candidates
+                  const preStatusCandidatesForGroup = summary.candidates.filter(c => {
+                    if (targetRoleFilterNorm && normalizeSearchText(c.jobRole) !== targetRoleFilterNorm) return false;
+                    if (camadaPickFilter && BprService.resolveCandidateVisualCamada(c) !== camadaPickFilter) return false;
+                    if (!normSearch) return true;
+                    const hay = normalizeSearchText(
+                      `${c.name} ${c.corporateName || ''} ${c.responsibleName || ''} ${c.jobRole || ''} ${c.department || ''} ${c.company || ''}`
+                    );
+                    return hay.includes(normSearch);
+                  });
+
+                  const groupEligCounts = {
+                    all: preStatusCandidatesForGroup.length,
+                    eligible: preStatusCandidatesForGroup.filter(c => c.isEligible && !excludedSetForGroup.has(c.employeeId)).length,
+                    ineligible: preStatusCandidatesForGroup.filter(c => !c.isEligible && !excludedSetForGroup.has(c.employeeId)).length,
+                    excluded: preStatusCandidatesForGroup.filter(c => excludedSetForGroup.has(c.employeeId)).length,
+                  };
+
+                  const filteredCandidatesForGroup = preStatusCandidatesForGroup
                     .filter(c => {
-                      if (targetRoleFilterNorm && normalizeSearchText(c.jobRole) !== targetRoleFilterNorm) return false;
-                      if (camadaPickFilter && BprService.resolveCandidateVisualCamada(c) !== camadaPickFilter) return false;
-                      if (!normSearch) return true;
-                      const hay = normalizeSearchText(
-                        `${c.name} ${c.corporateName || ''} ${c.responsibleName || ''} ${c.jobRole || ''} ${c.department || ''} ${c.company || ''}`
-                      );
-                      return hay.includes(normSearch);
+                      const isManExcl = excludedSetForGroup.has(c.employeeId);
+                      if (eligPickFilter === 'eligible') return c.isEligible && !isManExcl;
+                      if (eligPickFilter === 'ineligible') return !c.isEligible && !isManExcl;
+                      if (eligPickFilter === 'excluded') return isManExcl;
+                      return true;
                     })
                     .sort((a, b) => {
                       const aSel = memberIdsSet.has(a.employeeId) ? 0 : 1;
@@ -7395,9 +7838,25 @@ export function BprCockpitModal({
                             Origem do Recurso
                           </label>
                           <select
-                            value={group.fundingSource}
+                            value={
+                              group.fundingSource === 'selected_layers' &&
+                              (!group.fundingSourceLayers ||
+                                (group.fundingSourceLayers.length === 2 &&
+                                  group.fundingSourceLayers.includes('E') &&
+                                  group.fundingSourceLayers.includes('T')))
+                                ? 'et_proportional'
+                                : group.fundingSource
+                            }
                             onChange={e => {
-                              const nextSrc = e.target.value as BprDedicatedGroupFundingSource;
+                              const rawVal = e.target.value;
+                              if (rawVal === 'et_proportional') {
+                                handleUpdateDedicatedGroup(group.id, {
+                                  fundingSource: 'selected_layers',
+                                  fundingSourceLayers: ['E', 'T'],
+                                });
+                                return;
+                              }
+                              const nextSrc = rawVal as BprDedicatedGroupFundingSource;
                               handleUpdateDedicatedGroup(group.id, {
                                 fundingSource: nextSrc,
                                 ...(nextSrc === 'selected_layers' && (!group.fundingSourceLayers || group.fundingSourceLayers.length === 0)
@@ -7407,9 +7866,10 @@ export function BprCockpitModal({
                             }}
                             className="w-full min-h-[42px] bg-white border border-slate-300 focus:border-teal-500 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 outline-none"
                           >
-                            <option value="total_pool">Abater do Bolo Geral (Proporcional E/T/O)</option>
-                            <option value="selected_layers">Abater de Níveis Específicos (1 ou mais)</option>
+                            <option value="et_proportional">Abater proporcionalmente de Estratégico (E) + Tático (T)</option>
                             <option value="extra_bonus">Acréscimo Extra ao Total (Não Abate)</option>
+                            <option value="selected_layers">Abater de Níveis Específicos (Personalizar E / T / O)</option>
+                            <option value="total_pool">Abater do Bolo Geral (Proporcional E/T/O)</option>
                             <option value="E">Abater da Camada Estratégico (E)</option>
                             <option value="T">Abater da Camada Tático (T)</option>
                             <option value="O">Abater da Camada Operacional (O)</option>
@@ -7554,9 +8014,11 @@ export function BprCockpitModal({
                                           ? 'Tático (T)'
                                           : 'Operacional (O)'
                                     }`
-                                  : group.fundingSource === 'extra_bonus'
-                                    ? 'Impacto no Montante Total (Acréscimo Extra)'
-                                    : 'Impacto no Bolo Geral (E + T + O)'}
+                                  : group.fundingSource === 'selected_layers'
+                                    ? `Abatimento Proporcional (${((group.fundingSourceLayers && group.fundingSourceLayers.length > 0 ? group.fundingSourceLayers : ['E', 'T']) as BprCamada[]).join(' + ')})`
+                                    : group.fundingSource === 'extra_bonus'
+                                      ? 'Impacto no Montante Total (Acréscimo Extra)'
+                                      : 'Impacto no Bolo Geral (E + T + O)'}
                               </span>
                               {previewLayerKey ? (
                                 <div className="font-mono space-y-0.5">
@@ -7572,6 +8034,24 @@ export function BprCockpitModal({
                                     {impactPreview.afterLayers[previewLayerKey].eligibleCount}p ={' '}
                                     <strong className="text-emerald-700">{formatCurrency(impactPreview.afterLayers[previewLayerKey].amountPerEligible)}</strong>/p
                                   </div>
+                                </div>
+                              ) : group.fundingSource === 'selected_layers' ? (
+                                <div className="font-mono space-y-1">
+                                  {((['E', 'T', 'O'] as BprCamada[]).filter(k =>
+                                    (group.fundingSourceLayers && group.fundingSourceLayers.length > 0
+                                      ? group.fundingSourceLayers
+                                      : ['E', 'T']
+                                    ).includes(k)
+                                  )).map(lk => (
+                                    <div key={lk} className="text-[11px] flex flex-wrap items-center justify-between gap-1 border-b border-slate-100 last:border-b-0 pb-0.5 last:pb-0">
+                                      <span className="font-sans font-bold text-slate-700">Camada {lk}:</span>
+                                      <span>
+                                        <span className="text-slate-500">{formatCurrency(impactPreview.beforeLayers[lk].totalLayerAmount)}</span>
+                                        <span className="mx-1 text-slate-400">→</span>
+                                        <strong className="text-sky-900">{formatCurrency(impactPreview.afterLayers[lk].totalLayerAmount)}</strong>
+                                      </span>
+                                    </div>
+                                  ))}
                                 </div>
                               ) : (
                                 <div className="font-mono space-y-0.5">
@@ -7997,11 +8477,35 @@ export function BprCockpitModal({
                           </div>
                         </div>
 
-                        {/* Atalhos de Seleção em Lote */}
+                        {/* Filtros de Elegibilidade (Todos / Elegíveis / Inelegíveis / Excluídos) & Seleção em Lote */}
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="text-[11px] font-bold text-slate-500">
-                            {filteredCandidatesForGroup.length} favorecido(s) exibido(s) no filtro
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {([
+                              { key: 'all', label: `Todos (${groupEligCounts.all})` },
+                              { key: 'eligible', label: `Elegíveis (${groupEligCounts.eligible})` },
+                              { key: 'ineligible', label: `Inelegíveis (${groupEligCounts.ineligible})` },
+                              { key: 'excluded', label: `Excluídos (${groupEligCounts.excluded})` },
+                            ] as const).map(tab => (
+                              <button
+                                key={tab.key}
+                                type="button"
+                                onClick={() =>
+                                  setDedicatedEligibilityFilterByGroup(prev => ({ ...prev, [group.id]: tab.key }))
+                                }
+                                className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-black cursor-pointer transition-all ${
+                                  eligPickFilter === tab.key
+                                    ? tab.key === 'ineligible' || tab.key === 'excluded'
+                                      ? 'bg-rose-600 text-white border-rose-700'
+                                      : tab.key === 'eligible'
+                                        ? 'bg-emerald-600 text-white border-emerald-700'
+                                        : 'bg-slate-800 text-white border-slate-900'
+                                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                {tab.label}
+                              </button>
+                            ))}
+                          </div>
                           <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
@@ -8042,7 +8546,7 @@ export function BprCockpitModal({
                                   key={c.employeeId}
                                   className={`flex items-center justify-between gap-2 px-3 py-2.5 text-xs transition-colors ${
                                     isDisabled
-                                      ? 'opacity-50 cursor-not-allowed bg-slate-50'
+                                      ? 'opacity-75 bg-slate-50'
                                       : isSelected
                                         ? 'bg-teal-50/70 cursor-pointer'
                                         : 'hover:bg-slate-50 cursor-pointer'
@@ -8070,9 +8574,34 @@ export function BprCockpitModal({
                                         Em: {otherGroupName}
                                       </span>
                                     ) : isManExcl ? (
-                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-50 text-rose-600 border border-rose-200">
-                                        Excluído
-                                      </span>
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-50 text-rose-600 border border-rose-200">
+                                          Excluído
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={ev => {
+                                            ev.preventDefault();
+                                            setConfig(prev => ({
+                                              ...prev,
+                                              manuallyExcludedEmployeeIds: (prev.manuallyExcludedEmployeeIds || []).filter(
+                                                id => id !== c.employeeId
+                                              ),
+                                              dedicatedGroups: (prev.dedicatedGroups || []).map(gItem => {
+                                                if (gItem.id !== group.id) return gItem;
+                                                if (gItem.members.some(m => m.employeeId === c.employeeId)) return gItem;
+                                                return {
+                                                  ...gItem,
+                                                  members: [...gItem.members, { employeeId: c.employeeId, percentage: 0, amount: 0 }],
+                                                };
+                                              }),
+                                            }));
+                                          }}
+                                          className="text-[10px] font-black px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                                        >
+                                          Reativar e Incluir
+                                        </button>
+                                      </div>
                                     ) : isExceptionCandidate ? (
                                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
                                         {effectiveEligibilityPolicy === 'follow_bpr_rules' ? 'Inelegível BPR' : 'Exceção permitida'}
@@ -8112,15 +8641,18 @@ export function BprCockpitModal({
                   onClick={() => setIsDedicatedGroupsModalOpen(false)}
                   className="min-h-[44px] px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all cursor-pointer active:scale-95"
                 >
-                  Aplicar no Simulador
+                  Fechar
                 </button>
                 <button
                   type="button"
-                  onClick={handleApplyGroupsAndSaveScenario}
+                  onClick={() => {
+                    setConfig(prev => ({ ...prev, allowDedicatedGroups: true }));
+                    setIsDedicatedGroupsModalOpen(false);
+                  }}
                   className="min-h-[44px] px-5 py-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider shadow-md transition-all cursor-pointer flex items-center gap-2 active:scale-95"
                 >
-                  <Save size={15} />
-                  <span>Aplicar e Salvar Novo Cenário</span>
+                  <Check size={15} />
+                  <span>Aplicar no Cockpit p/ Análise</span>
                 </button>
               </div>
             </div>

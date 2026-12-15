@@ -420,6 +420,22 @@ export class BprService {
   }
 
   /**
+   * Formata datas ISO ("YYYY-MM-DD" ou "YYYY-MM-DDTHH:mm:ss...") para dd/mm/aaaa
+   * sem risco de deslocamento de fuso horário.
+   */
+  static formatDatePtBr(dateStr?: string | null, fallback = '—'): string {
+    const raw = String(dateStr || '').trim();
+    if (!raw) return fallback;
+    if (/^\d{2}\/\d{2}\/\d{4}$/.test(raw)) return raw;
+    const isoPart = raw.split('T')[0].split(' ')[0];
+    const parts = isoPart.split('-');
+    if (parts.length === 3 && parts[0].length === 4) {
+      return `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`;
+    }
+    return raw;
+  }
+
+  /**
    * Resolve de forma pura a chave visual do candidato (E | T | O_PJ | O_CLT) para filtros e badges,
    * mantendo retrocompatibilidade com snapshots congelados anteriores.
    */
@@ -728,12 +744,12 @@ export class BprService {
 
       if (!admittedBeforeOrAtCycleStart) {
         isEligible = false;
-        ineligibilityReasons.push(`Admissão em ${startDateStr || '—'} posterior ao início do ciclo (${config.periodStartDate})`);
+        ineligibilityReasons.push(`Admissão em ${this.formatDatePtBr(startDateStr)} posterior ao início do ciclo (${this.formatDatePtBr(config.periodStartDate)})`);
       }
 
       if (!activeThroughoutCycle) {
         isEligible = false;
-        ineligibilityReasons.push(`Desligamento em ${realResignationDateStr || '—'} antes do término do período eletivo (${config.periodEndDate})`);
+        ineligibilityReasons.push(`Desligamento em ${this.formatDatePtBr(realResignationDateStr)} antes do término do período eletivo (${this.formatDatePtBr(config.periodEndDate)})`);
       }
 
       // Tratamento de Inativos na data de pagamento
@@ -742,7 +758,7 @@ export class BprService {
           isExceptionApplied = true;
         } else {
           isEligible = false;
-          ineligibilityReasons.push(`Inativo na data de pagamento (${config.paymentDate})`);
+          ineligibilityReasons.push(`Inativo na data de pagamento (${this.formatDatePtBr(config.paymentDate)})`);
         }
       }
 
@@ -2211,10 +2227,20 @@ export class BprService {
 
     const normalizedFunding = (fundingSource as string) === 'OCLT' ? 'O' : fundingSource;
     const isSpecificLayer = normalizedFunding === 'E' || normalizedFunding === 'T' || normalizedFunding === 'O';
+    const selectedSourceLayers: BprCamada[] = (['E', 'T', 'O'] as BprCamada[]).filter(k =>
+      (targetGroup?.fundingSourceLayers && targetGroup.fundingSourceLayers.length > 0
+        ? targetGroup.fundingSourceLayers
+        : ['E', 'T']
+      ).includes(k)
+    );
+    const isSelectedLayersSource = normalizedFunding === 'selected_layers';
     const layerBeforeAmount = isSpecificLayer
       ? beforeSummary.layers[normalizedFunding].totalLayerAmount
-      : beforeSummary.totalPoolAmount;
-    const hasFundingOverflow = isSpecificLayer && targetPoolNeeded > layerBeforeAmount + 0.005;
+      : isSelectedLayersSource
+        ? round2(selectedSourceLayers.reduce((s, k) => s + beforeSummary.layers[k].totalLayerAmount, 0))
+        : beforeSummary.totalPoolAmount;
+    const hasFundingOverflow =
+      (isSpecificLayer || isSelectedLayersSource) && targetPoolNeeded > layerBeforeAmount + 0.005;
     const overflowAmount = hasFundingOverflow ? round2(targetPoolNeeded - layerBeforeAmount) : 0;
 
     return {
@@ -3760,5 +3786,85 @@ export class BprService {
     }
 
     return badges;
+  }
+
+  /**
+   * Distribui de forma pura e conservadora ao centavo um Montante Específico (R$)
+   * igualmente como adicional individual entre os favorecidos selecionados.
+   */
+  static buildSpecificAmountAdditionalDistribution(
+    candidates: BprCandidateResult[],
+    targetEmployeeIds: string[],
+    totalAmount: number,
+    options?: { reason?: string; includeIneligible?: boolean }
+  ): {
+    additionalAmountsPatch: Record<string, number>;
+    additionalReasonsPatch: Record<string, string>;
+    appliedIds: string[];
+    ignoredIds: string[];
+    perPersonAmount: number;
+    totalAllocated: number;
+  } {
+    const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
+    const cleanTotal = round2(Math.max(0, Number(totalAmount || 0)));
+    const candidateMap = new Map<string, BprCandidateResult>();
+    candidates.forEach(c => candidateMap.set(c.employeeId, c));
+
+    const uniqueIds = Array.from(new Set(targetEmployeeIds.map(id => String(id || '').trim()).filter(Boolean)));
+    const appliedIds: string[] = [];
+    const ignoredIds: string[] = [];
+
+    uniqueIds.forEach(id => {
+      const cand = candidateMap.get(id);
+      if (!cand) {
+        ignoredIds.push(id);
+        return;
+      }
+      if (!options?.includeIneligible && !cand.isEligible) {
+        ignoredIds.push(id);
+        return;
+      }
+      appliedIds.push(id);
+    });
+
+    if (cleanTotal <= 0 || appliedIds.length === 0) {
+      return {
+        additionalAmountsPatch: {},
+        additionalReasonsPatch: {},
+        appliedIds: [],
+        ignoredIds: uniqueIds,
+        perPersonAmount: 0,
+        totalAllocated: 0,
+      };
+    }
+
+    const totalCents = Math.round(cleanTotal * 100);
+    const count = appliedIds.length;
+    const baseCents = Math.floor(totalCents / count);
+    const remainderCents = totalCents - baseCents * count;
+    const cleanReason = String(options?.reason || '').trim().slice(0, 120);
+
+    const additionalAmountsPatch: Record<string, number> = {};
+    const additionalReasonsPatch: Record<string, string> = {};
+    let allocatedSum = 0;
+
+    appliedIds.forEach((id, idx) => {
+      const cents = baseCents + (idx < remainderCents ? 1 : 0);
+      const val = Number((cents / 100).toFixed(2));
+      additionalAmountsPatch[id] = val;
+      allocatedSum = round2(allocatedSum + val);
+      if (cleanReason) {
+        additionalReasonsPatch[id] = cleanReason;
+      }
+    });
+
+    return {
+      additionalAmountsPatch,
+      additionalReasonsPatch,
+      appliedIds,
+      ignoredIds,
+      perPersonAmount: Number((baseCents / 100).toFixed(2)),
+      totalAllocated: allocatedSum,
+    };
   }
 }

@@ -35,8 +35,8 @@ export function isoToCol(iso: string): string {
 export function addMonthsIso(iso: string, n: number): string {
   const partes = iso.split('-');
   if (partes.length < 2) return iso;
-  let ano = parseInt(partes[0]);
-  let mes = parseInt(partes[1]);
+  const ano = parseInt(partes[0]);
+  const mes = parseInt(partes[1]);
   if (isNaN(ano) || isNaN(mes)) return iso;
 
   // Converter para base zero, adicionar n meses e reconverter
@@ -99,4 +99,20 @@ export function sortColList(cols: string[]): string[] {
     const isoB = colToIso(b);
     return isoA.localeCompare(isoB);
   });
+}
+
+/**
+ * Formata datas ISO ("YYYY-MM-DD" ou "YYYY-MM-DDTHH:mm:ss...") para o padrão brasileiro dd/mm/aaaa
+ * sem deslocamento de fuso horário.
+ */
+export function formatDatePtBr(dateStr?: string | null, fallback = '—'): string {
+  const raw = String(dateStr || '').trim();
+  if (!raw) return fallback;
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(raw)) return raw;
+  const isoPart = raw.split('T')[0].split(' ')[0];
+  const parts = isoPart.split('-');
+  if (parts.length === 3 && parts[0].length === 4) {
+    return `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`;
+  }
+  return raw;
 }
