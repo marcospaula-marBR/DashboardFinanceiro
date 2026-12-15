@@ -125,7 +125,7 @@ const baseRows = [
     id: 'row-2',
     name: 'Maria Oliveira',
     location: 'Matriz Salvador',
-    employeeType: 'PJ',
+    employeeType: 'CLT',
     valorBruto: 5000,
     valorLiquido: 5000,
     valorBonus: 1000,
@@ -363,4 +363,22 @@ assert.strictEqual(
 );
 console.log('   OK!');
 
-console.log('\n🎉 TODOS OS 10 BLOCOS DO EXPORTADOR PDF DE TERCEIRIZAÇÃO PASSARAM COM SUCESSO!');
+// 11. Bloqueio estrito de qualquer registro PJ/MEI nos relatórios PDF de Terceirização
+console.log('11. Validando bloqueio estrito de registros PJ/MEI no PDF...');
+const mixedWithPj = [
+  ...baseRows,
+  makeRow({ id: 'pj-blocked-1', name: 'Empresa Alpha LTDA', employeeType: 'PJ', valorBruto: 9000, valorLiquido: 9000 }),
+  makeRow({ id: 'pj-blocked-2', name: 'Prestador MEI', employeeType: 'MEI', valorBruto: 3500, valorLiquido: 3500 }),
+];
+const pjBlockedPrep = prepareOutsourcingPdfData(
+  { ...baseDataset, allRows: mixedWithPj },
+  {},
+  { competencia: '2026-12' }
+);
+assert.strictEqual(pjBlockedPrep.filteredRows.length, 4);
+assert.strictEqual(pjBlockedPrep.allRowsCount, 4);
+assert.strictEqual(pjBlockedPrep.subtotal, 11200);
+assert.ok(!pjBlockedPrep.filteredRows.some(r => r.id.startsWith('pj-blocked-')), 'Linhas PJ/MEI não podem aparecer no PDF');
+console.log('   OK!');
+
+console.log('\n🎉 TODOS OS 11 BLOCOS DO EXPORTADOR PDF DE TERCEIRIZAÇÃO PASSARAM COM SUCESSO!');

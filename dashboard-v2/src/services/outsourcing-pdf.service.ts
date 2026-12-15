@@ -5,7 +5,7 @@ import type {
   EmployeeType,
   OutsourcingRow,
   RepassLine,
-} from './outsourcing-audit.service';
+} from '@/types/outsourcing';
 
 export interface OutsourcingPdfFilterOptions {
   selectedLocations?: string[];
@@ -105,10 +105,21 @@ const STANDARD_COLUMN_DEFS: OutsourcingPdfColumnDef[] = [
 
 const EMPLOYEE_TYPE_LABELS: Record<EmployeeType, string> = {
   CLT: 'CLT',
-  PJ: 'PJ/MEI',
-  Estagio: 'Estágio',
+  Estagio: 'Estágio (Legado)',
   Outro: 'Outro',
 };
+
+function isForbiddenPjType(employeeType: unknown): boolean {
+  const norm = normalizeText(String(employeeType ?? ''));
+  if (!norm) return false;
+  return (
+    norm === 'pj' ||
+    norm === 'mei' ||
+    /(^|[^a-z0-9])pj([^a-z0-9]|$)/.test(norm) ||
+    /(^|[^a-z0-9])mei([^a-z0-9]|$)/.test(norm) ||
+    norm.includes('prestador')
+  );
+}
 
 function safeNum(val: unknown): number {
   const n = Number(val);
@@ -217,6 +228,7 @@ export function filterOutsourcingRowsForReport(
   return safeRows
     .filter(row => {
       if (!row) return false;
+      if (isForbiddenPjType(row.employeeType)) return false;
       if (selectedIdSet && !selectedIdSet.has(row.id)) return false;
 
       if (selectedLocationsNorm.length > 0) {
@@ -275,7 +287,9 @@ export function prepareOutsourcingPdfData(
   filters?: OutsourcingPdfFilterOptions,
   options?: Partial<OutsourcingPdfReportOptions>
 ): OutsourcingPdfPreparedData {
-  const allRows = Array.isArray(dataset?.allRows) ? dataset.allRows : [];
+  const allRows = (Array.isArray(dataset?.allRows) ? dataset.allRows : []).filter(
+    row => row && !isForbiddenPjType(row.employeeType)
+  );
   const customColumns = Array.isArray(dataset?.customColumns) ? dataset.customColumns : [];
   const repassLines = Array.isArray(dataset?.repassLines) ? dataset.repassLines : [];
   const filteredRows = filterOutsourcingRowsForReport(allRows, filters);

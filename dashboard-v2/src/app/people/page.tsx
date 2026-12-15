@@ -15,7 +15,6 @@ import { ClearCostHistoryModal } from "@/components/people/ClearCostHistoryModal
 import { CltImportAuditModal } from "@/components/people/CltImportAuditModal";
 import { PjImportAuditModal } from "@/components/people/PjImportAuditModal";
 import { BatchReplicateCostsModal } from "@/components/people/BatchReplicateCostsModal";
-import { OutsourcingCockpitModal } from "@/components/people/OutsourcingCockpitModal";
 import { BprCockpitModal } from "@/components/people/BprCockpitModal";
 import { CompetenciasCostsListModal } from "@/components/people/CompetenciasCostsListModal";
 import { ProfileExportModal } from "@/components/people/ProfileExportModal";
@@ -136,7 +135,6 @@ export default function PeoplePage() {
   const [isCltImportModalOpen, setIsCltImportModalOpen] = useState(false);
   const [isPjImportModalOpen, setIsPjImportModalOpen] = useState(false);
   const [isBatchReplicateModalOpen, setIsBatchReplicateModalOpen] = useState(false);
-  const [isOutsourcingModalOpen, setIsOutsourcingModalOpen] = useState(false);
   const [isBprModalOpen, setIsBprModalOpen] = useState(false);
   const [isCompetenciasCostsModalOpen, setIsCompetenciasCostsModalOpen] = useState(false);
   const [compListSearch, setCompListSearch] = useState<string>('');
@@ -1599,15 +1597,24 @@ export default function PeoplePage() {
               <MapPin size={14} /> Postos &amp; Rotas
             </button>
 
-            {/* Redirect button to the separate Consignado Loans Page (somente RH CLT) */}
+            {/* Redirect button to the separate Consignado Loans Page & Standalone Terceirização CLT Page (somente RH CLT) */}
             {activeScope === 'rh_clt' && (
-              <Link
-                href="/emprestimos"
-                className="flex items-center gap-1.5 px-4 py-2 border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase"
-                title="Ir para a página de Empréstimos Consignados"
-              >
-                <HandCoins size={14} /> Empréstimos
-              </Link>
+              <>
+                <Link
+                  href="/emprestimos"
+                  className="flex items-center gap-1.5 px-4 py-2 border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase"
+                  title="Ir para a página de Empréstimos Consignados"
+                >
+                  <HandCoins size={14} /> Empréstimos
+                </Link>
+                <Link
+                  href="/terceirizacao"
+                  className="flex items-center gap-1.5 px-4 py-2 border border-slate-300 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase shadow-md"
+                  title="Ir para o módulo independente de Terceirização (Exclusivo CLT)"
+                >
+                  <Building2 size={15} /> Terceirização
+                </Link>
+              </>
             )}
 
             {/* Botão Exportar Lote PDF */}
@@ -1618,17 +1625,6 @@ export default function PeoplePage() {
             >
               <FileText size={15} /> Gerar Relatórios
             </button>
-
-            {/* BOTÃO ATALHO: TERCEIRIZAÇÃO (somente Jurídico PJ) */}
-            {activeScope === 'juridico_pj' && (
-              <button
-                onClick={() => setIsOutsourcingModalOpen(true)}
-                className="flex items-center gap-1.5 px-4 py-2 border border-slate-300 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-black transition-all active:scale-95 shrink-0 uppercase shadow-md"
-                title="Gestão & Apuração de Terceirização (Custos, Empréstimos e Repasses)"
-              >
-                <Building2 size={15} /> Terceirização
-              </button>
-            )}
 
             {/* BOTÃO ATALHO: BPR (BÔNUS POR PARTICIPAÇÃO NOS RESULTADOS) */}
             <button
@@ -2948,12 +2944,6 @@ export default function PeoplePage() {
         onSuccess={() => {
           fetchData();
         }}
-      />
-
-      <OutsourcingCockpitModal
-        isOpen={isOutsourcingModalOpen}
-        onClose={() => setIsOutsourcingModalOpen(false)}
-        isTestMode={isTestMode}
       />
 
       <BprCockpitModal

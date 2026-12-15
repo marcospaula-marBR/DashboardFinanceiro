@@ -1,8 +1,9 @@
 import * as XLSX from 'xlsx';
-import { OutsourcingRow, EmployeeType } from '@/components/people/OutsourcingCockpitModal';
+import type { OutsourcingRow, EmployeeType } from '@/types/outsourcing';
 
 export interface OutsourcingParseResult {
   rows: OutsourcingRow[];
+  blockedPjNames: string[];
   detectedTaxRate?: number;
   detectedAdminFeeRate?: number;
   competencia?: string;
@@ -13,7 +14,7 @@ export interface OutsourcingParseResult {
 /**
  * Converte qualquer valor em número (limpa 'R$', espaços, formatações brasileiras e nulos)
  */
-export function cleanNumeric(val: any): number {
+export function cleanNumeric(val: unknown): number {
   if (val === null || val === undefined) return 0;
   if (typeof val === 'number') return isNaN(val) ? 0 : val;
 
@@ -39,19 +40,43 @@ export function cleanNumeric(val: any): number {
 }
 
 /**
- * Normaliza o tipo de vínculo (CLT, PJ, Estágio, Outro)
+ * Verifica se o tipo/vínculo informado na planilha pertence a PJ/MEI (proibido na Terceirização).
  */
-export function parseEmployeeType(val: any): EmployeeType {
+export function isForbiddenPjLinkText(val: unknown): boolean {
+  if (!val) return false;
+  const s = String(val)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+  if (!s) return false;
+  return (
+    s === 'pj' ||
+    s === 'mei' ||
+    /(^|[^a-z0-9])pj([^a-z0-9]|$)/.test(s) ||
+    /(^|[^a-z0-9])mei([^a-z0-9]|$)/.test(s) ||
+    s.includes('prestador') ||
+    s.includes('cnpj') ||
+    s.includes('ltda') ||
+    s.includes('eireli') ||
+    s.includes('simples nacional') ||
+    s.includes('lucro presumido') ||
+    s.includes('lucro real')
+  );
+}
+
+/**
+ * Normaliza o tipo de vínculo para a Terceirização (exclusivamente CLT; rejeita PJ/MEI).
+ */
+export function parseEmployeeType(val: unknown): EmployeeType {
   if (!val) return 'CLT';
-  const s = String(val).trim().toLowerCase();
-  if (s.includes('pj') || s.includes('mei') || s.includes('prestador') || s.includes('serviço') || s.includes('servico')) {
-    return 'PJ';
-  }
-  if (s.includes('estag') || s.includes('estág')) {
+  const s = String(val)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+  if (s.includes('estag')) {
     return 'Estagio';
-  }
-  if (s.includes('clt') || s.includes('celetista')) {
-    return 'CLT';
   }
   return 'CLT';
 }
@@ -70,7 +95,7 @@ export function parseOutsourcingFile(fileData: ArrayBuffer | Uint8Array | string
   }
 
   const worksheet = workbook.Sheets[firstSheetName];
-  const rawRows: any[][] = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: null });
+  const rawRows = XLSX.utils.sheet_to_json<unknown[]>(worksheet, { header: 1, defval: null });
 
   let headerRowIndex = -1;
   let detectedTaxRate: number | undefined = undefined;
@@ -139,6 +164,7 @@ export function parseOutsourcingFile(fileData: ArrayBuffer | Uint8Array | string
   const colIdxOutros = findColIndex('outros', 'incentivos');
 
   const parsedRows: OutsourcingRow[] = [];
+  const blockedPjNames: string[] = [];
 
   // 2. Processar as linhas de dados (após o cabeçalho)
   for (let i = headerRowIndex + 1; i < rawRows.length; i++) {
@@ -170,6 +196,11 @@ export function parseOutsourcingFile(fileData: ArrayBuffer | Uint8Array | string
     }
 
     const rawTipo = colIdxTipo !== -1 ? row[colIdxTipo] : (typeof row[0] === 'string' ? row[0] : null);
+    if (isForbiddenPjLinkText(rawTipo)) {
+      blockedPjNames.push(nomeStr);
+      warnings.push(`Registro "${nomeStr}" bloqueado (${String(rawTipo).trim()}): Terceirização aceita exclusivamente CLT.`);
+      continue;
+    }
     const rawLocal = colIdxLocal !== -1 ? row[colIdxLocal] : (typeof row[2] === 'string' ? row[2] : 'Matriz');
 
     const empType = parseEmployeeType(rawTipo);
@@ -231,6 +262,7 @@ export function parseOutsourcingFile(fileData: ArrayBuffer | Uint8Array | string
 
   return {
     rows: parsedRows,
+    blockedPjNames,
     detectedTaxRate,
     totalParsed: parsedRows.length,
     warnings
@@ -238,11 +270,11 @@ export function parseOutsourcingFile(fileData: ArrayBuffer | Uint8Array | string
 }
 
 /**
- * Gera e faz o download de uma planilha modelo (.xlsx) para preenchimento de terceirização
+ * Gera e faz o download de uma planilha modelo (.xlsx) exclusiva CLT para preenchimento de terceirização
  */
-export function exportOutsourcingTemplate() {
+export function buildOutsourcingTemplateWorkbook(): XLSX.WorkBook {
   const headers = [
-    'Tipo (CLT/PJ/Estágio)',
+    'Tipo (CLT)',
     'Colaborador',
     'Localidade / Centro de Custo',
     'Valor Bruto (R$)',
@@ -264,7 +296,7 @@ export function exportOutsourcingTemplate() {
   const sampleRows = [
     [
       'CLT',
-      'Exemplo Colaborador Celetista',
+      'Exemplo Colaborador Celetista 1',
       'Santos',
       3037.67,
       1104.01,
@@ -282,38 +314,19 @@ export function exportOutsourcingTemplate() {
       0
     ],
     [
-      'PJ',
-      'Exemplo Prestador PJ',
-      'Mar Brasil',
-      5000.00,
-      0,
-      5000.00,
-      0,
-      500.00,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0
-    ],
-    [
-      'Estágio',
-      'Exemplo Estagiário',
+      'CLT',
+      'Exemplo Colaborador Celetista 2',
       'Bertioga',
-      1500.00,
-      0,
-      1500.00,
-      0,
-      0,
+      2450.00,
+      198.00,
+      2252.00,
       0,
       250.00,
+      420.00,
+      220.00,
       14.96,
-      0,
-      0,
+      196.00,
+      210.50,
       0,
       0,
       0,
@@ -324,7 +337,7 @@ export function exportOutsourcingTemplate() {
   const ws = XLSX.utils.aoa_to_sheet([headers, ...sampleRows]);
 
   ws['!cols'] = [
-    { wch: 22 },
+    { wch: 16 },
     { wch: 30 },
     { wch: 28 },
     { wch: 18 },
@@ -345,6 +358,10 @@ export function exportOutsourcingTemplate() {
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Terceirizacao');
+  return wb;
+}
 
+export function exportOutsourcingTemplate() {
+  const wb = buildOutsourcingTemplateWorkbook();
   XLSX.writeFile(wb, 'Modelo_Importacao_Terceirizacao.xlsx');
 }

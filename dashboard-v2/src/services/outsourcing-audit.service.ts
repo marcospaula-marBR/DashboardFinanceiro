@@ -1,116 +1,29 @@
 import { supabase } from '@/lib/supabase';
+import type {
+  CustomColumn,
+  EmployeeType,
+  OutsourcingRow,
+  RepassLine,
+  OutsourcingAuditAction,
+  OutsourcingAuditActor,
+  OutsourcingAuditMetrics,
+  OutsourcingAuditLogEntry,
+  OutsourcingCompetenceConfig,
+  OutsourcingSnapshot,
+} from '@/types/outsourcing';
 
-export interface CustomColumn {
-  id: string;
-  label: string;
-}
-
-export type EmployeeType = 'CLT' | 'PJ' | 'Estagio' | 'Outro';
-
-export interface OutsourcingRow {
-  id: string;
-  employeeId?: string;
-  name: string;
-  location: string;
-  employeeType: EmployeeType;
-  isManual: boolean;
-  valorBruto: number;
-  valorDesconto: number;
-  valorLiquido: number;
-  valorBonus: number;
-  valorComissao: number;
-  valorAjudaCusto: number;
-  valorVR: number;
-  valorVT: number;
-  valorSeguro: number;
-  valorFGTS: number;
-  valorGPS: number;
-  valorDecTerceiro: number;
-  valorFerias: number;
-  valorOutros: number;
-  valorEmprestimo: number;
-  customValues: Record<string, number>;
-}
-
-export interface RepassLine {
-  id: string;
-  date: string;
-  bank: string;
-  amount: number;
-  notes: string;
-}
-
-export type OutsourcingAuditAction =
-  | 'SAVE'
-  | 'IMPORT_PDF'
-  | 'IMPORT_XLSX'
-  | 'OVERWRITE_DETECTED'
-  | 'RESTORE_SNAPSHOT'
-  | 'RESET';
-
-export interface OutsourcingAuditActor {
-  userId: string | null;
-  userName: string;
-  userEmail: string | null;
-  role: string;
-  organizationId: string | null;
-  source?: 'supabase_auth' | 'operator_override' | 'system_fallback';
-}
-
-export interface OutsourcingAuditMetrics {
-  rowsCount: number;
-  valorBruto: number;
-  valorDesconto: number;
-  valorLiquido: number;
-  valorVR: number;
-  valorVT: number;
-  valorFGTS: number;
-  valorGPS: number;
-  subtotal: number;
-  taxRate: number;
-  calculatedTax: number;
-  calculatedAdminFee: number;
-  totalApuradoBruto: number;
-  repassCount: number;
-  totalRepassado: number;
-}
-
-export interface OutsourcingAuditLogEntry {
-  id: string;
-  timestamp: string;
-  competencia: string;
-  action: OutsourcingAuditAction;
-  summary: string;
-  details?: string;
-  metrics?: OutsourcingAuditMetrics;
-  oldMetrics?: OutsourcingAuditMetrics | null;
-  actor?: OutsourcingAuditActor;
-}
-
-export interface OutsourcingCompetenceConfig {
-  taxInputMode: 'rate' | 'amount';
-  taxRate: number;
-  taxFixedAmount: number;
-  adminFeeMode: 'rate' | 'amount';
-  adminFeeRate: number;
-  adminFeeFixedAmount: number;
-  repassLines: RepassLine[];
-  customColumns: CustomColumn[];
-  rows: OutsourcingRow[];
-  saved_at?: string;
-  is_test?: boolean;
-}
-
-export interface OutsourcingSnapshot {
-  id: string;
-  competencia: string;
-  created_at: string;
-  label: string;
-  reason: string;
-  metrics: OutsourcingAuditMetrics;
-  data: OutsourcingCompetenceConfig;
-  actor?: OutsourcingAuditActor;
-}
+export type {
+  CustomColumn,
+  EmployeeType,
+  OutsourcingRow,
+  RepassLine,
+  OutsourcingAuditAction,
+  OutsourcingAuditActor,
+  OutsourcingAuditMetrics,
+  OutsourcingAuditLogEntry,
+  OutsourcingCompetenceConfig,
+  OutsourcingSnapshot,
+};
 
 interface GlobalConfigRecord {
   id: string;

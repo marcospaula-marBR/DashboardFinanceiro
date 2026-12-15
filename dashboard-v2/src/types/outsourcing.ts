@@ -1,0 +1,164 @@
+export interface CustomColumn {
+  id: string;
+  label: string;
+}
+
+export type OutsourcingEmployeeType = 'CLT';
+export type EmployeeType = 'CLT' | 'Estagio' | 'Outro';
+
+export interface OutsourcingRow {
+  id: string;
+  employeeId?: string;
+  name: string;
+  location: string;
+  employeeType: EmployeeType;
+  isManual: boolean;
+  valorBruto: number;
+  valorDesconto: number;
+  valorLiquido: number;
+  valorBonus: number;
+  valorComissao: number;
+  valorAjudaCusto: number;
+  valorVR: number;
+  valorVT: number;
+  valorSeguro: number;
+  valorFGTS: number;
+  valorGPS: number;
+  valorDecTerceiro: number;
+  valorFerias: number;
+  valorOutros: number;
+  valorEmprestimo: number;
+  customValues: Record<string, number>;
+}
+
+export interface RepassLine {
+  id: string;
+  date: string;
+  bank: string;
+  amount: number;
+  notes: string;
+}
+
+export type OutsourcingAuditAction =
+  | 'SAVE'
+  | 'IMPORT_PDF'
+  | 'IMPORT_XLSX'
+  | 'OVERWRITE_DETECTED'
+  | 'RESTORE_SNAPSHOT'
+  | 'RESET'
+  | 'SYNC_PEOPLE';
+
+export interface OutsourcingAuditActor {
+  userId: string | null;
+  userName: string;
+  userEmail: string | null;
+  role: string;
+  organizationId: string | null;
+  source?: 'supabase_auth' | 'operator_override' | 'system_fallback';
+}
+
+export interface OutsourcingAuditMetrics {
+  rowsCount: number;
+  valorBruto: number;
+  valorDesconto: number;
+  valorLiquido: number;
+  valorVR: number;
+  valorVT: number;
+  valorFGTS: number;
+  valorGPS: number;
+  subtotal: number;
+  taxRate: number;
+  calculatedTax: number;
+  calculatedAdminFee: number;
+  totalApuradoBruto: number;
+  repassCount: number;
+  totalRepassado: number;
+}
+
+export interface OutsourcingAuditLogEntry {
+  id: string;
+  timestamp: string;
+  competencia: string;
+  action: OutsourcingAuditAction;
+  summary: string;
+  details?: string;
+  metrics?: OutsourcingAuditMetrics;
+  oldMetrics?: OutsourcingAuditMetrics | null;
+  actor?: OutsourcingAuditActor;
+}
+
+export interface OutsourcingCompetenceConfig {
+  taxInputMode: 'rate' | 'amount';
+  taxRate: number;
+  taxFixedAmount: number;
+  adminFeeMode: 'rate' | 'amount';
+  adminFeeRate: number;
+  adminFeeFixedAmount: number;
+  repassLines: RepassLine[];
+  customColumns: CustomColumn[];
+  rows: OutsourcingRow[];
+  saved_at?: string;
+  last_people_sync_at?: string | null;
+  is_test?: boolean;
+}
+
+export interface OutsourcingSnapshot {
+  id: string;
+  competencia: string;
+  created_at: string;
+  label: string;
+  reason: string;
+  metrics: OutsourcingAuditMetrics;
+  data: OutsourcingCompetenceConfig;
+  actor?: OutsourcingAuditActor;
+}
+
+export interface OutsourcingBlockedRowInfo {
+  name: string;
+  reason: string;
+}
+
+export interface OutsourcingSanitizeResult {
+  validRows: OutsourcingRow[];
+  blockedPjRows: OutsourcingBlockedRowInfo[];
+}
+
+export interface OutsourcingPeopleMonthlyCostPayload {
+  employee_id: string;
+  competencia: string;
+  valor_fixo: number;
+  valor_bonus: number;
+  valor_comissao: number;
+  valor_ajuda_custo: number;
+  valor_incentivos: number;
+  valor_liquido: number;
+  verbas_adicionais: {
+    valor_bruto: number;
+    valor_desconto: number;
+    valor_liquido: number;
+    valor_vr: number;
+    valor_vt: number;
+    valor_seguro: number;
+    valor_fgts: number;
+    valor_gps: number;
+    valor_dec_terceiro: number;
+    valor_ferias: number;
+    custom_values: Record<string, number>;
+  };
+  vinculo_tipo: 'CLT';
+}
+
+export interface OutsourcingPeopleSyncPayloadResult {
+  payloads: OutsourcingPeopleMonthlyCostPayload[];
+  unlinkedManualNames: string[];
+  blockedPjNames: string[];
+}
+
+export interface OutsourcingPeopleSyncResult {
+  syncedCount: number;
+  updatedCount: number;
+  insertedCount: number;
+  unlinkedManualNames: string[];
+  blockedPjNames: string[];
+  syncedAt: string;
+}
