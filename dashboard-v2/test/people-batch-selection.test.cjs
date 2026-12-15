@@ -32,6 +32,12 @@ function transpileIntoMod(filePath, customRequire) {
       Object,
       parseInt,
       Boolean,
+      Uint8Array,
+      Uint32Array,
+      DataView,
+      ArrayBuffer,
+      TextEncoder,
+      TextDecoder,
     },
     { filename: filePath }
   );
@@ -42,6 +48,9 @@ function loadBatchSelectionService() {
   const textSearchExports = transpileIntoMod(
     path.resolve(__dirname, '../src/lib/text-search.ts')
   );
+  const zipBuilderExports = transpileIntoMod(
+    path.resolve(__dirname, '../src/lib/zip-builder.ts')
+  );
   const milestonesExports = transpileIntoMod(
     path.resolve(__dirname, '../src/services/people-history-milestones.service.ts')
   );
@@ -49,6 +58,7 @@ function loadBatchSelectionService() {
     path.resolve(__dirname, '../src/services/people-profile-pdf.service.ts'),
     (specifier) => {
       if (specifier === './people-history-milestones.service') return milestonesExports;
+      if (specifier === '@/lib/zip-builder') return zipBuilderExports;
       return require(specifier);
     }
   );

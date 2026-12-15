@@ -31,8 +31,26 @@ function loadProfilePdfService() {
     Object,
     parseInt,
     Boolean,
+    Uint8Array,
+    Uint32Array,
+    DataView,
+    ArrayBuffer,
+    TextEncoder,
+    TextDecoder,
   });
   vm.runInNewContext(milestonesTranspiled.outputText, baseSandbox(milestonesMod), { filename: milestonesPath });
+
+  const zipPath = path.resolve(__dirname, '../src/lib/zip-builder.ts');
+  const zipSrc = fs.readFileSync(zipPath, 'utf8');
+  const zipTranspiled = ts.transpileModule(zipSrc, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      esModuleInterop: true,
+    },
+  });
+  const zipMod = { exports: {} };
+  vm.runInNewContext(zipTranspiled.outputText, baseSandbox(zipMod), { filename: zipPath });
 
   const filePath = path.resolve(__dirname, '../src/services/people-profile-pdf.service.ts');
   const source = fs.readFileSync(filePath, 'utf8');
@@ -48,6 +66,9 @@ function loadProfilePdfService() {
   const localRequire = (specifier) => {
     if (specifier === './people-history-milestones.service') {
       return milestonesMod.exports;
+    }
+    if (specifier === '@/lib/zip-builder') {
+      return zipMod.exports;
     }
     return require(specifier);
   };
@@ -68,6 +89,8 @@ const {
   renderProfilesVectorPdf,
   exportBatchProfilesConsolidatedPdf,
   exportBatchProfilesIndividualPdfs,
+  buildBatchProfilesZipArchive,
+  exportBatchProfilesZip,
 } = svc;
 
 console.log('=== TESTES UNITÁRIOS: PEOPLE PDF PJ (RAZÃO SOCIAL, SEM FOTO, RESPONSÁVEL LEGAL) ===\n');
@@ -697,6 +720,14 @@ const createMockJsPdfRecorder = () => {
     save(filename) {
       savedFiles.push(filename);
     }
+    output(type) {
+      if (type === 'arraybuffer') {
+        const str = `%PDF-1.4\n${this.texts.join('|')}\n%%EOF`;
+        const bytes = new TextEncoder().encode(str);
+        return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      }
+      return '';
+    }
   }
   const createdDocs = [];
   class TrackedMockJsPdf extends MockJsPdf {
@@ -791,7 +822,63 @@ const createMockJsPdfRecorder = () => {
   ]);
 
   console.log('✓ 11. Filenames seguros e exportadores vetoriais (consolidado + individuais com progresso) validados');
-  console.log('\nTodos os 11 blocos de teste People Profile PDF passaram com sucesso!');
+
+  // 12. Empacotamento ZIP único com fichas individuais, deduplicação de nomes e blindagem PJ
+  const zipProgress = [];
+  const downloadedZips = [];
+  const zipParams = {
+    employees: [samplePjMei, sampleClt, samplePjMei],
+    allMonthlyCosts: costsWithMilestones,
+    options: {
+      includePersonal: true,
+      includeContractual: true,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: true,
+      includeTrajectory: false,
+      includeCostsHistory: false,
+      includeCostsChart: false,
+    },
+    generatedAt: new Date('2026-12-15T12:00:00Z'),
+  };
+
+  const archive = await buildBatchProfilesZipArchive(
+    zipParams,
+    (p) => zipProgress.push(p),
+    { jsPdfCtor: rec.TrackedMockJsPdf, autoTableFn: rec.mockAutoTable }
+  );
+  assert.strictEqual(archive.filename, 'Fichas_Cadastrais_Lote_3_2026-12-15.zip');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(archive.entryFilenames)), [
+    'Ficha_55_123_456_OLIVEIRA_TECH_SERVICOS.pdf',
+    'Ficha_Bruno_Viana_de_Sousa.pdf',
+    'Ficha_55_123_456_OLIVEIRA_TECH_SERVICOS_2.pdf',
+  ]);
+  assert.strictEqual(zipProgress.length, 3);
+  assert.strictEqual(zipProgress[0].label, '55.123.456 OLIVEIRA TECH SERVICOS');
+  assert.strictEqual(zipProgress[1].label, 'Bruno Viana de Sousa');
+
+  const zipBuf = Buffer.from(archive.bytes);
+  assert.strictEqual(zipBuf.readUInt32LE(0), 0x04034b50, 'ZIP gerado deve iniciar com assinatura PKZIP Local Header');
+  const eocdOffset = zipBuf.length - 22;
+  assert.strictEqual(zipBuf.readUInt32LE(eocdOffset), 0x06054b50, 'ZIP gerado deve terminar com assinatura EOCD');
+  assert.strictEqual(zipBuf.readUInt16LE(eocdOffset + 10), 3, 'EOCD deve registrar exatamente 3 PDFs no pacote');
+
+  const exportResult = await exportBatchProfilesZip(
+    zipParams,
+    undefined,
+    {
+      jsPdfCtor: rec.TrackedMockJsPdf,
+      autoTableFn: rec.mockAutoTable,
+      downloadZipFn: (bytes, name) => downloadedZips.push({ bytes, name }),
+    }
+  );
+  assert.strictEqual(exportResult.filename, 'Fichas_Cadastrais_Lote_3_2026-12-15.zip');
+  assert.strictEqual(exportResult.count, 3);
+  assert.strictEqual(downloadedZips.length, 1);
+  assert.strictEqual(downloadedZips[0].name, 'Fichas_Cadastrais_Lote_3_2026-12-15.zip');
+
+  console.log('✓ 12. Empacotamento ZIP único com fichas PDF individuais, deduplicação e blindagem PJ validado');
+  console.log('\nTodos os 12 blocos de teste People Profile PDF passaram com sucesso!');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

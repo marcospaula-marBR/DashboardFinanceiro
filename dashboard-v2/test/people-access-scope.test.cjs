@@ -38,14 +38,22 @@ function loadTsModule(relPath, customRequireMap = {}) {
     Object,
     parseInt,
     Boolean,
+    Uint8Array,
+    Uint32Array,
+    DataView,
+    ArrayBuffer,
+    TextEncoder,
+    TextDecoder,
   };
   vm.runInNewContext(transpiled.outputText, sandbox, { filename: filePath });
   return mod.exports;
 }
 
+const zipBuilderSvc = loadTsModule('../src/lib/zip-builder.ts');
 const milestonesSvc = loadTsModule('../src/services/people-history-milestones.service.ts');
 const pdfSvc = loadTsModule('../src/services/people-profile-pdf.service.ts', {
   './people-history-milestones.service': milestonesSvc,
+  '@/lib/zip-builder': zipBuilderSvc,
 });
 const accessSvc = loadTsModule('../src/services/people-access-scope.service.ts', {
   './people-profile-pdf.service': pdfSvc,

@@ -1,5 +1,11 @@
 import type { Employee, MonthlyCost } from '@/types/loans';
 import {
+  buildZipArchiveBytes,
+  deduplicateZipFilename,
+  triggerZipBrowserDownload,
+  type ZipEntryInput,
+} from '@/lib/zip-builder';
+import {
   buildCompetenciaMilestoneMap,
   formatHistoryEventDisplayType,
   hydrateHistoryRowFromDb,
@@ -156,6 +162,7 @@ export interface ProfileVectorJsPdfDoc {
   getNumberOfPages?: () => number;
   setPage?: (page: number) => void;
   save?: (filename: string) => void;
+  output?: (type: 'arraybuffer') => ArrayBuffer;
   internal: { pageSize: { getWidth(): number; getHeight(): number } };
   lastAutoTable?: { finalY: number };
 }
@@ -2440,6 +2447,7 @@ export function renderProfilesVectorPdf(
 export interface VectorPdfDeps {
   jsPdfCtor?: new (opts: { orientation: 'portrait' | 'landscape'; unit: 'mm'; format: 'a4' }) => ProfileVectorJsPdfDoc;
   autoTableFn?: ProfileVectorAutoTableFn;
+  downloadZipFn?: (zipBytes: Uint8Array, zipFilename: string) => void;
 }
 
 async function resolveVectorPdfDeps(deps?: VectorPdfDeps): Promise<{
@@ -2501,4 +2509,73 @@ export async function exportBatchProfilesIndividualPdfs(
       await new Promise((resolve) => setTimeout(resolve, 180));
     }
   }
+}
+
+/**
+ * Gera um arquivo `.zip` em memória contendo 1 PDF vetorial individual por colaborador selecionado,
+ * preservando blindagem jurídica PJ/MEI e unicidade dos nomes de arquivo dentro do pacote.
+ */
+export async function buildBatchProfilesZipArchive(
+  params: BatchProfilesFullPdfParams,
+  onProgress?: (progress: { current: number; total: number; label: string }) => void,
+  deps?: VectorPdfDeps
+): Promise<{ filename: string; bytes: Uint8Array; entryFilenames: string[] }> {
+  const { JsPdfCtor, autoTableFn } = await resolveVectorPdfDeps(deps);
+  const list = params.employees || [];
+  const total = list.length;
+  const now = params.generatedAt || new Date();
+  const usedNames = new Set<string>();
+  const entries: ZipEntryInput[] = [];
+  const entryFilenames: string[] = [];
+
+  for (let i = 0; i < total; i++) {
+    const emp = list[i];
+    const identity = resolveProfilePdfIdentity(emp);
+    onProgress?.({ current: i + 1, total, label: identity.headerTitle });
+
+    const doc = new JsPdfCtor({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+    renderProfilesVectorPdf(doc, autoTableFn, {
+      ...params,
+      employees: [emp],
+      generatedAt: now,
+    });
+
+    if (typeof doc.output !== 'function') {
+      throw new Error('Gerador PDF não suporta extração binária (output arraybuffer).');
+    }
+    const pdfBuffer = doc.output('arraybuffer');
+    const pdfBytes = new Uint8Array(pdfBuffer);
+    const uniqueFilename = deduplicateZipFilename(buildSafeProfilePdfFilename(emp, 'Ficha'), usedNames);
+
+    entries.push({
+      filename: uniqueFilename,
+      data: pdfBytes,
+      modifiedAt: now,
+    });
+    entryFilenames.push(uniqueFilename);
+
+    if (i < total - 1 && (i + 1) % 3 === 0 && typeof window !== 'undefined') {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  const bytes = buildZipArchiveBytes(entries);
+  const dateSuffix = now.toISOString().slice(0, 10);
+  const filename = `Fichas_Cadastrais_Lote_${total}_${dateSuffix}.zip`;
+
+  return { filename, bytes, entryFilenames };
+}
+
+/**
+ * Empacota e dispara o download único de um arquivo `.zip` contendo todas as fichas PDF individuais selecionadas.
+ */
+export async function exportBatchProfilesZip(
+  params: BatchProfilesFullPdfParams,
+  onProgress?: (progress: { current: number; total: number; label: string }) => void,
+  deps?: VectorPdfDeps
+): Promise<{ filename: string; count: number }> {
+  const archive = await buildBatchProfilesZipArchive(params, onProgress, deps);
+  const downloadFn = deps?.downloadZipFn || triggerZipBrowserDownload;
+  downloadFn(archive.bytes, archive.filename);
+  return { filename: archive.filename, count: archive.entryFilenames.length };
 }
