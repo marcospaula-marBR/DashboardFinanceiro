@@ -64,6 +64,9 @@ const reconciliationSvc = transpileAndRun('src/services/people-clt-reconciliatio
 const reportSvc = transpileAndRun('src/services/people-clt-divergence-report.service.ts', {
   '@/services/people-clt-reconciliation.service': reconciliationSvc,
 });
+const coverageSvc = transpileAndRun('src/services/people-clt-coverage-audit.service.ts', {
+  '@/types/loans': loansTypes,
+});
 
 const { buildPdfPageLayout, parseCltPdfPages } = batchParserSvc;
 const {
@@ -71,9 +74,11 @@ const {
   updateCellDecision,
   relinkReconciliationRow,
   buildNonDestructiveCommitAndDivergences,
+  computeReconciliationStats,
   HR_CATEGORY_LABELS,
 } = reconciliationSvc;
 const { generateDivergenceReportHtml, generateDivergenceReportCsv } = reportSvc;
+const { buildCltBenefitsCoverageMatrix, generateCoverageGapsCsv } = coverageSvc;
 
 console.log('=== TESTES UNITÁRIOS: AUDITORIA & CONCILIAÇÃO CLT MULTI-PDF ===\n');
 
@@ -399,4 +404,80 @@ const emptyPlan = buildCltReconciliationPlan({ entries: [], employees, existingC
 assert.strictEqual(emptyPlan.rows.length, 0);
 
 console.log('   OK!');
-console.log('\n✅ TODOS OS 12 CENÁRIOS DA AUDITORIA & CONCILIAÇÃO CLT MULTI-PDF PASSARAM COM SUCESSO!');
+
+// 13. Transição completa de decisões em conflito (PENDING_DIVERGENCE -> USE_NEW -> ADD_COMPLEMENT -> KEEP_CURRENT)
+console.log('13. Transição de decisões e estatísticas ao vivo ao clicar em Usar Novo / Somar / Manter Atual...');
+const baseStats = computeReconciliationStats([pakoRow]);
+assert.strictEqual(baseStats.pendingDivergenceCount, 2, 'Ambos conflitos de Pako iniciam como pendentes');
+assert.strictEqual(baseStats.approvedCellsCount, 0);
+
+const afterUseNew = updateCellDecision(pakoRow, 'VT', { decision: 'USE_NEW' });
+assert.strictEqual(afterUseNew.cells.VT.effectiveNewValue, 245);
+assert.strictEqual(computeReconciliationStats([afterUseNew]).approvedCellsCount, 1);
+assert.strictEqual(computeReconciliationStats([afterUseNew]).pendingDivergenceCount, 1);
+
+const afterSum = updateCellDecision(afterUseNew, 'VA_CESTA', { decision: 'ADD_COMPLEMENT' });
+assert.strictEqual(afterSum.cells.VA_CESTA.effectiveNewValue, 520, '200 atual + 320 novo = 520');
+assert.strictEqual(computeReconciliationStats([afterSum]).approvedCellsCount, 2);
+assert.strictEqual(computeReconciliationStats([afterSum]).pendingDivergenceCount, 0);
+
+const afterKeep = updateCellDecision(afterSum, 'VA_CESTA', { decision: 'KEEP_CURRENT' });
+assert.strictEqual(afterKeep.cells.VA_CESTA.effectiveNewValue, 200);
+assert.strictEqual(computeReconciliationStats([afterKeep]).approvedCellsCount, 1);
+assert.strictEqual(computeReconciliationStats([afterKeep]).pendingDivergenceCount, 1);
+console.log('   OK!');
+
+// 14 & 15 & 16. Matriz de Cobertura & Lacunas CLT + Filtros + CSV + Caso vazio
+console.log('14/15/16. buildCltBenefitsCoverageMatrix (MISSING_VT, MISSING_VA_VR, BENEFIT_WITHOUT_PAYROLL, MISSING_PAYROLL_IN_MONTH) + CSV...');
+const covEmployees = [
+  { id: 'c1', name: 'Flavio Silva', company: 'DZM', linkType: 'CLT', status: 'Ativo', start_date: '2026-01-10' },
+  { id: 'c2', name: 'Lorran Oliveira', company: 'MarBR', linkType: 'CLT', status: 'Ativo', start_date: '2026-06-01' },
+  { id: 'pj1', name: 'Empresa PJ LTDA', company: 'DZM', linkType: 'PJ', status: 'Ativo', start_date: '2026-01-01' },
+];
+const covCosts = [
+  // c1 em Maio: completo (Folha + VT + VA); em Junho: falta VT e VA; em Julho: sem nenhum lançamento (MISSING_PAYROLL_IN_MONTH)
+  { id: 'm1', employee_id: 'c1', competencia: '2026-05-01', vinculo_tipo: 'CLT', valor_holerite: 2200, valor_vt: 300, valor_cesta: 320 },
+  { id: 'm2', employee_id: 'c1', competencia: '2026-06-01', vinculo_tipo: 'CLT', valor_holerite: 2200, valor_vt: 0, valor_cesta: 0 },
+  // c1 tem folha de outro DZM em Julho para ativar detecção de mês em aberto
+  { id: 'c3', employee_id: 'c3-other', competencia: '2026-07-01', vinculo_tipo: 'CLT', valor_holerite: 2000 },
+  // c2 (admitido em Junho): em Maio não deve cobrar mês em aberto! Em Julho tem benefício sem folha
+  { id: 'm3', employee_id: 'c2', competencia: '2026-06-01', vinculo_tipo: 'CLT', valor_holerite: 2211, valor_vt: 284, valor_vr: 551, valor_cesta: 315 },
+  { id: 'm4', employee_id: 'c2', competencia: '2026-07-01', vinculo_tipo: 'CLT', valor_holerite: 0, valor_vt: 284 },
+];
+covEmployees.push({ id: 'c3-other', name: 'Outro DZM', company: 'DZM', linkType: 'CLT', status: 'Ativo', start_date: '2026-01-01' });
+
+const matrix = buildCltBenefitsCoverageMatrix({
+  employees: covEmployees,
+  monthlyCosts: covCosts,
+  competencias: ['2026-05-01', '2026-06-01', '2026-07-01'],
+});
+assert.strictEqual(matrix.rows.some((r) => r.employeeId === 'pj1'), false, 'PJs nunca devem entrar na auditoria CLT');
+const c1Row = matrix.rows.find((r) => r.employeeId === 'c1');
+assert.strictEqual(c1Row.months['2026-06-01'].gaps.includes('MISSING_VT'), true);
+assert.strictEqual(c1Row.months['2026-06-01'].gaps.includes('MISSING_VA_VR'), true);
+assert.strictEqual(c1Row.months['2026-07-01'].gaps.includes('MISSING_PAYROLL_IN_MONTH'), true);
+
+const c2Row = matrix.rows.find((r) => r.employeeId === 'c2');
+assert.strictEqual(c2Row.months['2026-05-01'].gaps.length, 0, 'Não deve cobrar mês anterior à admissão de c2');
+assert.strictEqual(c2Row.months['2026-07-01'].gaps.includes('BENEFIT_WITHOUT_PAYROLL'), true);
+
+const filteredMarBr = buildCltBenefitsCoverageMatrix({
+  employees: covEmployees,
+  monthlyCosts: covCosts,
+  empresaFilter: 'MarBR',
+  gapFilter: 'BENEFIT_WITHOUT_PAYROLL',
+});
+assert.strictEqual(filteredMarBr.rows.length, 1);
+assert.strictEqual(filteredMarBr.rows[0].employeeId, 'c2');
+
+const emptyCov = buildCltBenefitsCoverageMatrix({ employees: [], monthlyCosts: [] });
+assert.strictEqual(emptyCov.rows.length, 0);
+assert.strictEqual(emptyCov.summary.totalGaps, 0);
+
+const covCsv = generateCoverageGapsCsv(matrix);
+assert.strictEqual(covCsv.startsWith('\uFEFF'), true);
+assert.strictEqual(covCsv.includes('Sem VT lançado'), true);
+assert.strictEqual(covCsv.includes('Benefício sem Folha'), true);
+console.log('   OK!');
+
+console.log('\n✅ TODOS OS 16 CENÁRIOS DA AUDITORIA & CONCILIAÇÃO CLT MULTI-PDF PASSARAM COM SUCESSO!');

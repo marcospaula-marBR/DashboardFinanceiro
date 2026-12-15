@@ -2681,6 +2681,7 @@ export function CompetenciasCostsListModal({
               setTimeout(() => setSuccessToast(null), 3500);
             }}
             employees={employees}
+            monthlyCosts={localCosts}
           />
         )}
 

@@ -21,6 +21,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Table,
   Trash2,
   Upload,
   X,
@@ -54,6 +55,12 @@ import {
   generateDivergenceReportCsv,
   generateDivergenceReportHtml,
 } from "@/services/people-clt-divergence-report.service";
+import {
+  buildCltBenefitsCoverageMatrix,
+  CLT_GAP_LABELS,
+  CltGapType,
+  generateCoverageGapsCsv,
+} from "@/services/people-clt-coverage-audit.service";
 import { PeopleHRService } from "@/services/people-hr.service";
 import { formatCurrency } from "@/services/loans.service";
 import type { Employee, MonthlyCost } from "@/types/loans";
@@ -63,7 +70,8 @@ interface CltBatchReconciliationModalProps {
   onClose: () => void;
   onSuccess: () => void;
   employees: Employee[];
-  initialTab?: "reconcile" | "divergences";
+  monthlyCosts?: MonthlyCost[];
+  initialTab?: "reconcile" | "divergences" | "coverage";
 }
 
 type StatusFilter = "ALL" | "CONFLICT" | "PENDING" | "NEW" | "UNMATCHED" | "MATCHED";
@@ -80,14 +88,17 @@ export function CltBatchReconciliationModal({
   onClose,
   onSuccess,
   employees,
+  monthlyCosts: propMonthlyCosts,
   initialTab = "reconcile",
 }: CltBatchReconciliationModalProps) {
-  const [activeTab, setActiveTab] = useState<"reconcile" | "divergences">(initialTab);
+  const [activeTab, setActiveTab] = useState<"reconcile" | "divergences" | "coverage">(initialTab);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Etapa 1: Upload Multi-PDF
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [isParsing, setIsParsing] = useState(false);
+  const [parsingProgressText, setParsingProgressText] = useState("");
+  const [parsingPercent, setParsingPercent] = useState(0);
   const [parseError, setParseError] = useState<string | null>(null);
   const [parsedFiles, setParsedFiles] = useState<CltParsedFileResult[]>([]);
 
@@ -96,6 +107,15 @@ export function CltBatchReconciliationModal({
   const [existingCosts, setExistingCosts] = useState<MonthlyCost[]>([]);
   const [rows, setRows] = useState<ReconciliationRow[]>([]);
   const [allWarnings, setAllWarnings] = useState<CltBatchWarning[]>([]);
+  const [actionToast, setActionToast] = useState<string | null>(null);
+  const [hideResolvedConflicts, setHideResolvedConflicts] = useState(false);
+
+  // Aba 3: Cobertura & Lacunas CLT
+  const [coverageCosts, setCoverageCosts] = useState<MonthlyCost[]>(propMonthlyCosts || []);
+  const [isLoadingCoverage, setIsLoadingCoverage] = useState(false);
+  const [covSearch, setCovSearch] = useState("");
+  const [covEmpresa, setCovEmpresa] = useState<string>("ALL");
+  const [covGapFilter, setCovGapFilter] = useState<"ALL" | "WITH_GAPS" | CltGapType>("WITH_GAPS");
 
   // Filtros de Auditoria
   const [searchQuery, setSearchQuery] = useState("");
@@ -141,19 +161,54 @@ export function CltBatchReconciliationModal({
     }
   }, []);
 
+  const loadCoverageCosts = useCallback(async () => {
+    if (propMonthlyCosts && propMonthlyCosts.length > 0) {
+      setCoverageCosts(propMonthlyCosts);
+      return;
+    }
+    try {
+      setIsLoadingCoverage(true);
+      const year = new Date().getFullYear();
+      const months: string[] = [];
+      for (let m = 1; m <= 12; m++) {
+        months.push(`${year}-${String(m).padStart(2, "0")}-01`);
+      }
+      const chunks = await Promise.all(
+        months.map((comp) => PeopleHRService.getMonthlyCostsByCompetencia(comp, "CLT").catch(() => [] as MonthlyCost[]))
+      );
+      setCoverageCosts(chunks.flat());
+    } finally {
+      setIsLoadingCoverage(false);
+    }
+  }, [propMonthlyCosts]);
+
   useEffect(() => {
     if (!isOpen) return;
     setActiveTab(initialTab);
+    if (propMonthlyCosts) {
+      setCoverageCosts(propMonthlyCosts);
+    }
     if (initialTab === "divergences") {
       void loadDivergences();
+    } else if (initialTab === "coverage") {
+      void loadCoverageCosts();
     }
-  }, [isOpen, initialTab, loadDivergences]);
+  }, [isOpen, initialTab, propMonthlyCosts, loadDivergences, loadCoverageCosts]);
 
   useEffect(() => {
     if (isOpen && activeTab === "divergences" && divergenceBatches.length === 0) {
       void loadDivergences();
     }
-  }, [isOpen, activeTab, divergenceBatches.length, loadDivergences]);
+    if (isOpen && activeTab === "coverage" && coverageCosts.length === 0 && !isLoadingCoverage) {
+      void loadCoverageCosts();
+    }
+  }, [isOpen, activeTab, divergenceBatches.length, coverageCosts.length, isLoadingCoverage, loadDivergences, loadCoverageCosts]);
+
+  useEffect(() => {
+    if (!actionToast) return;
+    const t = setTimeout(() => setActionToast(null), 3200);
+    return () => clearTimeout(t);
+  }, [actionToast]);
 
   const stats = useMemo(() => computeReconciliationStats(rows), [rows]);
 
@@ -178,7 +233,15 @@ export function CltBatchReconciliationModal({
       }
 
       if (statusFilter === "UNMATCHED") return !row.matchedEmployeeId && !row.isIgnored;
-      if (statusFilter === "CONFLICT") return !row.isIgnored && cellValues.some((c) => c.status === "CONFLICT");
+      if (statusFilter === "CONFLICT") {
+        if (row.isIgnored) return false;
+        const conflicts = cellValues.filter((c) => c.status === "CONFLICT");
+        if (conflicts.length === 0) return false;
+        if (hideResolvedConflicts) {
+          return conflicts.some((c) => c.decision === "PENDING_DIVERGENCE" || c.decision === "KEEP_CURRENT");
+        }
+        return true;
+      }
       if (statusFilter === "PENDING") {
         return (
           !row.isIgnored &&
@@ -196,7 +259,19 @@ export function CltBatchReconciliationModal({
       }
       return true;
     });
-  }, [rows, compFilter, empresaFilter, categoryFilter, statusFilter, searchQuery]);
+  }, [rows, compFilter, empresaFilter, categoryFilter, statusFilter, hideResolvedConflicts, searchQuery]);
+
+  const coverageMatrix = useMemo(
+    () =>
+      buildCltBenefitsCoverageMatrix({
+        employees,
+        monthlyCosts: coverageCosts,
+        empresaFilter: covEmpresa,
+        gapFilter: covGapFilter,
+        search: covSearch,
+      }),
+    [employees, coverageCosts, covEmpresa, covGapFilter, covSearch]
+  );
 
   const flattenedDivergences = useMemo(() => {
     const items: Array<PendingDivergenceItem & { batchId: string; batchCreatedAt: string }> = [];
@@ -252,25 +327,47 @@ export function CltBatchReconciliationModal({
     if (selectedFiles.length === 0) return;
     setIsParsing(true);
     setParseError(null);
+    setParsingPercent(0);
+    setParsingProgressText("Iniciando leitura dos relatórios PDF...");
 
     try {
-      const formData = new FormData();
-      formData.append("type", "clt_multi_batch");
-      for (const f of selectedFiles) {
+      // Envia 1 PDF por requisição para evitar erro HTTP 413 (limite de 4,5 MB da Vercel) quando o usuário sobe vários PDFs juntos
+      const filesRes: CltParsedFileResult[] = [];
+      for (let i = 0; i < selectedFiles.length; i++) {
+        const f = selectedFiles[i];
+        setParsingProgressText(`Lendo arquivo ${i + 1} de ${selectedFiles.length}: ${f.name}...`);
+        setParsingPercent(Math.round(((i + 0.35) / selectedFiles.length) * 100));
+
+        const formData = new FormData();
+        formData.append("type", "clt_multi_batch");
         formData.append("files", f);
+
+        const res = await fetch("/api/people/parse-payroll-batch", {
+          method: "POST",
+          body: formData,
+        });
+
+        const rawText = await res.text();
+        let json: { error?: string; files?: CltParsedFileResult[] } = {};
+        try {
+          json = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          json = {};
+        }
+
+        if (!res.ok) {
+          if (res.status === 413) {
+            throw new Error(`O arquivo "${f.name}" excedeu o limite de upload (4,5 MB) da requisição.`);
+          }
+          throw new Error(json.error || `Falha ao extrair "${f.name}" (HTTP ${res.status}).`);
+        }
+
+        if (Array.isArray(json.files)) {
+          filesRes.push(...json.files);
+        }
+        setParsingPercent(Math.round(((i + 1) / selectedFiles.length) * 100));
       }
 
-      const res = await fetch("/api/people/parse-payroll-batch", {
-        method: "POST",
-        body: formData,
-      });
-
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(json.error || "Falha ao extrair os PDFs CLT.");
-      }
-
-      const filesRes: CltParsedFileResult[] = Array.isArray(json.files) ? json.files : [];
       const entries = filesRes.flatMap((f) => f.entries);
       const warnings = filesRes.flatMap((f) => f.warnings);
       const competencias: string[] = Array.from(new Set(filesRes.flatMap((f) => f.competencias))).sort();
@@ -279,7 +376,7 @@ export function CltBatchReconciliationModal({
         throw new Error("Nenhum lançamento CLT identificável foi encontrado nos PDFs enviados.");
       }
 
-      // Busca custos existentes no Supabase para todas as competências encontradas nos PDFs
+      setParsingProgressText("Comparando com os lançamentos já existentes no banco...");
       const costsArrays = await Promise.all(
         competencias.map((comp) =>
           PeopleHRService.getMonthlyCostsByCompetencia(comp).catch(() => [] as MonthlyCost[])
@@ -301,12 +398,15 @@ export function CltBatchReconciliationModal({
       setCompFilter("ALL");
       setEmpresaFilter("ALL");
       setCategoryFilter("ALL");
+      setHideResolvedConflicts(false);
       setStatusFilter(plan.stats.conflictCellsCount > 0 ? "CONFLICT" : "ALL");
       setStep("audit");
     } catch (err) {
       setParseError(err instanceof Error ? err.message : "Erro ao processar lote de PDFs.");
     } finally {
       setIsParsing(false);
+      setParsingProgressText("");
+      setParsingPercent(0);
     }
   };
 
@@ -315,7 +415,27 @@ export function CltBatchReconciliationModal({
     category: CltAuditCategory,
     updates: { decision?: CellResolutionDecision; selectedCandidateId?: string; auditorNote?: string }
   ) => {
-    setRows((prev) => prev.map((r) => (r.rowId === rowId ? updateCellDecision(r, category, updates) : r)));
+    let feedbackMsg = "";
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.rowId !== rowId) return r;
+        const nextRow = updateCellDecision(r, category, updates);
+        const updatedCell = nextRow.cells[category];
+        if (updates.decision && updatedCell) {
+          const verb =
+            updates.decision === "USE_NEW"
+              ? `Usar Novo (${formatCurrency(updatedCell.effectiveNewValue)} pronto p/ homologar)`
+              : updates.decision === "ADD_COMPLEMENT"
+                ? `Somar (${formatCurrency(updatedCell.effectiveNewValue)} pronto p/ homologar)`
+                : updates.decision === "KEEP_CURRENT"
+                  ? "Manter Atual (registrará divergência)"
+                  : "Pendência (irá p/ relatório de tratativas)";
+          feedbackMsg = `${r.matchedEmployeeName} • ${updatedCell.categoryLabel} → ${verb}`;
+        }
+        return nextRow;
+      })
+    );
+    if (feedbackMsg) setActionToast(feedbackMsg);
   };
 
   const handleRelinkRow = (rowId: string, employeeId: string) => {
@@ -329,6 +449,7 @@ export function CltBatchReconciliationModal({
 
   const handleBulkResolveFilteredConflicts = (decision: CellResolutionDecision) => {
     const targetIds = new Set(filteredRows.map((r) => r.rowId));
+    let affected = 0;
     setRows((prev) =>
       prev.map((r) => {
         if (!targetIds.has(r.rowId) || r.isIgnored) return r;
@@ -338,11 +459,21 @@ export function CltBatchReconciliationModal({
           if (categoryFilter !== "ALL" && cat !== categoryFilter) continue;
           if (cell.status === "CONFLICT") {
             next = updateCellDecision(next, cat, { decision });
+            affected += 1;
           }
         }
         return next;
       })
     );
+    if (affected > 0) {
+      const label =
+        decision === "USE_NEW"
+          ? "Usar Novo"
+          : decision === "KEEP_CURRENT"
+            ? "Manter Atual"
+            : "Pendência";
+      setActionToast(`${affected} conflito(s) marcado(s) como "${label}". Clique em "Homologar & Registrar Pendências" no rodapé para confirmar.`);
+    }
   };
 
   const handleCommit = async () => {
@@ -487,7 +618,7 @@ export function CltBatchReconciliationModal({
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex items-center justify-center ${
+      className={`fixed inset-0 z-[70] flex items-center justify-center ${
         isFullscreen ? "p-0" : "p-0 sm:p-4"
       } bg-slate-950/80 backdrop-blur-sm`}
     >
@@ -545,6 +676,23 @@ export function CltBatchReconciliationModal({
                   </span>
                 )}
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("coverage")}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                  activeTab === "coverage"
+                    ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs"
+                    : "text-slate-600 dark:text-slate-300"
+                }`}
+              >
+                <Table size={14} />
+                <span>Cobertura &amp; Lacunas</span>
+                {coverageMatrix.summary.totalGaps > 0 && (
+                  <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-rose-500 text-white font-black">
+                    {coverageMatrix.summary.totalGaps}
+                  </span>
+                )}
+              </button>
             </div>
 
             <button
@@ -573,6 +721,22 @@ export function CltBatchReconciliationModal({
             <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-2xl flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-300">
               <AlertTriangle size={16} className="shrink-0 mt-0.5 text-rose-600" />
               <span className="font-semibold">{parseError}</span>
+            </div>
+          )}
+
+          {actionToast && (
+            <div className="sticky top-0 z-20 p-2.5 bg-emerald-600 text-white rounded-2xl shadow-lg flex items-center justify-between gap-2 text-xs font-bold animate-in fade-in">
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 size={15} className="shrink-0" />
+                <span className="truncate">{actionToast}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActionToast(null)}
+                className="px-2 py-0.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-[10px] font-black shrink-0"
+              >
+                OK
+              </button>
             </div>
           )}
 
@@ -662,31 +826,47 @@ export function CltBatchReconciliationModal({
                         ))}
                       </div>
 
-                      <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800">
-                        <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
-                          <ShieldCheck size={14} className="text-emerald-600 shrink-0" />
-                          <span>
-                            Nenhuma alteração será gravada no Supabase antes da sua auditoria campo a campo.
-                          </span>
+                      <div className="pt-2 flex flex-col gap-3 border-t border-slate-100 dark:border-slate-800">
+                        {isParsing && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                              <span>{parsingProgressText || "Processando arquivos PDF..."}</span>
+                              <span>{parsingPercent}%</span>
+                            </div>
+                            <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                              <div
+                                className="h-full bg-emerald-600 transition-all duration-300"
+                                style={{ width: `${Math.max(5, parsingPercent)}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                            <ShieldCheck size={14} className="text-emerald-600 shrink-0" />
+                            <span>
+                              Nenhuma alteração será gravada no Supabase antes da sua auditoria campo a campo.
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isParsing}
+                            onClick={handleParseAllFiles}
+                            className="min-h-[44px] px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                          >
+                            {isParsing ? (
+                              <>
+                                <Loader2 size={16} className="animate-spin" />
+                                <span>{parsingProgressText || "Processando PDFs..."}</span>
+                              </>
+                            ) : (
+                              <>
+                                <GitCompare size={16} />
+                                <span>Analisar &amp; Abrir Mesa de Auditoria</span>
+                              </>
+                            )}
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          disabled={isParsing}
-                          onClick={handleParseAllFiles}
-                          className="min-h-[44px] px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-sm"
-                        >
-                          {isParsing ? (
-                            <>
-                              <Loader2 size={16} className="animate-spin" />
-                              <span>Processando PDFs e comparando com banco...</span>
-                            </>
-                          ) : (
-                            <>
-                              <GitCompare size={16} />
-                              <span>Analisar &amp; Abrir Mesa de Auditoria</span>
-                            </>
-                          )}
-                        </button>
                       </div>
                     </div>
                   )}
@@ -849,28 +1029,41 @@ export function CltBatchReconciliationModal({
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
-                      <span className="text-[11px] font-bold text-slate-500">
-                        Exibindo {filteredRows.length} de {rows.length} registros • Ações em massa nos conflitos filtrados:
-                      </span>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="text-[11px] font-bold text-slate-500">
+                          Exibindo {filteredRows.length} de {rows.length} registros
+                        </span>
+                        {statusFilter === "CONFLICT" && (
+                          <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={hideResolvedConflicts}
+                              onChange={(e) => setHideResolvedConflicts(e.target.checked)}
+                              className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                            />
+                            <span>Ocultar conflitos já decididos</span>
+                          </label>
+                        )}
+                      </div>
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
                           onClick={() => handleBulkResolveFilteredConflicts("USE_NEW")}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
                         >
                           Usar Novo (Conflitos Visíveis)
                         </button>
                         <button
                           type="button"
                           onClick={() => handleBulkResolveFilteredConflicts("KEEP_CURRENT")}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold"
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
                         >
                           Manter Atual (Registrar Divergência)
                         </button>
                         <button
                           type="button"
                           onClick={() => handleBulkResolveFilteredConflicts("PENDING_DIVERGENCE")}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold"
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer"
                         >
                           Deixar Pendente
                         </button>
@@ -979,18 +1172,43 @@ export function CltBatchReconciliationModal({
                                 {visibleCells.map((cell) => {
                                   const isConflict = cell.status === "CONFLICT";
                                   const isNew = cell.status === "NEW";
+                                  const isApprovedNew = cell.decision === "USE_NEW";
+                                  const isApprovedSum = cell.decision === "ADD_COMPLEMENT";
+                                  const isKeptCurrent = isConflict && cell.decision === "KEEP_CURRENT";
                                   const isPendingDecision =
-                                    cell.decision === "PENDING_DIVERGENCE" ||
-                                    (isConflict && cell.decision === "KEEP_CURRENT");
+                                    cell.decision === "PENDING_DIVERGENCE" || isKeptCurrent;
+
+                                  const badgeText = isConflict
+                                    ? isApprovedNew
+                                      ? "✓ APROVADO · USAR NOVO"
+                                      : isApprovedSum
+                                        ? "✓ APROVADO · SOMAR"
+                                        : isKeptCurrent
+                                          ? "MANTIDO · IRÁ P/ DIVERGÊNCIAS"
+                                          : "CONFLITO · PENDENTE"
+                                    : isNew
+                                      ? isApprovedNew
+                                        ? "NOVO · PRONTO P/ GRAVAR"
+                                        : "NOVO · PENDENTE"
+                                      : "IGUAL";
+
+                                  const actionCaption =
+                                    cell.decision === "USE_NEW"
+                                      ? `Gravará ${formatCurrency(cell.effectiveNewValue)} no banco ao clicar em Homologar.`
+                                      : cell.decision === "ADD_COMPLEMENT"
+                                        ? `Somará ${formatCurrency(cell.currentValue)} + ${formatCurrency(cell.proposedValue)} = ${formatCurrency(cell.effectiveNewValue)} ao homologar.`
+                                        : cell.decision === "KEEP_CURRENT"
+                                          ? `Manterá ${formatCurrency(cell.currentValue)} no banco e registrará divergência para tratativa.`
+                                          : "Não gravará agora — ficará salvo em Divergências Pendentes.";
 
                                   return (
                                     <div
                                       key={cell.category}
-                                      className={`rounded-xl border p-3 space-y-2 ${
-                                        isPendingDecision
-                                          ? "border-amber-300 dark:border-amber-700 bg-amber-50/50 dark:bg-amber-950/20"
-                                          : isConflict
-                                            ? "border-sky-300 dark:border-sky-700 bg-sky-50/40 dark:bg-sky-950/20"
+                                      className={`rounded-xl border p-3 space-y-2 transition-colors ${
+                                        isConflict && (isApprovedNew || isApprovedSum)
+                                          ? "border-emerald-400 dark:border-emerald-700 bg-emerald-50/60 dark:bg-emerald-950/30"
+                                          : isPendingDecision
+                                            ? "border-amber-300 dark:border-amber-700 bg-amber-50/50 dark:bg-amber-950/20"
                                             : isNew
                                               ? "border-emerald-200 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20"
                                               : "border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40"
@@ -1003,14 +1221,20 @@ export function CltBatchReconciliationModal({
                                         </span>
                                         <span
                                           className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
-                                            isConflict
-                                              ? "bg-amber-200/80 text-amber-900"
-                                              : isNew
-                                                ? "bg-emerald-200/80 text-emerald-900"
-                                                : "bg-slate-200 text-slate-700"
+                                            isConflict && isApprovedNew
+                                              ? "bg-emerald-600 text-white"
+                                              : isConflict && isApprovedSum
+                                                ? "bg-sky-600 text-white"
+                                                : isKeptCurrent
+                                                  ? "bg-slate-700 text-white"
+                                                  : isConflict
+                                                    ? "bg-amber-200/80 text-amber-900"
+                                                    : isNew
+                                                      ? "bg-emerald-200/80 text-emerald-900"
+                                                      : "bg-slate-200 text-slate-700"
                                           }`}
                                         >
-                                          {isConflict ? "CONFLITO" : isNew ? "NOVO" : "IGUAL"}
+                                          {badgeText}
                                         </span>
                                       </div>
 
@@ -1083,64 +1307,75 @@ export function CltBatchReconciliationModal({
                                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
                                             <button
                                               type="button"
-                                              onClick={() =>
-                                                handleRowCellUpdate(row.rowId, cell.category, { decision: "USE_NEW" })
-                                              }
-                                              className={`min-h-[38px] px-2 rounded-lg text-[10px] font-black transition-all ${
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                handleRowCellUpdate(row.rowId, cell.category, { decision: "USE_NEW" });
+                                              }}
+                                              className={`min-h-[40px] px-2 rounded-lg text-[10px] font-black transition-all cursor-pointer flex items-center justify-center gap-1 ${
                                                 cell.decision === "USE_NEW"
-                                                  ? "bg-emerald-600 text-white shadow-2xs"
-                                                  : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                                                  ? "bg-emerald-600 text-white shadow-2xs ring-2 ring-emerald-300"
+                                                  : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-emerald-400"
                                               }`}
                                             >
-                                              Usar Novo
+                                              {cell.decision === "USE_NEW" && <Check size={12} />}
+                                              <span>Usar Novo</span>
                                             </button>
                                             <button
                                               type="button"
-                                              onClick={() =>
+                                              onClick={(e) => {
+                                                e.stopPropagation();
                                                 handleRowCellUpdate(row.rowId, cell.category, {
                                                   decision: "KEEP_CURRENT",
-                                                })
-                                              }
-                                              className={`min-h-[38px] px-2 rounded-lg text-[10px] font-black transition-all ${
+                                                });
+                                              }}
+                                              className={`min-h-[40px] px-2 rounded-lg text-[10px] font-black transition-all cursor-pointer flex items-center justify-center gap-1 ${
                                                 cell.decision === "KEEP_CURRENT"
-                                                  ? "bg-slate-800 text-white shadow-2xs"
-                                                  : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                                                  ? "bg-slate-800 text-white shadow-2xs ring-2 ring-slate-400"
+                                                  : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-400"
                                               }`}
                                             >
-                                              Manter Atual
+                                              {cell.decision === "KEEP_CURRENT" && <Check size={12} />}
+                                              <span>Manter Atual</span>
                                             </button>
                                             {cell.currentValue > 0 && (
                                               <button
                                                 type="button"
-                                                onClick={() =>
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
                                                   handleRowCellUpdate(row.rowId, cell.category, {
                                                     decision: "ADD_COMPLEMENT",
-                                                  })
-                                                }
-                                                className={`min-h-[38px] px-2 rounded-lg text-[10px] font-black transition-all ${
+                                                  });
+                                                }}
+                                                className={`min-h-[40px] px-2 rounded-lg text-[10px] font-black transition-all cursor-pointer flex items-center justify-center gap-1 ${
                                                   cell.decision === "ADD_COMPLEMENT"
-                                                    ? "bg-sky-600 text-white shadow-2xs"
-                                                    : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                                                    ? "bg-sky-600 text-white shadow-2xs ring-2 ring-sky-300"
+                                                    : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-sky-400"
                                                 }`}
                                               >
-                                                Somar
+                                                {cell.decision === "ADD_COMPLEMENT" && <Check size={12} />}
+                                                <span>Somar</span>
                                               </button>
                                             )}
                                             <button
                                               type="button"
-                                              onClick={() =>
+                                              onClick={(e) => {
+                                                e.stopPropagation();
                                                 handleRowCellUpdate(row.rowId, cell.category, {
                                                   decision: "PENDING_DIVERGENCE",
-                                                })
-                                              }
-                                              className={`min-h-[38px] px-2 rounded-lg text-[10px] font-black transition-all ${
+                                                });
+                                              }}
+                                              className={`min-h-[40px] px-2 rounded-lg text-[10px] font-black transition-all cursor-pointer flex items-center justify-center gap-1 ${
                                                 cell.decision === "PENDING_DIVERGENCE"
-                                                  ? "bg-amber-500 text-white shadow-2xs"
-                                                  : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                                                  ? "bg-amber-500 text-white shadow-2xs ring-2 ring-amber-300"
+                                                  : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-amber-400"
                                               }`}
                                             >
-                                              Pendência
+                                              {cell.decision === "PENDING_DIVERGENCE" && <Check size={12} />}
+                                              <span>Pendência</span>
                                             </button>
+                                          </div>
+                                          <div className="text-[10px] font-semibold text-slate-600 dark:text-slate-300 px-1">
+                                            {actionCaption}
                                           </div>
 
                                           {isPendingDecision && (
@@ -1421,6 +1656,259 @@ export function CltBatchReconciliationModal({
                     );
                   })}
                 </div>
+              )}
+            </div>
+          )}
+
+          {/* ─── ABA 3: MATRIZ DE COBERTURA & LACUNAS CLT ─── */}
+          {activeTab === "coverage" && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <div className="text-[10px] font-bold uppercase text-slate-500">CLTs Auditados</div>
+                  <div className="text-lg font-black text-slate-900 dark:text-white">{coverageMatrix.summary.totalEmployees}</div>
+                </div>
+                <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800">
+                  <div className="text-[10px] font-bold uppercase text-rose-700 dark:text-rose-400">Com Lacunas</div>
+                  <div className="text-lg font-black text-rose-800 dark:text-rose-300">{coverageMatrix.summary.employeesWithGaps}</div>
+                </div>
+                <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
+                  <div className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-400">Meses s/ VT</div>
+                  <div className="text-lg font-black text-amber-800 dark:text-amber-300">{coverageMatrix.summary.missingVtCount}</div>
+                </div>
+                <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
+                  <div className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-400">Meses s/ VA/VR</div>
+                  <div className="text-lg font-black text-amber-800 dark:text-amber-300">{coverageMatrix.summary.missingVaVrCount}</div>
+                </div>
+                <div className="p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800">
+                  <div className="text-[10px] font-bold uppercase text-sky-700 dark:text-sky-400">Benefício s/ Folha</div>
+                  <div className="text-lg font-black text-sky-800 dark:text-sky-300">{coverageMatrix.summary.benefitWithoutPayrollCount}</div>
+                </div>
+                <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800">
+                  <div className="text-[10px] font-bold uppercase text-rose-700 dark:text-rose-400">Meses em Aberto</div>
+                  <div className="text-lg font-black text-rose-800 dark:text-rose-300">{coverageMatrix.summary.missingPayrollCount}</div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-2xl p-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 flex-1 min-w-[240px]">
+                  <div className="relative">
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={covSearch}
+                      onChange={(e) => setCovSearch(e.target.value)}
+                      placeholder="Buscar colaborador CLT..."
+                      className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                    />
+                  </div>
+                  <select
+                    value={covEmpresa}
+                    onChange={(e) => setCovEmpresa(e.target.value)}
+                    className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                  >
+                    <option value="ALL">Todas Empresas</option>
+                    <option value="DZM">DZM</option>
+                    <option value="MarBR">MarBR</option>
+                  </select>
+                  <select
+                    value={covGapFilter}
+                    onChange={(e) => setCovGapFilter(e.target.value as typeof covGapFilter)}
+                    className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                  >
+                    <option value="WITH_GAPS">Somente com Lacunas</option>
+                    <option value="MISSING_VT">Sem VT lançado</option>
+                    <option value="MISSING_VA_VR">Sem VA/VR lançado</option>
+                    <option value="BENEFIT_WITHOUT_PAYROLL">Benefício sem Folha</option>
+                    <option value="MISSING_PAYROLL_IN_MONTH">Mês em aberto sem lançamento</option>
+                    <option value="ALL">Todos os Colaboradores</option>
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={coverageMatrix.summary.totalGaps === 0}
+                    onClick={() => {
+                      const csv = generateCoverageGapsCsv(coverageMatrix);
+                      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = `lacunas-cobertura-clt-${new Date().toISOString().slice(0, 10)}.csv`;
+                      document.body.appendChild(a);
+                      a.click();
+                      document.body.removeChild(a);
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="min-h-[42px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download size={14} />
+                    <span>Exportar CSV de Lacunas</span>
+                  </button>
+                </div>
+              </div>
+
+              {isLoadingCoverage ? (
+                <div className="py-12 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+                  <Loader2 size={16} className="animate-spin" />
+                  <span>Analisando cobertura mensal dos colaboradores CLT...</span>
+                </div>
+              ) : coverageMatrix.rows.length === 0 ? (
+                <div className="p-10 text-center rounded-2xl border border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                  Nenhuma lacuna ou registro encontrado para este filtro.
+                </div>
+              ) : (
+                <>
+                  {/* Visão Mobile First (Cards expansíveis) */}
+                  <div className="space-y-2.5 lg:hidden">
+                    {coverageMatrix.rows.map((r) => (
+                      <div
+                        key={r.employeeId}
+                        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-black text-slate-900 dark:text-white">{r.employeeName}</div>
+                            <div className="text-[10px] text-slate-500">
+                              {r.empresa} • {r.linkType} • {r.status}
+                            </div>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                              r.totalGaps > 0 ? "bg-rose-100 text-rose-800" : "bg-emerald-100 text-emerald-800"
+                            }`}
+                          >
+                            {r.totalGaps > 0 ? `${r.totalGaps} lacuna(s)` : "Completo"}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {coverageMatrix.competencias.map((comp) => {
+                            const cell = r.months[comp];
+                            if (!cell) return null;
+                            const hasGap = cell.gaps.length > 0;
+                            return (
+                              <div
+                                key={comp}
+                                className={`p-2 rounded-xl border text-[10px] ${
+                                  hasGap
+                                    ? "bg-amber-50/70 border-amber-200 text-amber-900"
+                                    : cell.hasFolha
+                                      ? "bg-emerald-50/60 border-emerald-200 text-emerald-900"
+                                      : "bg-slate-50 border-slate-200 text-slate-500"
+                                }`}
+                              >
+                                <div className="font-black">{formatCompShort(comp)}</div>
+                                <div>
+                                  {cell.gaps.length > 0
+                                    ? cell.gaps.map((g) => CLT_GAP_LABELS[g]).join(" • ")
+                                    : cell.hasFolha
+                                      ? `Folha ${formatCurrency(cell.folhaAmount)}`
+                                      : "Sem dados"}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Visão Desktop (Matriz Horizontal Mês × Colaborador) */}
+                  <div className="hidden lg:block overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-900 text-white text-[10px] uppercase">
+                          <th className="p-2.5 sticky left-0 bg-slate-900 z-10 min-w-[220px]">Colaborador CLT</th>
+                          <th className="p-2.5 text-center">Lacunas</th>
+                          {coverageMatrix.competencias.map((comp) => (
+                            <th key={comp} className="p-2.5 text-center whitespace-nowrap">
+                              {formatCompShort(comp)}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {coverageMatrix.rows.map((r, idx) => (
+                          <tr
+                            key={r.employeeId}
+                            className={`border-b border-slate-100 dark:border-slate-800 ${
+                              idx % 2 === 0 ? "bg-white dark:bg-slate-900" : "bg-slate-50/60 dark:bg-slate-900/50"
+                            }`}
+                          >
+                            <td className="p-2.5 sticky left-0 bg-inherit z-10">
+                              <div className="font-bold text-slate-900 dark:text-white">{r.employeeName}</div>
+                              <div className="text-[10px] text-slate-500">
+                                {r.empresa} • {r.linkType} • {r.status}
+                              </div>
+                            </td>
+                            <td className="p-2.5 text-center">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                  r.totalGaps > 0 ? "bg-rose-100 text-rose-800" : "bg-emerald-100 text-emerald-800"
+                                }`}
+                              >
+                                {r.totalGaps}
+                              </span>
+                            </td>
+                            {coverageMatrix.competencias.map((comp) => {
+                              const cell = r.months[comp];
+                              if (!cell) return <td key={comp} className="p-2 text-center text-slate-300">-</td>;
+                              const isSevere =
+                                cell.gaps.includes("BENEFIT_WITHOUT_PAYROLL") ||
+                                cell.gaps.includes("MISSING_PAYROLL_IN_MONTH");
+                              const isWarn = cell.gaps.length > 0 && !isSevere;
+                              const ok = cell.gaps.length === 0 && (cell.hasFolha || cell.hasVt || cell.hasVa || cell.hasVr);
+                              const tooltip = [
+                                `Folha: ${formatCurrency(cell.folhaAmount)}`,
+                                `VT: ${formatCurrency(cell.vtAmount)}`,
+                                `VR: ${formatCurrency(cell.vrAmount)}`,
+                                `VA/Flash: ${formatCurrency(cell.vaAmount)}`,
+                                `Valor Nível: ${formatCurrency(cell.valorNivelAmount)}`,
+                                `Bonificação: ${formatCurrency(cell.bonusAmount)}`,
+                                cell.gaps.length > 0 ? `Lacunas: ${cell.gaps.map((g) => CLT_GAP_LABELS[g]).join(", ")}` : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" | ");
+
+                              return (
+                                <td key={comp} className="p-1.5 text-center" title={tooltip}>
+                                  <div
+                                    className={`inline-flex flex-col items-center justify-center px-2 py-1 rounded-lg text-[10px] font-bold min-w-[74px] ${
+                                      isSevere
+                                        ? "bg-rose-100 text-rose-900 border border-rose-200"
+                                        : isWarn
+                                          ? "bg-amber-100 text-amber-900 border border-amber-200"
+                                          : ok
+                                            ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                                            : "bg-slate-100 text-slate-400"
+                                    }`}
+                                  >
+                                    {cell.gaps.length > 0 ? (
+                                      <span>
+                                        {cell.gaps.includes("MISSING_PAYROLL_IN_MONTH")
+                                          ? "S/ Mês"
+                                          : cell.gaps.includes("BENEFIT_WITHOUT_PAYROLL")
+                                            ? "S/ Folha"
+                                            : cell.gaps
+                                                .map((g) => (g === "MISSING_VT" ? "S/ VT" : "S/ VA/VR"))
+                                                .join(" + ")}
+                                      </span>
+                                    ) : ok ? (
+                                      <span>OK</span>
+                                    ) : (
+                                      <span>—</span>
+                                    )}
+                                  </div>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
             </div>
           )}

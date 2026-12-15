@@ -3203,6 +3203,7 @@ export default function PeoplePage() {
           fetchData();
         }}
         employees={scopedEmployees}
+        monthlyCosts={scopedMonthlyCosts}
       />
 
       <PjImportAuditModal
