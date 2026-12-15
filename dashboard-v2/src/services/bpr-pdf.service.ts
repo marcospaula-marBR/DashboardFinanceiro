@@ -195,6 +195,53 @@ const formatIneligibleClassification = (c: BprCandidateResult): string => {
   return 'Inelegível';
 };
 
+export type BprReportClassificationKey =
+  | 'eligible'
+  | 'inactive_at_payment'
+  | 'incomplete_tenure'
+  | 'glosa'
+  | 'low_goal'
+  | 'manual_excluded';
+
+const normalizeIsoDateOnly = (dateStr?: string | null): string | null => {
+  const raw = String(dateStr || '').trim();
+  if (!raw) return null;
+  const brMatch = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (brMatch) {
+    return `${brMatch[3]}-${brMatch[2]}-${brMatch[1]}`;
+  }
+  const isoPart = raw.split('T')[0].split(' ')[0];
+  if (/^\d{4}-\d{2}-\d{2}$/.test(isoPart)) {
+    return isoPart;
+  }
+  return null;
+};
+
+export const resolveCandidateReportClassifications = (
+  c: BprCandidateResult
+): BprReportClassificationKey[] => {
+  if (c.isEligible) return ['eligible'];
+  const keys: BprReportClassificationKey[] = [];
+  if (c.isManuallyExcluded) keys.push('manual_excluded');
+  if (c.isInactiveAtPaymentDate || !c.activeAtPaymentDate) keys.push('inactive_at_payment');
+  if (!c.admittedBeforeOrAtCycleStart || !c.activeThroughoutCycle) keys.push('incomplete_tenure');
+  if (c.hasGlosaInPeriod && !c.isExceptionApplied) keys.push('glosa');
+  if ((c.monthlyAverageScore ?? 100) < 90) keys.push('low_goal');
+  return keys;
+};
+
+export const formatReportClassificationLabel = (key: BprReportClassificationKey): string => {
+  const map: Record<BprReportClassificationKey, string> = {
+    eligible: 'Elegível / Contemplado',
+    inactive_at_payment: 'Inativo na Data de Pgto',
+    incomplete_tenure: 'Vigência Incompleta',
+    glosa: 'Glosa no Período',
+    low_goal: 'Meta < 90%',
+    manual_excluded: 'Excluído Manual',
+  };
+  return map[key] || key;
+};
+
 const classifyIneligibilityStats = (candidates: BprCandidateResult[]) => {
   let vigenciaOrInactive = 0;
   let glosaOrGoal = 0;
@@ -648,11 +695,43 @@ export interface BprPdfMeta {
   selectedCompanies?: string[];
   selectedDedicatedGroupIds?: string[]; // vazio = todos; '__ALL_DEDICATED__' | '__STANDARD_LAYERS__' | IDs de grupos
   selectedDedicatedGroupLabels?: string[];
+  startDateFrom?: string;
+  startDateTo?: string;
+  endDateFrom?: string;
+  endDateTo?: string;
+  selectedClassifications?: BprReportClassificationKey[];
   nameQuery?: string;
   includeSummaryCards?: boolean;
   includeLayerSummary?: boolean;
   includeSignatures?: boolean;
 }
+
+const formatExtraScopeFiltersSummary = (meta?: BprPdfMeta): string => {
+  if (!meta) return '';
+  const parts: string[] = [];
+
+  const fmtRange = (label: string, fromRaw?: string, toRaw?: string) => {
+    const fromIso = normalizeIsoDateOnly(fromRaw);
+    const toIso = normalizeIsoDateOnly(toRaw);
+    if (fromIso && toIso) {
+      parts.push(`${label}: ${formatDatePtBr(fromIso)} a ${formatDatePtBr(toIso)}`);
+    } else if (fromIso) {
+      parts.push(`${label}: a partir de ${formatDatePtBr(fromIso)}`);
+    } else if (toIso) {
+      parts.push(`${label}: até ${formatDatePtBr(toIso)}`);
+    }
+  };
+
+  fmtRange('Início Relação', meta.startDateFrom, meta.startDateTo);
+  fmtRange('Término Relação', meta.endDateFrom, meta.endDateTo);
+
+  if (Array.isArray(meta.selectedClassifications) && meta.selectedClassifications.length > 0) {
+    const labels = meta.selectedClassifications.map(formatReportClassificationLabel);
+    parts.push(`Classificação: ${labels.join(', ')}`);
+  }
+
+  return parts.length > 0 ? `  •  ${parts.join('  •  ')}` : '';
+};
 
 export interface ScenarioComparisonItem {
   employeeId: string;
@@ -752,6 +831,33 @@ export class BprPdfService {
         if (!matchesAny) return false;
       }
 
+      // 6. Filtro por Data de Início da Relação
+      const startFromIso = normalizeIsoDateOnly(meta?.startDateFrom);
+      const startToIso = normalizeIsoDateOnly(meta?.startDateTo);
+      if (startFromIso || startToIso) {
+        const candStartIso = normalizeIsoDateOnly(c.startDate);
+        if (!candStartIso) return false;
+        if (startFromIso && candStartIso < startFromIso) return false;
+        if (startToIso && candStartIso > startToIso) return false;
+      }
+
+      // 7. Filtro por Data de Término da Relação
+      const endFromIso = normalizeIsoDateOnly(meta?.endDateFrom);
+      const endToIso = normalizeIsoDateOnly(meta?.endDateTo);
+      if (endFromIso || endToIso) {
+        const candEndIso = normalizeIsoDateOnly(c.realResignationDate || c.resignationDate);
+        if (!candEndIso) return false;
+        if (endFromIso && candEndIso < endFromIso) return false;
+        if (endToIso && candEndIso > endToIso) return false;
+      }
+
+      // 8. Filtro por Classificação (Elegível / Inativo na data / Vigência incompleta / Glosa / Meta <90% / Excluído manual)
+      if (Array.isArray(meta?.selectedClassifications) && meta.selectedClassifications.length > 0) {
+        const candClasses = resolveCandidateReportClassifications(c);
+        const matchesClass = meta.selectedClassifications.some(cls => candClasses.includes(cls));
+        if (!matchesClass) return false;
+      }
+
       return true;
     }).sort(compareCandidatesForReport);
   }
@@ -822,6 +928,7 @@ export class BprPdfService {
         ? `  •  Grupos: ${meta.selectedDedicatedGroupIds.map(id => id === '__ALL_DEDICATED__' ? 'Somente Grupos Específicos' : id === '__STANDARD_LAYERS__' ? 'Somente Camadas' : id).join(', ')}`
         : '';
     const nameLabel = meta?.nameQuery?.trim() ? `  •  Favorecido: "${meta.nameQuery.trim()}"` : '';
+    const extraFiltersLabel = formatExtraScopeFiltersSummary(meta);
 
     const realDist = resolveScenarioRealLayerDistribution(summary.candidates, summary.layers);
     const realDistLine = formatRealDistributionSummaryLine(realDist);
@@ -835,7 +942,7 @@ export class BprPdfService {
       !rawCriteria.includes('Participação Real:') &&
       !rawCriteria.includes('Rateio Real Pós-Ajustes:');
     const criteriaText = needsRealAppend ? `${rawCriteria}\n${realDistLine}` : rawCriteria;
-    const recorteLine = `${eligLabel}  •  Camadas: ${camadasLabel}  •  Empresas: ${compsLabel}${groupsFilterLabel}${nameLabel}  •  Total no Recorte: ${filteredCandidates.length}`;
+    const recorteLine = `${eligLabel}  •  Camadas: ${camadasLabel}  •  Empresas: ${compsLabel}${groupsFilterLabel}${nameLabel}${extraFiltersLabel}  •  Total no Recorte: ${filteredCandidates.length}`;
 
     doc.setFontSize(8);
     doc.setFont('helvetica', 'normal');
@@ -1771,7 +1878,7 @@ export class BprPdfService {
         <!-- Escopo do Recorte Selecionado -->
         <div class="scope-banner">
           <div style="word-break: break-word; overflow-wrap: anywhere;">
-            <strong>RECORTE DO RELATÓRIO:</strong> ${eligLabel} • Camadas: ${camadasLabel} • Empresas: ${compsLabel}${groupsFilterHtml}${meta?.nameQuery?.trim() ? ` • Favorecido: "${escapeHtml(meta.nameQuery.trim())}"` : ''}
+            <strong>RECORTE DO RELATÓRIO:</strong> ${eligLabel} • Camadas: ${camadasLabel} • Empresas: ${compsLabel}${groupsFilterHtml}${meta?.nameQuery?.trim() ? ` • Favorecido: "${escapeHtml(meta.nameQuery.trim())}"` : ''}${escapeHtml(formatExtraScopeFiltersSummary(meta))}
           </div>
           <div style="font-weight: 800;">
             ${filteredCandidates.length} favorecido(s) listado(s)

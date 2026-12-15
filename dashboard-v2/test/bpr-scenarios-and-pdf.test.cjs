@@ -4549,6 +4549,210 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.strictEqual(cmpGrp39.extraBonus.layers.T.deltaAmount, 0);
 
   console.log('   ✅ Bloco 39 (Comparador E+T vs Acréscimo Extra em Adicionais e Grupo Exclusivo) aprovado!');
+
+  // ------------------------------------------------------------------
+  // Bloco 40: Filtros por Data de Início/Término da Relação e Classificação nos Relatórios BPR (PDF & HTML)
+  // ------------------------------------------------------------------
+  const cands40 = [
+    {
+      employeeId: '40-elig',
+      name: 'Elegível Antigo',
+      company: 'MarBR',
+      department: 'Eng',
+      jobRole: 'Engenheiro',
+      linkType: 'CLT',
+      camada: 'T',
+      camadaLabel: 'Tático',
+      startDate: '2024-02-10',
+      admittedBeforeOrAtCycleStart: true,
+      activeThroughoutCycle: true,
+      activeAtPaymentDate: true,
+      isInactiveAtPaymentDate: false,
+      hasGlosaInPeriod: false,
+      isManuallyExcluded: false,
+      isEligible: true,
+      isExceptionApplied: false,
+      ineligibilityReasons: [],
+      performanceFactor: 1.0,
+      baseAmount: 2000,
+      allocatedAmount: 2000,
+    },
+    {
+      employeeId: '40-inact',
+      name: 'Desligado Pós Ciclo',
+      company: 'DZM',
+      department: 'Ops',
+      jobRole: 'Técnico',
+      linkType: 'CLT',
+      camada: 'O',
+      camadaLabel: 'Operacional - CLT',
+      camadaVisualKey: 'O_CLT',
+      startDate: '2025-06-01',
+      realResignationDate: '2026-08-15',
+      admittedBeforeOrAtCycleStart: true,
+      activeThroughoutCycle: true,
+      activeAtPaymentDate: false,
+      isInactiveAtPaymentDate: true,
+      hasGlosaInPeriod: false,
+      isManuallyExcluded: false,
+      isEligible: false,
+      isExceptionApplied: false,
+      ineligibilityReasons: ['Inativo na data de pagamento (30/09/2026)'],
+      performanceFactor: 1.0,
+      baseAmount: 0,
+      allocatedAmount: 0,
+    },
+    {
+      employeeId: '40-incomp',
+      name: 'Admissão Recente',
+      company: 'DZM',
+      department: 'Ops',
+      jobRole: 'Auxiliar',
+      linkType: 'PJ',
+      corporateName: 'ADMISSAO RECENTE LTDA',
+      camada: 'O',
+      camadaLabel: 'Operacional - PJ',
+      camadaVisualKey: 'O_PJ',
+      startDate: '2026-03-05',
+      admittedBeforeOrAtCycleStart: false,
+      activeThroughoutCycle: true,
+      activeAtPaymentDate: true,
+      isInactiveAtPaymentDate: false,
+      hasGlosaInPeriod: false,
+      isManuallyExcluded: false,
+      isEligible: false,
+      isExceptionApplied: false,
+      ineligibilityReasons: ['Admissão em 05/03/2026 posterior ao início do ciclo (01/01/2026)'],
+      performanceFactor: 1.0,
+      baseAmount: 0,
+      allocatedAmount: 0,
+    },
+    {
+      employeeId: '40-glosa',
+      name: 'Glosado Meta',
+      company: 'MarBR',
+      department: 'Ops',
+      jobRole: 'Analista',
+      linkType: 'CLT',
+      camada: 'O',
+      camadaLabel: 'Operacional - CLT',
+      camadaVisualKey: 'O_CLT',
+      startDate: '2025-01-15',
+      realResignationDate: '2026-05-20',
+      admittedBeforeOrAtCycleStart: true,
+      activeThroughoutCycle: false,
+      activeAtPaymentDate: false,
+      isInactiveAtPaymentDate: true,
+      hasGlosaInPeriod: true,
+      isManuallyExcluded: false,
+      isEligible: false,
+      isExceptionApplied: false,
+      monthlyAverageScore: 85,
+      ineligibilityReasons: ['Desligamento antes do fim do ciclo', 'Glosa'],
+      performanceFactor: 0,
+      baseAmount: 0,
+      allocatedAmount: 0,
+    },
+    {
+      employeeId: '40-excl',
+      name: 'Excluído Manual',
+      company: 'G2',
+      department: 'Com',
+      jobRole: 'Consultor',
+      linkType: 'CLT',
+      camada: 'E',
+      camadaLabel: 'Estratégico',
+      startDate: '2023-11-01',
+      admittedBeforeOrAtCycleStart: true,
+      activeThroughoutCycle: true,
+      activeAtPaymentDate: true,
+      isInactiveAtPaymentDate: false,
+      hasGlosaInPeriod: false,
+      isManuallyExcluded: true,
+      isEligible: false,
+      isExceptionApplied: false,
+      ineligibilityReasons: ['Excluído manualmente do rateio'],
+      performanceFactor: 1.0,
+      baseAmount: 0,
+      allocatedAmount: 0,
+    },
+  ];
+
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pdfMod37.resolveCandidateReportClassifications(cands40[0]))), ['eligible']);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pdfMod37.resolveCandidateReportClassifications(cands40[1]))), ['inactive_at_payment']);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pdfMod37.resolveCandidateReportClassifications(cands40[2]))), ['incomplete_tenure']);
+  const mixedCls40 = JSON.parse(JSON.stringify(pdfMod37.resolveCandidateReportClassifications(cands40[3])));
+  assert.ok(mixedCls40.includes('inactive_at_payment') && mixedCls40.includes('incomplete_tenure') && mixedCls40.includes('glosa') && mixedCls40.includes('low_goal'));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pdfMod37.resolveCandidateReportClassifications(cands40[4]))), ['manual_excluded']);
+
+  // Filtro por data de início da relação (aceitando ISO e dd/mm/aaaa)
+  const fStart40 = pdfMod37.BprPdfService.filterCandidates(cands40, {
+    eligibilityFilter: 'all',
+    startDateFrom: '01/01/2025',
+    startDateTo: '2025-12-31',
+  });
+  assert.deepStrictEqual(
+    fStart40.map(c => c.employeeId).sort(),
+    ['40-glosa', '40-inact'],
+    'Filtro de início da relação em 2025 deve retornar apenas admitidos em 2025'
+  );
+
+  // Filtro por data de término da relação (exclui ativos sem data de término)
+  const fEnd40 = pdfMod37.BprPdfService.filterCandidates(cands40, {
+    eligibilityFilter: 'all',
+    endDateFrom: '2026-08-01',
+    endDateTo: '2026-09-30',
+  });
+  assert.deepStrictEqual(fEnd40.map(c => c.employeeId), ['40-inact'], 'Filtro de término deve descartar ativos e focar na janela');
+
+  // Janela vazia retorna []
+  assert.strictEqual(
+    pdfMod37.BprPdfService.filterCandidates(cands40, {
+      eligibilityFilter: 'all',
+      startDateFrom: '2030-01-01',
+    }).length,
+    0
+  );
+
+  // Filtro por Classificação combinada (inactive_at_payment + incomplete_tenure)
+  const fCls40 = pdfMod37.BprPdfService.filterCandidates(cands40, {
+    eligibilityFilter: 'ineligible_only',
+    selectedClassifications: ['inactive_at_payment', 'incomplete_tenure'],
+  });
+  assert.deepStrictEqual(
+    fCls40.map(c => c.employeeId).sort(),
+    ['40-glosa', '40-inact', '40-incomp'],
+    'Filtro de classificação deve retornar inativos na data e vigência incompleta'
+  );
+
+  // Verificar saída HTML com banner de recorte contendo Início Relação, Término Relação (dd/mm/aaaa) e Classificação
+  openedHtml37 = '';
+  const summ40 = { ...summ33Base, candidates: cands40, totalCandidates: 5, totalEligible: 1, totalIneligible: 4 };
+  pdfMod37.BprPdfService.openPrintableReport(summ40, cfg33, {
+    scenarioName: 'Auditoria Vigência e Inativos 40',
+    studyDate: '2026-12-15',
+    eligibilityFilter: 'ineligible_only',
+    startDateFrom: '2025-01-01',
+    endDateTo: '2026-09-30',
+    selectedClassifications: ['inactive_at_payment', 'incomplete_tenure'],
+  });
+  assert.ok(openedHtml37.includes('Início Relação: a partir de 01/01/2025'), 'HTML deve exibir data de início em dd/mm/aaaa');
+  assert.ok(openedHtml37.includes('Término Relação: até 30/09/2026'), 'HTML deve exibir data de término em dd/mm/aaaa');
+  assert.ok(openedHtml37.includes('Classificação: Inativo na Data de Pgto, Vigência Incompleta'), 'HTML deve exibir classificações filtradas');
+  assert.ok(!forbiddenTermsRegex33.test(openedHtml37), 'Relatório filtrado Bloco 40 não pode conter termos proibidos');
+
+  // Garantir execução de exportBprPdf com os mesmos filtros sem falhas
+  capturedPdf37.autoTables.length = 0;
+  pdfMod37.BprPdfService.exportBprPdf(summ40, cfg33, {
+    scenarioName: 'PDF Auditoria Vigência 40',
+    studyDate: '2026-12-15',
+    eligibilityFilter: 'ineligible_only',
+    endDateFrom: '2026-08-01',
+    selectedClassifications: ['inactive_at_payment'],
+  });
+  assert.ok(capturedPdf37.autoTables.length > 0, 'exportBprPdf com filtros novos deve gerar tabelas corretamente');
+
+  console.log('   ✅ Bloco 40 (Filtros por Início/Término da Relação e Classificação nos Relatórios BPR) aprovado!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);

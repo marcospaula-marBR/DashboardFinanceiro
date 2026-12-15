@@ -26,6 +26,9 @@ import {
   BprPdfService,
   ScenarioComparisonItem,
   BprPdfMeta,
+  BprReportClassificationKey,
+  resolveCandidateReportClassifications,
+  formatReportClassificationLabel,
   formatInlineCurrencyDiff,
   formatInlineCountDiff,
   resolveEffectiveReferenceScenarioId,
@@ -219,6 +222,11 @@ export function BprCockpitModal({
   const [exportSelectedCamadas, setExportSelectedCamadas] = useState<BprCamadaVisual[]>(['E', 'T', 'O_PJ', 'O_CLT']);
   const [exportSelectedCompanies, setExportSelectedCompanies] = useState<string[]>([]);
   const [exportSelectedDedicatedGroupIds, setExportSelectedDedicatedGroupIds] = useState<string[]>([]);
+  const [exportStartDateFrom, setExportStartDateFrom] = useState('');
+  const [exportStartDateTo, setExportStartDateTo] = useState('');
+  const [exportEndDateFrom, setExportEndDateFrom] = useState('');
+  const [exportEndDateTo, setExportEndDateTo] = useState('');
+  const [exportSelectedClassifications, setExportSelectedClassifications] = useState<BprReportClassificationKey[]>([]);
   const [exportNameQuery, setExportNameQuery] = useState('');
   const [exportChangeNotes, setExportChangeNotes] = useState('');
   const [exportIncludeSummaryCards, setExportIncludeSummaryCards] = useState(true);
@@ -2109,6 +2117,11 @@ export function BprCockpitModal({
     setExportSelectedCamadas(['E', 'T', 'O_PJ', 'O_CLT']);
     setExportSelectedCompanies([]);
     setExportSelectedDedicatedGroupIds([]);
+    setExportStartDateFrom(meta?.startDateFrom || '');
+    setExportStartDateTo(meta?.startDateTo || '');
+    setExportEndDateFrom(meta?.endDateFrom || '');
+    setExportEndDateTo(meta?.endDateTo || '');
+    setExportSelectedClassifications(meta?.selectedClassifications || []);
     setExportNameQuery('');
     setExportChangeNotes(meta?.changeNotes || '');
     setExportIncludeSummaryCards(true);
@@ -2175,6 +2188,11 @@ export function BprCockpitModal({
       selectedCompanies: exportSelectedCompanies,
       selectedDedicatedGroupIds: exportSelectedDedicatedGroupIds,
       selectedDedicatedGroupLabels: selectedGroupLabels,
+      startDateFrom: exportStartDateFrom || undefined,
+      startDateTo: exportStartDateTo || undefined,
+      endDateFrom: exportEndDateFrom || undefined,
+      endDateTo: exportEndDateTo || undefined,
+      selectedClassifications: exportSelectedClassifications.length > 0 ? exportSelectedClassifications : undefined,
       nameQuery: exportNameQuery.trim() || undefined,
       changeNotes: exportChangeNotes.trim() || undefined,
       additionalDeductionSourceLabel: BprService.formatAdditionalDeductionSourceLabel(activeConf),
@@ -2192,6 +2210,44 @@ export function BprCockpitModal({
     setIsExportOptionsModalOpen(false);
   };
 
+  // Contagem dinâmica por Classificação / Motivo para o modal de exportação
+  const exportClassificationCounts = useMemo(() => {
+    const counts: Record<BprReportClassificationKey, number> = {
+      eligible: 0,
+      inactive_at_payment: 0,
+      incomplete_tenure: 0,
+      glosa: 0,
+      low_goal: 0,
+      manual_excluded: 0,
+    };
+    const targetCandidates = (exportCustomTargetSummary || summary).candidates || [];
+    targetCandidates.forEach(c => {
+      resolveCandidateReportClassifications(c).forEach(cls => {
+        counts[cls] = (counts[cls] || 0) + 1;
+      });
+    });
+    return counts;
+  }, [exportCustomTargetSummary, summary]);
+
+  const handleToggleExportClassification = (key: BprReportClassificationKey) => {
+    const next = exportSelectedClassifications.includes(key)
+      ? exportSelectedClassifications.filter(k => k !== key)
+      : [...exportSelectedClassifications, key];
+    setExportSelectedClassifications(next);
+
+    if (next.length > 0) {
+      const hasEligibleCls = next.includes('eligible');
+      const hasIneligibleCls = next.some(k => k !== 'eligible');
+      if (hasIneligibleCls && !hasEligibleCls && exportEligibility === 'eligible_only') {
+        setExportEligibility('ineligible_only');
+      } else if (hasEligibleCls && hasIneligibleCls) {
+        setExportEligibility('all');
+      } else if (hasEligibleCls && !hasIneligibleCls && exportEligibility === 'ineligible_only') {
+        setExportEligibility('eligible_only');
+      }
+    }
+  };
+
   // Pré-visualização dos candidatos do relatório personalizado
   const exportPreviewCandidates = useMemo(() => {
     const targetCandidates = (exportCustomTargetSummary || summary).candidates || [];
@@ -2200,9 +2256,27 @@ export function BprCockpitModal({
       selectedCamadas: exportSelectedCamadas,
       selectedCompanies: exportSelectedCompanies,
       selectedDedicatedGroupIds: exportSelectedDedicatedGroupIds,
+      startDateFrom: exportStartDateFrom || undefined,
+      startDateTo: exportStartDateTo || undefined,
+      endDateFrom: exportEndDateFrom || undefined,
+      endDateTo: exportEndDateTo || undefined,
+      selectedClassifications: exportSelectedClassifications.length > 0 ? exportSelectedClassifications : undefined,
       nameQuery: exportNameQuery.trim() || undefined
     });
-  }, [exportCustomTargetSummary, summary, exportEligibility, exportSelectedCamadas, exportSelectedCompanies, exportSelectedDedicatedGroupIds, exportNameQuery]);
+  }, [
+    exportCustomTargetSummary,
+    summary,
+    exportEligibility,
+    exportSelectedCamadas,
+    exportSelectedCompanies,
+    exportSelectedDedicatedGroupIds,
+    exportStartDateFrom,
+    exportStartDateTo,
+    exportEndDateFrom,
+    exportEndDateTo,
+    exportSelectedClassifications,
+    exportNameQuery
+  ]);
 
   const exportPreviewTotalDistributed = useMemo(() => {
     return exportPreviewCandidates.reduce((s, c) => s + (c.isEligible ? c.allocatedAmount : 0), 0);
@@ -7320,7 +7394,7 @@ export function BprCockpitModal({
                     Personalizar Relatório de BPR
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Defina o que constará no documento: elegibilidade, níveis e empresas
+                    Defina o que constará no documento: elegibilidade, datas da relação, classificação, níveis e empresas
                   </p>
                 </div>
               </div>
@@ -7563,10 +7637,152 @@ export function BprCockpitModal({
                 </div>
               </div>
 
-              {/* 4. FILTRO POR NOME (OPCIONAL) */}
+              {/* 4. FILTRO POR DATA DE INÍCIO / TÉRMINO DA RELAÇÃO */}
+              <div className="space-y-2.5 bg-slate-50/80 border border-slate-200 rounded-2xl p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                    <Calendar size={13} className="text-amber-600" />
+                    <span>4. Data de Início / Término da Relação (Opcional):</span>
+                  </label>
+                  {(exportStartDateFrom || exportStartDateTo || exportEndDateFrom || exportEndDateTo) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportStartDateFrom('');
+                        setExportStartDateTo('');
+                        setExportEndDateFrom('');
+                        setExportEndDateTo('');
+                      }}
+                      className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                    >
+                      Limpar datas
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Início da Relação */}
+                  <div className="bg-white border border-slate-200 rounded-xl p-2.5 space-y-1.5">
+                    <span className="text-[11px] font-black text-slate-700 block">
+                      Início da Relação (Admissão / Contrato)
+                    </span>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">De</label>
+                        <input
+                          type="date"
+                          aria-label="Data de início da relação inicial"
+                          value={exportStartDateFrom}
+                          onChange={e => setExportStartDateFrom(e.target.value)}
+                          className="w-full min-h-[38px] bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-800 outline-none focus:bg-white focus:border-amber-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">Até</label>
+                        <input
+                          type="date"
+                          aria-label="Data de início da relação final"
+                          value={exportStartDateTo}
+                          onChange={e => setExportStartDateTo(e.target.value)}
+                          className="w-full min-h-[38px] bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-800 outline-none focus:bg-white focus:border-amber-500"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Término da Relação */}
+                  <div className="bg-white border border-slate-200 rounded-xl p-2.5 space-y-1.5">
+                    <span className="text-[11px] font-black text-slate-700 block">
+                      Término da Relação (Desligamento / Distrato)
+                    </span>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">De</label>
+                        <input
+                          type="date"
+                          aria-label="Data de término da relação inicial"
+                          value={exportEndDateFrom}
+                          onChange={e => setExportEndDateFrom(e.target.value)}
+                          className="w-full min-h-[38px] bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-800 outline-none focus:bg-white focus:border-amber-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">Até</label>
+                        <input
+                          type="date"
+                          aria-label="Data de término da relação final"
+                          value={exportEndDateTo}
+                          onChange={e => setExportEndDateTo(e.target.value)}
+                          className="w-full min-h-[38px] bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-800 outline-none focus:bg-white focus:border-amber-500"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 5. FILTRO POR CLASSIFICAÇÃO / MOTIVO */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-black text-slate-800 uppercase tracking-wider block">
+                    5. Classificação / Motivo (Opcional — selecione 1 ou mais):
+                  </label>
+                  {exportSelectedClassifications.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setExportSelectedClassifications([])}
+                      className="text-[11px] text-amber-600 hover:underline font-bold cursor-pointer"
+                    >
+                      Mostrar Todas
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setExportSelectedClassifications([])}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      exportSelectedClassifications.length === 0
+                        ? 'bg-slate-800 text-white shadow-sm font-black'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200 border border-slate-200'
+                    }`}
+                  >
+                    Todas
+                  </button>
+                  {([
+                    { key: 'inactive_at_payment' as BprReportClassificationKey, activeCls: 'bg-rose-600 text-white border-rose-700' },
+                    { key: 'incomplete_tenure' as BprReportClassificationKey, activeCls: 'bg-amber-600 text-white border-amber-700' },
+                    { key: 'glosa' as BprReportClassificationKey, activeCls: 'bg-amber-700 text-white border-amber-800' },
+                    { key: 'low_goal' as BprReportClassificationKey, activeCls: 'bg-sky-700 text-white border-sky-800' },
+                    { key: 'manual_excluded' as BprReportClassificationKey, activeCls: 'bg-slate-900 text-white border-slate-950' },
+                    { key: 'eligible' as BprReportClassificationKey, activeCls: 'bg-emerald-600 text-white border-emerald-700' },
+                  ]).map(item => {
+                    const isChecked = exportSelectedClassifications.includes(item.key);
+                    const count = exportClassificationCounts[item.key] || 0;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => handleToggleExportClassification(item.key)}
+                        className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 border ${
+                          isChecked
+                            ? `${item.activeCls} shadow-sm font-black`
+                            : 'bg-slate-50 text-slate-600 hover:bg-slate-100 border-slate-200'
+                        }`}
+                      >
+                        <span>{formatReportClassificationLabel(item.key)} ({count})</span>
+                        {isChecked && <Check size={12} className="shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 6. FILTRO POR NOME (OPCIONAL) */}
               <div className="space-y-2">
                 <label className="text-xs font-black text-slate-800 uppercase tracking-wider block">
-                  4. Filtrar por Nome(s) (Opcional):
+                  6. Filtrar por Nome(s) (Opcional):
                 </label>
                 <div className="relative">
                   <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -7590,10 +7806,10 @@ export function BprCockpitModal({
                 </div>
               </div>
 
-              {/* 5. SEÇÕES ADICIONAIS DO DOCUMENTO */}
+              {/* 7. SEÇÕES ADICIONAIS DO DOCUMENTO */}
               <div className="space-y-2">
                 <label className="text-xs font-black text-slate-800 uppercase tracking-wider block">
-                  5. Estrutura e Seções do Documento:
+                  7. Estrutura e Seções do Documento:
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer hover:bg-slate-100">
@@ -7634,7 +7850,7 @@ export function BprCockpitModal({
                   htmlFor="bpr-export-change-notes"
                   className="text-xs font-black text-slate-800 uppercase tracking-wider block"
                 >
-                  6. Notas / Explicação das Alterações (Opcional — exibido no PDF):
+                  8. Notas / Explicação das Alterações (Opcional — exibido no PDF):
                 </label>
                 <textarea
                   id="bpr-export-change-notes"
