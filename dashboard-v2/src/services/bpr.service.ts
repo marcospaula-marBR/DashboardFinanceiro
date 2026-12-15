@@ -12,6 +12,7 @@ import {
   BprRateioOverride,
   BprLockedValue,
   BprLayerSummary,
+  BprLayerAdjustmentBadge,
   BprLayerRelativeWeight,
   BprTargetMultipleLayerProjection,
   BprTargetMultipleSimulation,
@@ -3706,5 +3707,58 @@ export class BprService {
     const matched = Array.from(matchedById.values());
     const totalLockedAmount = round2(matched.reduce((s, m) => s + m.amount, 0));
     return { matched, unmatchedLines, totalLockedAmount };
+  }
+
+  /**
+   * Resume os impactos aplicados sobre uma camada (Piso/Travamentos, Grupos Dedicados,
+   * Adicionais Individuais e Favorecidos Fixados) em badges estruturados para exibição nos cards E/T/O.
+   */
+  static buildLayerAdjustmentBadges(layer?: BprLayerSummary | null): BprLayerAdjustmentBadge[] {
+    if (!layer) return [];
+    const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
+    const badges: BprLayerAdjustmentBadge[] = [];
+
+    const floorLocksAdj = round2(Number(layer.rateioOverrideAdjustment || 0));
+    if (Math.abs(floorLocksAdj) >= 0.01) {
+      badges.push({
+        kind: 'floor_locks',
+        label: 'Piso/Trav.',
+        amount: floorLocksAdj,
+        tone: floorLocksAdj > 0 ? 'positive' : 'negative',
+      });
+    }
+
+    const dedGroups = round2(Number(layer.dedicatedGroupsDeductedFromLayer || 0));
+    if (dedGroups >= 0.01) {
+      badges.push({
+        kind: 'dedicated_groups',
+        label: 'Grupos',
+        amount: round2(-dedGroups),
+        tone: 'negative',
+      });
+    }
+
+    const additionalDed = round2(Number(layer.additionalDeductedFromLayer || 0));
+    if (additionalDed >= 0.01) {
+      badges.push({
+        kind: 'additionals',
+        label: 'Adicionais',
+        amount: round2(-additionalDed),
+        tone: 'negative',
+      });
+    }
+
+    const lockedCount = Math.max(0, Math.round(Number(layer.lockedCount || 0)));
+    if (lockedCount > 0) {
+      badges.push({
+        kind: 'locked_members',
+        label: lockedCount === 1 ? '1 fixado' : `${lockedCount} fixados`,
+        amount: round2(Number(layer.lockedTotalAmount || 0)),
+        count: lockedCount,
+        tone: 'neutral',
+      });
+    }
+
+    return badges;
   }
 }

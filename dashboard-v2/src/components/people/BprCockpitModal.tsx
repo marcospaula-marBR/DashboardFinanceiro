@@ -16,6 +16,7 @@ import {
   BprDedicatedGroupFundingSource,
   BprDedicatedGroupImpactPreview,
   BprCalculationSummary,
+  BprLayerSummary,
   BprSavedScenario,
   BprSavedRun,
   BprPreferencesSyncStatus
@@ -68,6 +69,43 @@ const parseSplitPercentInput = (raw: string): number => {
 
 const formatSplitPct = (val?: number): string =>
   `${Number(val || 0).toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 1 })}%`;
+
+const renderLayerAdjustmentBadges = (layer?: BprLayerSummary | null) => {
+  const badges = BprService.buildLayerAdjustmentBadges(layer);
+  if (badges.length === 0) return null;
+
+  return (
+    <div
+      className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-slate-200/70"
+      aria-label={`Impactos aplicados na camada ${layer?.label || ''}`}
+    >
+      {badges.map(badge => {
+        const toneClasses =
+          badge.tone === 'positive'
+            ? 'bg-emerald-100/80 text-emerald-900 border-emerald-300'
+            : badge.tone === 'negative'
+              ? 'bg-amber-100/80 text-amber-900 border-amber-300'
+              : 'bg-white/90 text-slate-700 border-slate-300';
+
+        const formattedAmount =
+          badge.kind === 'locked_members'
+            ? formatCurrency(badge.amount)
+            : `${badge.amount > 0 ? '+' : '-'}${formatCurrency(Math.abs(badge.amount))}`;
+
+        return (
+          <span
+            key={badge.kind}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold leading-tight ${toneClasses}`}
+          >
+            {badge.kind === 'locked_members' && <Lock size={10} className="shrink-0" />}
+            <span>{badge.label}:</span>
+            <span className="font-mono font-black">{formattedAmount}</span>
+          </span>
+        );
+      })}
+    </div>
+  );
+};
 
 export function BprCockpitModal({
   isOpen,
@@ -2762,6 +2800,7 @@ export function BprCockpitModal({
                       )}
                     </>
                   )}
+                  {renderLayerAdjustmentBadges(summary.layers.E)}
                 </div>
 
                 {/* Tático (T) */}
@@ -2859,6 +2898,7 @@ export function BprCockpitModal({
                       )}
                     </>
                   )}
+                  {renderLayerAdjustmentBadges(summary.layers.T)}
                 </div>
 
                 {/* Operacional (O) — Montante Único (PJ + CLT) */}
@@ -3030,6 +3070,7 @@ export function BprCockpitModal({
                       </div>
                     )}
                   </div>
+                  {renderLayerAdjustmentBadges(summary.layers.O)}
                 </div>
               </div>
 

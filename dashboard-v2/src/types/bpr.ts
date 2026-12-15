@@ -166,7 +166,7 @@ export interface BprCandidateResult {
   resignationDate?: string;
   realResignationDate?: string;
   photoUrl?: string;
-  
+
   // Metas e Desempenho Mensal
   monthlyAverageScore?: number; // Média de atingimento dos meses do ciclo (0-100%)
   performanceFactor: number;   // 1.0 (100%), 0.75 (90-99%), 0.0 (<90%)
@@ -180,12 +180,12 @@ export interface BprCandidateResult {
   glosaDetails?: string;
   isInactiveAtPaymentDate: boolean;
   isManuallyExcluded: boolean;
-  
+
   // Status Final
   isEligible: boolean;
   isExceptionApplied: boolean;
   ineligibilityReasons: string[];
-  
+
   // Valores Financeiros Calculados
   baseAmount: number;        // R$ valor base cheio da camada
   rateioAmount?: number;     // R$ valor do rateio da camada após fator de desempenho (baseAmount * performanceFactor) ou override manual
@@ -256,6 +256,14 @@ export interface BprLayerSummary {
   bprVsMonthlyAvgPct?: number;
   bprMultipleOfMonthlyAvg?: number;
   bprVsPeriodTotalPct?: number;
+}
+
+export interface BprLayerAdjustmentBadge {
+  kind: 'floor_locks' | 'dedicated_groups' | 'additionals' | 'locked_members';
+  label: string;
+  amount: number;
+  count?: number;
+  tone: 'positive' | 'negative' | 'neutral';
 }
 
 export interface BprTargetMultipleLayerProjection {

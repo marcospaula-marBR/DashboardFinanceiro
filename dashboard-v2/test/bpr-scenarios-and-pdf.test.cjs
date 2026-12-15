@@ -4155,6 +4155,72 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.strictEqual(matching35[0].name, 'Estudo Editado R$ 1.000');
 
   console.log('   ✅ Bloco 35 (Limpar Cenário, Editar Cenário Salvo & Recálculo Piso/Grupos Multi-Camada) aprovado!');
+
+  // ------------------------------------------------------------------
+  // Bloco 36: Badges visuais de impacto por Piso/Travamentos, Grupos, Adicionais e Fixados (E/T/O)
+  // ------------------------------------------------------------------
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(RealBprService.buildLayerAdjustmentBadges(null))),
+    [],
+    'Camada nula deve retornar lista vazia de badges'
+  );
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(RealBprService.buildLayerAdjustmentBadges({
+      camada: 'E',
+      label: 'Estratégico',
+      allocatedPercentage: 40,
+      totalLayerAmount: 4000,
+      eligibleCount: 2,
+      ineligibleCount: 0,
+      amountPerEligible: 2000,
+    }))),
+    [],
+    'Camada sem ajustes ou fixados não deve exibir badges visuais'
+  );
+
+  // Cenário integrado real sobre cands33Base/cfg33:
+  // - Piso O R$ 1.000 via switchedLocks35 abatido de E (-R$ 1.000)
+  // - Grupo Dedicado R$ 4.250 abatido proporcionalmente de E + T
+  // - Adicional R$ 500 em 33-e1 abatido de T
+  const badgesSwitchedE36 = JSON.parse(JSON.stringify(RealBprService.buildLayerAdjustmentBadges(summSwitchedE35.layers.E)));
+  const badgesSwitchedO36 = JSON.parse(JSON.stringify(RealBprService.buildLayerAdjustmentBadges(summSwitchedE35.layers.O)));
+  const bEFloor = badgesSwitchedE36.find(b => b.kind === 'floor_locks');
+  const bOFloor = badgesSwitchedO36.find(b => b.kind === 'floor_locks');
+  const bOLocked = badgesSwitchedO36.find(b => b.kind === 'locked_members');
+  assert.ok(bEFloor && bEFloor.amount === -1000 && bEFloor.tone === 'negative', 'Estratégico deve exibir badge Piso/Trav. negativo (-1000)');
+  assert.ok(bOFloor && bOFloor.amount === 1000 && bOFloor.tone === 'positive', 'Operacional deve exibir badge Piso/Trav. positivo (+1000)');
+  assert.ok(bOLocked && bOLocked.count === 4 && bOLocked.label === '4 fixados' && bOLocked.amount === 4000 && bOLocked.tone === 'neutral', 'Operacional deve exibir badge de 4 fixados totalizando R$ 4.000');
+
+  const badgesGrpE36 = JSON.parse(JSON.stringify(RealBprService.buildLayerAdjustmentBadges(grpMulti35.layers.E)));
+  const badgesGrpT36 = JSON.parse(JSON.stringify(RealBprService.buildLayerAdjustmentBadges(grpMulti35.layers.T)));
+  const bEGroups = badgesGrpE36.find(b => b.kind === 'dedicated_groups');
+  const bTGroups = badgesGrpT36.find(b => b.kind === 'dedicated_groups');
+  assert.ok(bEGroups && bEGroups.amount === -2250 && bEGroups.tone === 'negative', 'Estratégico deve exibir badge de Grupos (-2250)');
+  assert.ok(bTGroups && bTGroups.amount === -2000 && bTGroups.tone === 'negative', 'Tático deve exibir badge de Grupos (-2000)');
+
+  const simAdd36 = RealBprService.recalculateSnapshotWithNewConfig(cands33Base, {
+    ...cfg33,
+    additionalAmounts: { '33-opj1': 500 },
+    additionalDeductionSource: 'T',
+  });
+  const badgesAddT36 = JSON.parse(JSON.stringify(RealBprService.buildLayerAdjustmentBadges(simAdd36.layers.T)));
+  const bTAdd = badgesAddT36.find(b => b.kind === 'additionals');
+  assert.ok(bTAdd && bTAdd.amount === -500 && bTAdd.tone === 'negative', 'Tático deve exibir badge de Adicionais (-500)');
+
+  const singularLockBadges = JSON.parse(JSON.stringify(RealBprService.buildLayerAdjustmentBadges({
+    camada: 'O',
+    label: 'Operacional',
+    allocatedPercentage: 25,
+    totalLayerAmount: 6000,
+    lockedCount: 1,
+    lockedTotalAmount: 1000,
+    eligibleCount: 5,
+    ineligibleCount: 0,
+    amountPerEligible: 1200,
+  })));
+  assert.strictEqual(singularLockBadges.find(b => b.kind === 'locked_members').label, '1 fixado', '1 único fixado deve usar singular "1 fixado"');
+
+  console.log('   ✅ Bloco 36 (Badges visuais de impacto Piso/Travamentos, Grupos, Adicionais e Fixados E/T/O) aprovado!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);
