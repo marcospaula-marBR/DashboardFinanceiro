@@ -37,7 +37,7 @@ import {
   DollarSign, FileText, Printer, Download, Save, FileUp, Sparkles, 
   Search, Calendar, ArrowLeft, FolderArchive, Scale, Trash2, 
   RotateCcw, Check, Eye, HelpCircle, Copy, Users, Plus, Star,
-  Cloud, CloudOff, RefreshCw, Edit3
+  Cloud, CloudOff, RefreshCw, Edit3, Lock, Unlock, ListChecks
 } from "lucide-react";
 
 interface BprCockpitModalProps {
@@ -119,9 +119,10 @@ export function BprCockpitModal({
     return { E: 2.0, T: 1.5, O: 1.0 };
   });
 
-  // Atalho opcional de Piso Mínimo por Nível no Abatimento de Adicionais
+  // Atalho opcional de Piso Mínimo por Nível (com seleção de origem e travamento garantido)
   const [isFloorHelperOpen, setIsFloorHelperOpen] = useState(false);
-  const [floorTargetLayer, setFloorTargetLayer] = useState<BprCamada>('O');
+  const [floorTargetLayer, setFloorTargetLayer] = useState<BprCamada | BprCamadaVisual>('O');
+  const [floorSourceLayers, setFloorSourceLayers] = useState<BprCamada[]>(['E', 'T']);
   const [floorMinAmountInput, setFloorMinAmountInput] = useState<string>('1000');
 
   // Rastreabilidade de sincronização das preferências na nuvem (Supabase)
@@ -173,6 +174,19 @@ export function BprCockpitModal({
   const [rateioEditAmountInput, setRateioEditAmountInput] = useState('');
   const [rateioEditTargetLayers, setRateioEditTargetLayers] = useState<BprCamada[]>(['E']);
   const [rateioEditReasonInput, setRateioEditReasonInput] = useState('');
+  const [rateioEditLockOnApply, setRateioEditLockOnApply] = useState<boolean>(true);
+
+  // Assistente 2 Etapas: Lista de Contemplados & Montante por Grupo (E / T / O-PJ / O-CLT)
+  const [isWizardModalOpen, setIsWizardModalOpen] = useState(false);
+  const [wizardStep, setWizardStep] = useState<1 | 2>(1);
+  const [wizardSearch, setWizardSearch] = useState('');
+  const [wizardLayerTab, setWizardLayerTab] = useState<'ALL' | 'E' | 'T' | 'O_PJ' | 'O_CLT'>('ALL');
+  const [wizardAmounts, setWizardAmounts] = useState<{ E: string; T: string; O_PJ: string; O_CLT: string }>({
+    E: '0',
+    T: '0',
+    O_PJ: '0',
+    O_CLT: '0',
+  });
 
   // Campos do Modal de Salvar Cenário
   const [scenarioNameInput, setScenarioNameInput] = useState('');
@@ -437,17 +451,134 @@ export function BprCockpitModal({
     [config.rateioOverrides]
   );
 
+  const lockedValuesCount = useMemo(
+    () => Object.keys(config.lockedValues || {}).length,
+    [config.lockedValues]
+  );
+
+  const handleToggleLockCandidateValue = (c: BprCandidateResult) => {
+    if (!c.isEligible) return;
+    setConfig(prev => {
+      const nextLocked = { ...(prev.lockedValues || {}) };
+      const nextOverrides = { ...(prev.rateioOverrides || {}) };
+      const nextAdd = { ...(prev.additionalAmounts || {}) };
+      const nextAddReasons = { ...(prev.additionalReasons || {}) };
+
+      if (nextLocked[c.employeeId]) {
+        delete nextLocked[c.employeeId];
+      } else {
+        const freezeVal = Number((c.allocatedAmount ?? c.rateioAmount ?? 0).toFixed(2));
+        nextLocked[c.employeeId] = {
+          amount: freezeVal,
+          sourceLayers: [c.camada],
+          reason: 'Valor fixado manualmente',
+        };
+        delete nextOverrides[c.employeeId];
+        delete nextAdd[c.employeeId];
+        delete nextAddReasons[c.employeeId];
+      }
+
+      return {
+        ...prev,
+        lockedValues: nextLocked,
+        rateioOverrides: nextOverrides,
+        additionalAmounts: nextAdd,
+        additionalReasons: nextAddReasons,
+      };
+    });
+  };
+
+  const handleClearAllLockedValues = () => {
+    setConfig(prev => ({
+      ...prev,
+      lockedValues: {},
+    }));
+  };
+
+  const handleToggleOperationalSplit = () => {
+    setConfig(prev => {
+      const nextSplit = !prev.splitOperationalByLink;
+      if (!nextSplit) {
+        return {
+          ...prev,
+          splitOperationalByLink: false,
+        };
+      }
+      const curOpTotal = summary.layers.O.totalLayerAmount || 0;
+      const opCands = summary.candidates.filter(c => c.isEligible && !c.dedicatedGroupId && c.camada === 'O');
+      const pjCount = opCands.filter(c => BprService.resolveCandidateVisualCamada(c) === 'O_PJ').length;
+      const cltCount = opCands.length - pjCount;
+      let initPj = Number((curOpTotal / 2).toFixed(2));
+      if (pjCount + cltCount > 0) {
+        initPj = Number(((curOpTotal * pjCount) / (pjCount + cltCount)).toFixed(2));
+      }
+      const initClt = Number(Math.max(0, curOpTotal - initPj).toFixed(2));
+      const existingSub = prev.operationalSubAmounts;
+      const hasExisting = existingSub && (existingSub.O_PJ > 0 || existingSub.O_CLT > 0);
+      return {
+        ...prev,
+        splitOperationalByLink: true,
+        operationalSubAmounts: hasExisting ? existingSub : { O_PJ: initPj, O_CLT: initClt },
+      };
+    });
+  };
+
+  const handleUpdateOperationalSubAmount = (subKey: 'O_PJ' | 'O_CLT', rawVal: string) => {
+    const val = Math.max(0, Number((parseFloat(rawVal) || 0).toFixed(2)));
+    setConfig(prev => {
+      const fallbackPj = summary.layers.O.opPjAmount ?? 0;
+      const fallbackClt = summary.layers.O.opCltAmount ?? 0;
+      const curSub = prev.operationalSubAmounts || { O_PJ: fallbackPj, O_CLT: fallbackClt };
+      const nextSub = { ...curSub, [subKey]: val };
+      const nextO = Number((nextSub.O_PJ + nextSub.O_CLT).toFixed(2));
+
+      if (prev.splitMode === 'amount') {
+        const curTier = prev.tierAmounts || {
+          E: summary.layers.E.totalLayerAmount,
+          T: summary.layers.T.totalLayerAmount,
+          O: nextO,
+        };
+        const updatedTier = { ...curTier, O: nextO };
+        const newTotal = Number((updatedTier.E + updatedTier.T + updatedTier.O).toFixed(2));
+        let newSplits = prev.tierSplits;
+        if (newTotal > 0) {
+          const ePct = Number(((updatedTier.E / newTotal) * 100).toFixed(1));
+          const tPct = Number(((updatedTier.T / newTotal) * 100).toFixed(1));
+          const oPct = Math.max(0, Number((100 - ePct - tPct).toFixed(1)));
+          newSplits = { E: ePct, T: tPct, O: oPct };
+        }
+        return {
+          ...prev,
+          splitOperationalByLink: true,
+          operationalSubAmounts: nextSub,
+          tierAmounts: updatedTier,
+          totalPoolAmount: newTotal,
+          tierSplits: newSplits,
+        };
+      }
+
+      return {
+        ...prev,
+        splitOperationalByLink: true,
+        operationalSubAmounts: nextSub,
+      };
+    });
+  };
+
   const handleOpenRateioEditModal = (candidate: BprCandidateResult) => {
     if (!candidate.isEligible) return;
     const currentRateio = candidate.rateioAmount ?? candidate.allocatedAmount ?? 0;
     const defaultTargets: BprCamada[] =
-      candidate.rateioOverrideTargetLayers && candidate.rateioOverrideTargetLayers.length > 0
-        ? candidate.rateioOverrideTargetLayers
-        : [candidate.camada];
+      candidate.lockedSourceLayers && candidate.lockedSourceLayers.length > 0
+        ? candidate.lockedSourceLayers
+        : candidate.rateioOverrideTargetLayers && candidate.rateioOverrideTargetLayers.length > 0
+          ? candidate.rateioOverrideTargetLayers
+          : [candidate.camada];
     setRateioEditCandidate(candidate);
     setRateioEditAmountInput(currentRateio.toFixed(2));
     setRateioEditTargetLayers(defaultTargets);
-    setRateioEditReasonInput(candidate.rateioOverrideReason || '');
+    setRateioEditReasonInput(candidate.lockedReason || candidate.rateioOverrideReason || '');
+    setRateioEditLockOnApply(candidate.isValueLocked ?? true);
   };
 
   const handleToggleRateioTargetLayer = (layer: BprCamada) => {
@@ -468,7 +599,7 @@ export function BprCockpitModal({
 
   const rateioEditOrigAmount = useMemo(() => {
     if (!rateioEditCandidate) return 0;
-    return rateioEditCandidate.isRateioOverridden
+    return (rateioEditCandidate.isValueLocked || rateioEditCandidate.isRateioOverridden)
       ? (rateioEditCandidate.originalRateioAmount ?? rateioEditCandidate.rateioAmount ?? 0)
       : (rateioEditCandidate.rateioAmount ?? rateioEditCandidate.allocatedAmount ?? 0);
   }, [rateioEditCandidate]);
@@ -480,36 +611,67 @@ export function BprCockpitModal({
 
   const rateioEditPreviewSummary = useMemo(() => {
     if (!rateioEditCandidate) return null;
+    const nextLocked = { ...(config.lockedValues || {}) };
+    const nextOverrides = { ...(config.rateioOverrides || {}) };
+    if (rateioEditLockOnApply) {
+      nextLocked[rateioEditCandidate.employeeId] = {
+        amount: rateioEditParsedAmount,
+        sourceLayers: rateioEditTargetLayers,
+        reason: rateioEditReasonInput.trim().slice(0, 120) || 'Valor fixado manualmente',
+      };
+      delete nextOverrides[rateioEditCandidate.employeeId];
+    } else {
+      delete nextLocked[rateioEditCandidate.employeeId];
+      nextOverrides[rateioEditCandidate.employeeId] = {
+        amount: rateioEditParsedAmount,
+        targetLayers: rateioEditTargetLayers,
+        reason: rateioEditReasonInput.trim().slice(0, 120) || undefined,
+      };
+    }
     const previewConfig: BprRuleConfig = {
       ...config,
-      rateioOverrides: {
-        ...(config.rateioOverrides || {}),
-        [rateioEditCandidate.employeeId]: {
-          amount: rateioEditParsedAmount,
-          targetLayers: rateioEditTargetLayers,
-          reason: rateioEditReasonInput.trim().slice(0, 120) || undefined,
-        },
-      },
+      lockedValues: nextLocked,
+      rateioOverrides: nextOverrides,
     };
     return BprService.calculateBpr(employees, monthlyCosts, previewConfig);
-  }, [rateioEditCandidate, config, rateioEditParsedAmount, rateioEditTargetLayers, rateioEditReasonInput, employees, monthlyCosts]);
+  }, [rateioEditCandidate, config, rateioEditParsedAmount, rateioEditTargetLayers, rateioEditReasonInput, rateioEditLockOnApply, employees, monthlyCosts]);
 
   const handleConfirmRateioEdit = () => {
     if (!rateioEditCandidate) return;
     setConfig(prev => {
       const nextOverrides = { ...(prev.rateioOverrides || {}) };
-      if (Math.abs(rateioEditDiff) < 0.01 && !rateioEditReasonInput.trim()) {
-        delete nextOverrides[rateioEditCandidate.employeeId];
-      } else {
-        nextOverrides[rateioEditCandidate.employeeId] = {
+      const nextLocked = { ...(prev.lockedValues || {}) };
+      const nextAdd = { ...(prev.additionalAmounts || {}) };
+      const nextAddReasons = { ...(prev.additionalReasons || {}) };
+      const cleanReason = rateioEditReasonInput.trim().slice(0, 120) || undefined;
+
+      if (rateioEditLockOnApply) {
+        nextLocked[rateioEditCandidate.employeeId] = {
           amount: rateioEditParsedAmount,
-          targetLayers: rateioEditTargetLayers,
-          reason: rateioEditReasonInput.trim().slice(0, 120) || undefined,
+          sourceLayers: rateioEditTargetLayers,
+          reason: cleanReason || 'Valor fixado manualmente',
         };
+        delete nextOverrides[rateioEditCandidate.employeeId];
+        delete nextAdd[rateioEditCandidate.employeeId];
+        delete nextAddReasons[rateioEditCandidate.employeeId];
+      } else {
+        delete nextLocked[rateioEditCandidate.employeeId];
+        if (Math.abs(rateioEditDiff) < 0.01 && !cleanReason) {
+          delete nextOverrides[rateioEditCandidate.employeeId];
+        } else {
+          nextOverrides[rateioEditCandidate.employeeId] = {
+            amount: rateioEditParsedAmount,
+            targetLayers: rateioEditTargetLayers,
+            reason: cleanReason,
+          };
+        }
       }
       return {
         ...prev,
         rateioOverrides: nextOverrides,
+        lockedValues: nextLocked,
+        additionalAmounts: nextAdd,
+        additionalReasons: nextAddReasons,
       };
     });
     setRateioEditCandidate(null);
@@ -518,10 +680,13 @@ export function BprCockpitModal({
   const handleRemoveRateioOverride = (employeeId: string) => {
     setConfig(prev => {
       const nextOverrides = { ...(prev.rateioOverrides || {}) };
+      const nextLocked = { ...(prev.lockedValues || {}) };
       delete nextOverrides[employeeId];
+      delete nextLocked[employeeId];
       return {
         ...prev,
         rateioOverrides: nextOverrides,
+        lockedValues: nextLocked,
       };
     });
   };
@@ -569,54 +734,162 @@ export function BprCockpitModal({
     });
   };
 
+  const handleFloorTargetLayerChange = (nextTarget: BprCamada | BprCamadaVisual) => {
+    setFloorTargetLayer(nextTarget);
+    const baseCamada: BprCamada = (nextTarget === 'O_PJ' || nextTarget === 'O_CLT') ? 'O' : nextTarget;
+    setFloorSourceLayers((['E', 'T', 'O'] as BprCamada[]).filter(k => k !== baseCamada));
+  };
+
+  const handleToggleFloorSourceLayer = (layer: BprCamada) => {
+    setFloorSourceLayers(prev => {
+      const exists = prev.includes(layer);
+      if (exists && prev.length <= 1) return prev;
+      const next = exists ? prev.filter(k => k !== layer) : [...prev, layer];
+      return (['E', 'T', 'O'] as BprCamada[]).filter(k => next.includes(k));
+    });
+  };
+
   const floorComplementPreview = useMemo(() => {
     const parsedMin = parseFloat(floorMinAmountInput.replace(',', '.')) || 0;
-    return BprService.computeLayerFloorComplement(summary, floorTargetLayer, parsedMin);
-  }, [summary, floorTargetLayer, floorMinAmountInput]);
+    return BprService.computeLayerFloorComplement(summary, floorTargetLayer, parsedMin, floorSourceLayers);
+  }, [summary, floorTargetLayer, floorMinAmountInput, floorSourceLayers]);
 
   const handleApplyFloorMinimum = () => {
     const parsedMin = Math.max(0, Number((parseFloat(floorMinAmountInput.replace(',', '.')) || 0).toFixed(2)));
-    const { eligibleIds, complementPerEligible, sourceLayers } = floorComplementPreview;
+    const { eligibleIds, affectedIds, sourceLayers } = floorComplementPreview;
     if (eligibleIds.length === 0 || parsedMin <= 0) return;
 
-    const layerNames: Record<BprCamada, string> = {
+    const layerNames: Record<BprCamada | BprCamadaVisual, string> = {
       E: 'Estratégico (E)',
       T: 'Tático (T)',
       O: 'Operacional (O)',
+      O_PJ: 'Operacional - PJ',
+      O_CLT: 'Operacional - CLT',
     };
 
+    const idsToPin = affectedIds.length > 0 ? affectedIds : [];
+
     setConfig(prev => {
+      const nextLocked = { ...(prev.lockedValues || {}) };
+      const nextOverrides = { ...(prev.rateioOverrides || {}) };
       const nextAmounts = { ...(prev.additionalAmounts || {}) };
       const nextReasons = { ...(prev.additionalReasons || {}) };
       const reasonTag = `Piso mínimo ${formatCurrency(parsedMin)} (${floorTargetLayer})`;
 
       eligibleIds.forEach(id => {
-        if (complementPerEligible > 0) {
-          nextAmounts[id] = complementPerEligible;
-          nextReasons[id] = reasonTag;
-        } else {
+        if (String(nextReasons[id] || '').startsWith('Piso mínimo')) {
           delete nextAmounts[id];
-          if (String(nextReasons[id] || '').startsWith('Piso mínimo')) {
-            delete nextReasons[id];
-          }
+          delete nextReasons[id];
+        }
+        if (idsToPin.includes(id)) {
+          nextLocked[id] = {
+            amount: parsedMin,
+            sourceLayers,
+            reason: reasonTag,
+          };
+          delete nextOverrides[id];
+          delete nextAmounts[id];
+          delete nextReasons[id];
         }
       });
 
       return {
         ...prev,
+        lockedValues: nextLocked,
+        rateioOverrides: nextOverrides,
         additionalAmounts: nextAmounts,
         additionalReasons: nextReasons,
-        additionalDeductionSource: 'selected_layers',
-        additionalDeductionLayers: sourceLayers,
       };
     });
 
     setSaveSuccessToast(
-      complementPerEligible > 0
-        ? `Piso mínimo aplicado em ${layerNames[floorTargetLayer]} (${eligibleIds.length} elegíveis) com abatimento de ${sourceLayers.join(' + ')}!`
+      idsToPin.length > 0
+        ? `Piso garantido de ${formatCurrency(parsedMin)} fixado em ${idsToPin.length} favorecido(s) de ${layerNames[floorTargetLayer]}, abatendo a diferença de ${sourceLayers.join(' + ')}!`
         : `${layerNames[floorTargetLayer]} já atinge ou supera o piso de ${formatCurrency(parsedMin)}.`
     );
-    setTimeout(() => setSaveSuccessToast(null), 3500);
+    setTimeout(() => setSaveSuccessToast(null), 4000);
+  };
+
+  // Assistente 2 Etapas: Abrir e Aplicar Lista de Contemplados & Montante por Grupo
+  const wizardGroupStats = useMemo(() => {
+    const counts = { E: 0, T: 0, O_PJ: 0, O_CLT: 0 };
+    summary.candidates.forEach(c => {
+      if (!c.isEligible || c.dedicatedGroupId) return;
+      const vk = BprService.resolveCandidateVisualCamada(c);
+      if (vk === 'E' || vk === 'T' || vk === 'O_PJ' || vk === 'O_CLT') {
+        counts[vk] += 1;
+      }
+    });
+    return counts;
+  }, [summary.candidates]);
+
+  const handleOpenWizardModal = (initialStep: 1 | 2 = 1) => {
+    const eAmt = summary.layers.E.realDistributedAmount ?? summary.layers.E.totalLayerAmount;
+    const tAmt = summary.layers.T.realDistributedAmount ?? summary.layers.T.totalLayerAmount;
+    const oAmt = summary.layers.O.realDistributedAmount ?? summary.layers.O.totalLayerAmount;
+    const opPjAmt = summary.layers.O.isOperationalSplit
+      ? (summary.layers.O.opPjAmount ?? 0)
+      : Number((wizardGroupStats.O_PJ + wizardGroupStats.O_CLT > 0 ? (oAmt * wizardGroupStats.O_PJ) / (wizardGroupStats.O_PJ + wizardGroupStats.O_CLT) : oAmt / 2).toFixed(2));
+    const opCltAmt = summary.layers.O.isOperationalSplit
+      ? (summary.layers.O.opCltAmount ?? 0)
+      : Number(Math.max(0, oAmt - opPjAmt).toFixed(2));
+
+    setWizardAmounts({
+      E: eAmt.toFixed(2),
+      T: tAmt.toFixed(2),
+      O_PJ: opPjAmt.toFixed(2),
+      O_CLT: opCltAmt.toFixed(2),
+    });
+    setWizardSearch('');
+    setWizardLayerTab('ALL');
+    setWizardStep(initialStep);
+    setIsWizardModalOpen(true);
+  };
+
+  const handleWizardApplyFloorOp1000 = () => {
+    const totalBudget = Number((summary.totalPoolAmount || config.totalPoolAmount || 0).toFixed(2));
+    const pjNeeded = Number((wizardGroupStats.O_PJ * 1000).toFixed(2));
+    const cltNeeded = Number((wizardGroupStats.O_CLT * 1000).toFixed(2));
+    const opTotalNeeded = pjNeeded + cltNeeded;
+    const remainingForET = Math.max(0, Number((totalBudget - opTotalNeeded).toFixed(2)));
+    const curE = Math.max(0, parseFloat(wizardAmounts.E.replace(',', '.')) || 0);
+    const curT = Math.max(0, parseFloat(wizardAmounts.T.replace(',', '.')) || 0);
+    const sumET = curE + curT;
+    const nextE = sumET > 0
+      ? Number((remainingForET * (curE / sumET)).toFixed(2))
+      : Number((remainingForET / 2).toFixed(2));
+    const nextT = Number(Math.max(0, remainingForET - nextE).toFixed(2));
+    setWizardAmounts({
+      E: nextE.toFixed(2),
+      T: nextT.toFixed(2),
+      O_PJ: pjNeeded.toFixed(2),
+      O_CLT: cltNeeded.toFixed(2),
+    });
+  };
+
+  const handleApplyWizardDistribution = () => {
+    const eAmt = Math.max(0, Number((parseFloat(wizardAmounts.E.replace(',', '.')) || 0).toFixed(2)));
+    const tAmt = Math.max(0, Number((parseFloat(wizardAmounts.T.replace(',', '.')) || 0).toFixed(2)));
+    const pjAmt = Math.max(0, Number((parseFloat(wizardAmounts.O_PJ.replace(',', '.')) || 0).toFixed(2)));
+    const cltAmt = Math.max(0, Number((parseFloat(wizardAmounts.O_CLT.replace(',', '.')) || 0).toFixed(2)));
+    const oAmt = Number((pjAmt + cltAmt).toFixed(2));
+    const newTotal = Number((eAmt + tAmt + oAmt).toFixed(2));
+    if (newTotal <= 0) return;
+
+    const ePct = Number(((eAmt / newTotal) * 100).toFixed(1));
+    const tPct = Number(((tAmt / newTotal) * 100).toFixed(1));
+    const oPct = Math.max(0, Number((100 - ePct - tPct).toFixed(1)));
+
+    setConfig(prev => ({
+      ...prev,
+      splitMode: 'amount',
+      splitOperationalByLink: true,
+      operationalSubAmounts: { O_PJ: pjAmt, O_CLT: cltAmt },
+      tierAmounts: { E: eAmt, T: tAmt, O: oAmt },
+      tierSplits: { E: ePct, T: tPct, O: oPct },
+      totalPoolAmount: newTotal,
+    }));
+    setIsWizardModalOpen(false);
   };
 
   // CRUD de Grupos de Montante Específico (Rateio Exclusivo)
@@ -1115,8 +1388,15 @@ export function BprCockpitModal({
     const rateioOvDesc = rateioOvCount > 0
       ? ` | Ajustes Manuais de Rateio: ${rateioOvCount} favorecido(s)`
       : '';
+    const lockedCount = Object.keys(config.lockedValues || {}).length;
+    const lockedDesc = lockedCount > 0
+      ? ` | Valores Fixados (Travados): ${lockedCount} favorecido(s)`
+      : '';
+    const opSplitDesc = summary.layers.O.isOperationalSplit
+      ? ` | Operacional Dividido: PJ ${formatCurrency(summary.layers.O.opPjAmount || 0)} (${summary.layers.O.opPjEligibleCount || 0} fav.) · CLT ${formatCurrency(summary.layers.O.opCltAmount || 0)} (${summary.layers.O.opCltEligibleCount || 0} fav.)`
+      : '';
 
-    return `Ciclo ${cycleLabel} ${config.year} | Montante R$ ${summary.totalPoolAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} | ${splitDesc}${dedicatedDesc}${addDesc}${rateioOvDesc} | ${glosaDesc} | ${inativoDesc} | ${empresasDesc} | ${vinculosDesc}`;
+    return `Ciclo ${cycleLabel} ${config.year} | Montante R$ ${summary.totalPoolAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} | ${splitDesc}${opSplitDesc}${dedicatedDesc}${addDesc}${lockedDesc}${rateioOvDesc} | ${glosaDesc} | ${inativoDesc} | ${empresasDesc} | ${vinculosDesc}`;
   };
 
   // Abrir Modal de Salvar Cenário
@@ -2370,6 +2650,74 @@ export function BprCockpitModal({
                       )}
                     </>
                   )}
+
+                  {/* Controle Opcional de Divisão Operacional PJ x CLT */}
+                  <div className="pt-2 border-t border-emerald-200/80 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-black text-emerald-900">
+                        Dividir Montante Operacional (PJ × CLT)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleToggleOperationalSplit}
+                        className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[10px] font-black uppercase transition-all cursor-pointer border ${
+                          config.splitOperationalByLink
+                            ? 'bg-emerald-600 text-white border-emerald-700'
+                            : 'bg-white text-emerald-700 border-emerald-300 hover:bg-emerald-100'
+                        }`}
+                      >
+                        {config.splitOperationalByLink ? 'Dividido Ativo' : 'Dividir PJ / CLT'}
+                      </button>
+                    </div>
+
+                    {config.splitOperationalByLink && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="bg-white/90 border border-teal-200 rounded-lg p-2 space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-black text-teal-800 uppercase">Operacional - PJ</span>
+                            <span className="text-[10px] font-mono text-teal-700">{summary.layers.O.opPjEligibleCount || 0} fav.</span>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <span className="text-[10px] font-bold text-slate-400">R$</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="500"
+                              aria-label="Montante Operacional PJ em reais"
+                              value={config.operationalSubAmounts?.O_PJ ?? (summary.layers.O.opPjAmount || 0)}
+                              onChange={e => handleUpdateOperationalSubAmount('O_PJ', e.target.value)}
+                              className="w-full min-h-[34px] bg-white border border-teal-300 rounded-md px-2 py-0.5 text-right font-mono font-black text-xs text-teal-900 outline-none focus:border-teal-500"
+                            />
+                          </div>
+                          <span className="text-[10px] font-mono text-slate-600 block text-right">
+                            {formatCurrency(summary.layers.O.opPjAmountPerEligible || 0)} / fav.
+                          </span>
+                        </div>
+
+                        <div className="bg-white/90 border border-emerald-200 rounded-lg p-2 space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-black text-emerald-800 uppercase">Operacional - CLT</span>
+                            <span className="text-[10px] font-mono text-emerald-700">{summary.layers.O.opCltEligibleCount || 0} fav.</span>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <span className="text-[10px] font-bold text-slate-400">R$</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="500"
+                              aria-label="Montante Operacional CLT em reais"
+                              value={config.operationalSubAmounts?.O_CLT ?? (summary.layers.O.opCltAmount || 0)}
+                              onChange={e => handleUpdateOperationalSubAmount('O_CLT', e.target.value)}
+                              className="w-full min-h-[34px] bg-white border border-emerald-300 rounded-md px-2 py-0.5 text-right font-mono font-black text-xs text-emerald-900 outline-none focus:border-emerald-500"
+                            />
+                          </div>
+                          <span className="text-[10px] font-mono text-slate-600 block text-right">
+                            {formatCurrency(summary.layers.O.opCltAmountPerEligible || 0)} / fav.
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -2494,7 +2842,7 @@ export function BprCockpitModal({
                   {isFloorHelperOpen && (
                     <div className="p-3 border-t border-amber-200/70 space-y-2.5 bg-white">
                       <p className="text-[11px] text-slate-600 leading-snug">
-                        Calcula automaticamente a diferença para que cada elegível do nível receba pelo menos o piso, abatendo a diferença proporcionalmente dos demais níveis.
+                        Garante e <strong>trava</strong> o valor mínimo exato em cada favorecido do nível (mesmo com fator 75% ou novos ajustes), abatendo apenas a diferença necessária das camadas de origem escolhidas.
                       </p>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -2505,10 +2853,12 @@ export function BprCockpitModal({
                           <select
                             aria-label="Nível alvo do piso mínimo"
                             value={floorTargetLayer}
-                            onChange={e => setFloorTargetLayer(e.target.value as BprCamada)}
+                            onChange={e => handleFloorTargetLayerChange(e.target.value as BprCamada | BprCamadaVisual)}
                             className="w-full min-h-[40px] bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 outline-none focus:border-amber-500"
                           >
-                            <option value="O">Operacional (O)</option>
+                            <option value="O">Operacional (PJ + CLT)</option>
+                            <option value="O_CLT">Somente Operacional - CLT</option>
+                            <option value="O_PJ">Somente Operacional - PJ</option>
                             <option value="T">Tático (T)</option>
                             <option value="E">Estratégico (E)</option>
                           </select>
@@ -2516,7 +2866,7 @@ export function BprCockpitModal({
 
                         <div>
                           <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
-                            Piso Mínimo por Pessoa (R$)
+                            Piso Mínimo Garantido (R$)
                           </label>
                           <input
                             type="number"
@@ -2530,24 +2880,54 @@ export function BprCockpitModal({
                         </div>
                       </div>
 
+                      <div className="space-y-1">
+                        <span className="text-[10px] font-bold uppercase text-slate-500 block">
+                          De onde abater a diferença necessária?
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(['E', 'T', 'O'] as BprCamada[]).map(layerKey => {
+                            const selected = floorSourceLayers.includes(layerKey);
+                            return (
+                              <button
+                                key={layerKey}
+                                type="button"
+                                onClick={() => handleToggleFloorSourceLayer(layerKey)}
+                                className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-black cursor-pointer transition-all inline-flex items-center gap-1 ${
+                                  selected
+                                    ? 'bg-amber-100 border-amber-400 text-amber-900'
+                                    : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                                }`}
+                              >
+                                {selected && <Check size={12} />}
+                                <span>{layerKey === 'E' ? 'Estratégico (E)' : layerKey === 'T' ? 'Tático (T)' : 'Operacional (O)'}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
                       {floorComplementPreview.eligibleIds.length > 0 ? (
                         <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-[11px] space-y-1">
                           <div className="flex justify-between">
-                            <span className="text-slate-600">Cota base atual ({floorComplementPreview.eligibleIds.length} elegíveis):</span>
-                            <strong className="font-mono text-slate-900">{formatCurrency(floorComplementPreview.currentBasePerEligible)}</strong>
+                            <span className="text-slate-600">Elegíveis no alvo ({floorComplementPreview.eligibleIds.length}):</span>
+                            <strong className="font-mono text-slate-900">
+                              Menor atual: {formatCurrency(floorComplementPreview.minCurrentAmount)}
+                            </strong>
                           </div>
                           <div className="flex justify-between">
-                            <span className="text-slate-600">Complemento p/ pessoa:</span>
-                            <strong className="font-mono text-amber-700">+ {formatCurrency(floorComplementPreview.complementPerEligible)}</strong>
+                            <span className="text-slate-600">Beneficiários ajustados e travados:</span>
+                            <strong className="font-mono text-amber-700">
+                              {floorComplementPreview.affectedIds.length} de {floorComplementPreview.eligibleIds.length}
+                            </strong>
                           </div>
                           <div className="flex justify-between pt-1 border-t border-slate-200 font-black">
-                            <span className="text-slate-700">Total abatido de {floorComplementPreview.sourceLayers.join(' + ')}:</span>
-                            <span className="font-mono text-slate-900">{formatCurrency(floorComplementPreview.totalComplement)}</span>
+                            <span className="text-slate-700">Diferença total abatida de {floorComplementPreview.sourceLayers.join(' + ')}:</span>
+                            <span className="font-mono text-slate-900">{formatCurrency(floorComplementPreview.exactShortfallTotal)}</span>
                           </div>
                         </div>
                       ) : (
                         <div className="text-[11px] text-amber-700 font-medium">
-                          Nenhum elegível na camada selecionada para aplicar piso.
+                          Nenhum elegível no filtro selecionado para aplicar piso.
                         </div>
                       )}
 
@@ -2555,9 +2935,10 @@ export function BprCockpitModal({
                         type="button"
                         disabled={floorComplementPreview.eligibleIds.length === 0 || (parseFloat(floorMinAmountInput) || 0) <= 0}
                         onClick={handleApplyFloorMinimum}
-                        className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-slate-950 text-xs font-black uppercase tracking-wider shadow-xs transition-all cursor-pointer active:scale-95"
+                        className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-slate-950 text-xs font-black uppercase tracking-wider shadow-xs transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-1.5"
                       >
-                        Aplicar Piso e Abater de {floorComplementPreview.sourceLayers.join(' + ')}
+                        <Lock size={14} />
+                        <span>Garantir e Travar Piso em {floorComplementPreview.sourceLayers.join(' + ')}</span>
                       </button>
                     </div>
                   )}
@@ -3154,6 +3535,26 @@ export function BprCockpitModal({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleOpenWizardModal(1)}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 shadow-sm active:scale-95"
+                  title="Selecionar/confirmar contemplados em lista e destinar montante específico para E, T, Operacional - PJ e Operacional - CLT"
+                >
+                  <ListChecks size={15} />
+                  <span>Lista &amp; Grupos por Nível</span>
+                </button>
+                {lockedValuesCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearAllLockedValues}
+                    className="min-h-[40px] px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-xs font-black transition-all cursor-pointer flex items-center gap-1.5"
+                    title="Destravar todos os valores fixados manualmente"
+                  >
+                    <Unlock size={13} />
+                    <span>Destravar Fixados ({lockedValuesCount})</span>
+                  </button>
+                )}
                 {rateioOverridesCount > 0 && (
                   <button
                     type="button"
@@ -3668,17 +4069,19 @@ export function BprCockpitModal({
                                 R$ 0,00
                               </span>
                             )}
-                            {c.isEligible && c.isRateioOverridden && (
+                            {c.isEligible && (c.isValueLocked || c.isRateioOverridden) && (
                               <div className="flex flex-col items-end gap-0.5">
-                                <span className="text-[10px] font-bold text-sky-700 font-mono">
-                                  Orig: {formatCurrency(c.originalRateioAmount ?? 0)} → {(c.rateioOverrideTargetLayers || []).join('+')}
+                                <span className={`text-[10px] font-bold font-mono ${c.isValueLocked ? 'text-amber-700' : 'text-sky-700'}`}>
+                                  {c.isValueLocked
+                                    ? `Fixado · Orig: ${formatCurrency(c.originalRateioAmount ?? 0)}`
+                                    : `Orig: ${formatCurrency(c.originalRateioAmount ?? 0)} → ${(c.rateioOverrideTargetLayers || []).join('+')}`}
                                 </span>
                                 <button
                                   type="button"
                                   onClick={() => handleRemoveRateioOverride(c.employeeId)}
                                   className="text-[10px] font-black text-sky-600 hover:text-rose-600 underline cursor-pointer"
                                 >
-                                  Restaurar padrão
+                                  {c.isValueLocked ? 'Destravar' : 'Restaurar padrão'}
                                 </button>
                               </div>
                             )}
@@ -3771,12 +4174,32 @@ export function BprCockpitModal({
 
                         {/* Valor Total BPR */}
                         <td className="py-3.5 px-5 text-right">
-                          <div className="space-y-0.5">
-                            <span className={`text-base font-black font-mono block ${
-                              c.isEligible ? 'text-emerald-600' : 'text-slate-300'
-                            }`}>
-                              {c.isEligible ? formatCurrency(c.allocatedAmount) : 'R$ 0,00'}
-                            </span>
+                          <div className="space-y-1 flex flex-col items-end">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <span className={`text-base font-black font-mono ${
+                                c.isEligible ? (c.isValueLocked ? 'text-amber-700' : 'text-emerald-600') : 'text-slate-300'
+                              }`}>
+                                {c.isEligible ? formatCurrency(c.allocatedAmount) : 'R$ 0,00'}
+                              </span>
+                              {c.isEligible && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleLockCandidateValue(c)}
+                                  title={c.isValueLocked
+                                    ? 'Valor travado (imune a novas redistribuições). Clique para destravar.'
+                                    : 'Fixar este valor para que novas distribuições não o alterem'}
+                                  aria-label={c.isValueLocked ? `Destravar valor de ${displayName}` : `Fixar valor de ${displayName}`}
+                                  className={`min-w-[28px] min-h-[28px] px-1.5 py-1 rounded-lg border inline-flex items-center justify-center gap-1 transition-all cursor-pointer text-[10px] font-black ${
+                                    c.isValueLocked
+                                      ? 'bg-amber-100 border-amber-400 text-amber-900 hover:bg-amber-200'
+                                      : 'bg-slate-50 border-slate-200 text-slate-400 hover:text-amber-700 hover:border-amber-300 hover:bg-amber-50'
+                                  }`}
+                                >
+                                  {c.isValueLocked ? <Lock size={12} /> : <Unlock size={12} />}
+                                  {c.isValueLocked && <span>Fixado</span>}
+                                </button>
+                              )}
+                            </div>
                             {c.isEligible && (c.additionalAmount || 0) > 0 && (
                               <div className="flex flex-col items-end gap-0.5">
                                 <span
@@ -7399,6 +7822,25 @@ export function BprCockpitModal({
                 </div>
               )}
 
+              {/* Opção de Travar Valor */}
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50/80 border border-amber-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rateioEditLockOnApply}
+                  onChange={e => setRateioEditLockOnApply(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 accent-amber-600 cursor-pointer shrink-0"
+                />
+                <div className="text-xs leading-snug">
+                  <strong className="font-black text-amber-900 flex items-center gap-1.5">
+                    <Lock size={13} className="text-amber-700 shrink-0" />
+                    <span>Fixar / travar este valor (imune a novas redistribuições)</span>
+                  </strong>
+                  <span className="text-[11px] text-amber-800/80 block mt-0.5">
+                    Quando marcado, ajustes posteriores em outras pessoas ou camadas não alteram este valor.
+                  </span>
+                </div>
+              </label>
+
               {/* Justificativa Opcional */}
               <div>
                 <label className="text-xs font-black text-slate-700 uppercase tracking-wider block mb-1.5">
@@ -7416,7 +7858,7 @@ export function BprCockpitModal({
             </div>
 
             <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 shrink-0">
-              {rateioEditCandidate.isRateioOverridden ? (
+              {(rateioEditCandidate.isValueLocked || rateioEditCandidate.isRateioOverridden) ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -7426,7 +7868,7 @@ export function BprCockpitModal({
                   className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-xs font-black cursor-pointer flex items-center gap-1.5"
                 >
                   <RotateCcw size={14} />
-                  <span>Restaurar Padrão</span>
+                  <span>{rateioEditCandidate.isValueLocked ? 'Destravar e Restaurar' : 'Restaurar Padrão'}</span>
                 </button>
               ) : (
                 <span className="text-[11px] text-slate-500 font-medium">
@@ -7447,9 +7889,320 @@ export function BprCockpitModal({
                   onClick={handleConfirmRateioEdit}
                   className="min-h-[44px] px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black uppercase shadow-md cursor-pointer flex items-center gap-1.5 active:scale-95"
                 >
-                  <Check size={15} />
-                  <span>Aplicar Redistribuição</span>
+                  {rateioEditLockOnApply ? <Lock size={15} /> : <Check size={15} />}
+                  <span>{rateioEditLockOnApply ? 'Fixar & Redistribuir' : 'Aplicar Redistribuição'}</span>
                 </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL ASSISTENTE 2 ETAPAS: LISTA DE CONTEMPLADOS & MONTANTE POR GRUPO (E / T / O-PJ / O-CLT) */}
+      {isWizardModalOpen && (
+        <div className="fixed inset-0 z-[130] flex items-end sm:items-center justify-center bg-slate-900/65 backdrop-blur-sm p-0 sm:p-4 animate-in fade-in">
+          <div className="bg-white w-full sm:max-w-4xl rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[94vh]">
+            <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="font-black text-base flex items-center gap-2">
+                  <ListChecks size={18} className="text-emerald-400 shrink-0" />
+                  <span>Lista de Contemplados &amp; Montante por Grupo</span>
+                </h3>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Passo {wizardStep} de 2 · {wizardStep === 1 ? 'Confirme quem participa do rateio BPR' : 'Destine o montante exato por nível (separando Operacional PJ de CLT)'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsWizardModalOpen(false)}
+                aria-label="Fechar assistente de contemplados"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {/* Indicador de Etapas Mobile First */}
+            <div className="px-4 sm:px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setWizardStep(1)}
+                className={`flex-1 min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1.5 border ${
+                  wizardStep === 1
+                    ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <span>1. Confirmar Lista ({summary.totalEligible} contemplados)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenWizardModal(2)}
+                className={`flex-1 min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1.5 border ${
+                  wizardStep === 2
+                    ? 'bg-sky-600 text-white border-sky-700 shadow-xs'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <span>2. Montante por Grupo (PJ × CLT)</span>
+              </button>
+            </div>
+
+            {wizardStep === 1 ? (
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-3 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={wizardSearch}
+                      onChange={e => setWizardSearch(e.target.value)}
+                      placeholder="Buscar por nome, empresa ou atuação..."
+                      className="w-full min-h-[42px] bg-slate-50 border border-slate-200 focus:border-emerald-500 rounded-xl pl-9 pr-8 py-2 text-xs text-slate-800 outline-none"
+                    />
+                    {wizardSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setWizardSearch('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        <X size={14} />
+                      </button>
+                    )}
+                  </div>
+                  {(config.manuallyExcludedEmployeeIds || []).length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setConfig(prev => ({ ...prev, manuallyExcludedEmployeeIds: [] }))}
+                      className="min-h-[42px] px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-xs font-black cursor-pointer"
+                    >
+                      Restaurar Padrão ({config.manuallyExcludedEmployeeIds.length} excl.)
+                    </button>
+                  )}
+                </div>
+
+                {/* Abas rápidas por Nível / Grupo */}
+                <div className="flex flex-wrap gap-1.5">
+                  {([
+                    { key: 'ALL', label: `Todos (${summary.candidates.length})` },
+                    { key: 'E', label: `Estratégico (${wizardGroupStats.E})` },
+                    { key: 'T', label: `Tático (${wizardGroupStats.T})` },
+                    { key: 'O_PJ', label: `Operacional - PJ (${wizardGroupStats.O_PJ})` },
+                    { key: 'O_CLT', label: `Operacional - CLT (${wizardGroupStats.O_CLT})` },
+                  ] as const).map(tab => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setWizardLayerTab(tab.key)}
+                      className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-black border cursor-pointer transition-all ${
+                        wizardLayerTab === tab.key
+                          ? 'bg-slate-800 text-white border-slate-900'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden bg-white max-h-[46vh] overflow-y-auto">
+                  {summary.candidates
+                    .filter(c => {
+                      const vk = BprService.resolveCandidateVisualCamada(c);
+                      if (wizardLayerTab !== 'ALL' && vk !== wizardLayerTab) return false;
+                      if (!wizardSearch.trim()) return true;
+                      return normalizeSearchText(
+                        `${c.corporateName || ''} ${c.name} ${c.company} ${c.department} ${c.jobRole}`
+                      ).includes(normalizeSearchText(wizardSearch));
+                    })
+                    .map(c => {
+                      const vk = BprService.resolveCandidateVisualCamada(c);
+                      const isExcludedManually = (config.manuallyExcludedEmployeeIds || []).includes(c.employeeId);
+                      const isChecked = c.isEligible && !isExcludedManually;
+                      const labelName = c.corporateName || c.name;
+                      return (
+                        <label
+                          key={c.employeeId}
+                          className={`flex items-center justify-between gap-3 px-3.5 py-2.5 cursor-pointer hover:bg-slate-50 transition-colors ${
+                            !isChecked ? 'bg-rose-50/40' : ''
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => {
+                                setConfig(prev => {
+                                  const excluded = prev.manuallyExcludedEmployeeIds || [];
+                                  if (isChecked) {
+                                    return {
+                                      ...prev,
+                                      manuallyExcludedEmployeeIds: excluded.includes(c.employeeId)
+                                        ? excluded
+                                        : [...excluded, c.employeeId],
+                                    };
+                                  }
+                                  return {
+                                    ...prev,
+                                    manuallyExcludedEmployeeIds: excluded.filter(id => id !== c.employeeId),
+                                    ...(c.hasGlosaInPeriod && !prev.selectedGlosadosExceptions.includes(c.employeeId) ? {
+                                      allowGlosados: true,
+                                      selectedGlosadosExceptions: [...prev.selectedGlosadosExceptions, c.employeeId],
+                                    } : {}),
+                                    ...(c.isInactiveAtPaymentDate && !prev.selectedInativosExceptions.includes(c.employeeId) ? {
+                                      allowInativos: true,
+                                      selectedInativosExceptions: [...prev.selectedInativosExceptions, c.employeeId],
+                                    } : {}),
+                                  };
+                                });
+                              }}
+                              className="w-4 h-4 accent-emerald-600 cursor-pointer shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-black text-slate-900 truncate">{labelName}</div>
+                              <div className="text-[11px] text-slate-500 truncate">
+                                {c.company} · {c.jobRole} · {vk === 'E' ? 'Estratégico' : vk === 'T' ? 'Tático' : vk === 'O_PJ' ? 'Operacional - PJ' : 'Operacional - CLT'}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            {isChecked ? (
+                              <span className="inline-block text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 font-mono">
+                                {formatCurrency(c.allocatedAmount)}
+                              </span>
+                            ) : (
+                              <span className="inline-block text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-200">
+                                {isExcludedManually ? 'Excluído' : 'Inelegível'}
+                              </span>
+                            )}
+                          </div>
+                        </label>
+                      );
+                    })}
+                </div>
+              </div>
+            ) : (
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
+                {(() => {
+                  const eNum = Math.max(0, parseFloat(wizardAmounts.E.replace(',', '.')) || 0);
+                  const tNum = Math.max(0, parseFloat(wizardAmounts.T.replace(',', '.')) || 0);
+                  const pjNum = Math.max(0, parseFloat(wizardAmounts.O_PJ.replace(',', '.')) || 0);
+                  const cltNum = Math.max(0, parseFloat(wizardAmounts.O_CLT.replace(',', '.')) || 0);
+                  const totalWizard = Number((eNum + tNum + pjNum + cltNum).toFixed(2));
+                  const poolDiff = Number((totalWizard - (summary.totalPoolAmount || 0)).toFixed(2));
+
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                        <div className="text-xs text-amber-900">
+                          <strong>Atalho rápido:</strong> calcule o mínimo de R$ 1.000,00 por pessoa no Operacional (PJ e CLT) preservando o orçamento total ({formatCurrency(summary.totalPoolAmount)}).
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleWizardApplyFloorOp1000}
+                          className="min-h-[38px] px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black cursor-pointer shrink-0"
+                        >
+                          Garantir R$ 1.000/fav. em PJ + CLT
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {([
+                          { key: 'E' as const, label: 'Estratégico (E)', count: wizardGroupStats.E, val: eNum, border: 'border-blue-200', bg: 'bg-blue-50/70', text: 'text-blue-900' },
+                          { key: 'T' as const, label: 'Tático (T)', count: wizardGroupStats.T, val: tNum, border: 'border-indigo-200', bg: 'bg-indigo-50/70', text: 'text-indigo-900' },
+                          { key: 'O_PJ' as const, label: 'Operacional - PJ', count: wizardGroupStats.O_PJ, val: pjNum, border: 'border-teal-200', bg: 'bg-teal-50/70', text: 'text-teal-900' },
+                          { key: 'O_CLT' as const, label: 'Operacional - CLT', count: wizardGroupStats.O_CLT, val: cltNum, border: 'border-emerald-200', bg: 'bg-emerald-50/70', text: 'text-emerald-900' },
+                        ]).map(card => {
+                          const perPerson = card.count > 0 ? card.val / card.count : 0;
+                          const pct = totalWizard > 0 ? (card.val / totalWizard) * 100 : 0;
+                          return (
+                            <div key={card.key} className={`p-3.5 rounded-xl border ${card.border} ${card.bg} space-y-2`}>
+                              <div className="flex items-center justify-between gap-2">
+                                <strong className={`text-sm font-black ${card.text}`}>{card.label}</strong>
+                                <span className="text-xs font-bold text-slate-600 font-mono">
+                                  {card.count} contemplado(s) · {pct.toFixed(1).replace('.', ',')}%
+                                </span>
+                              </div>
+                              <div className="relative">
+                                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">R$</span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="500"
+                                  aria-label={`Montante do grupo ${card.label}`}
+                                  value={wizardAmounts[card.key]}
+                                  onChange={e => setWizardAmounts(prev => ({ ...prev, [card.key]: e.target.value }))}
+                                  className="w-full min-h-[44px] pl-9 pr-3 py-1.5 rounded-xl border border-slate-300 bg-white text-right font-mono font-black text-base text-slate-900 outline-none focus:border-sky-500"
+                                />
+                              </div>
+                              <div className="flex justify-between items-center text-xs font-mono">
+                                <span className="text-slate-600 font-sans font-semibold">Média por favorecido:</span>
+                                <strong className={card.text}>{formatCurrency(perPerson)}</strong>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                        <div>
+                          <span className="font-sans text-slate-500 block text-[10px] font-bold uppercase">Soma dos 4 Grupos</span>
+                          <strong className="text-base text-slate-900">{formatCurrency(totalWizard)}</strong>
+                        </div>
+                        <div className="text-right">
+                          <span className="font-sans text-slate-500 block text-[10px] font-bold uppercase">Diferença vs Montante Atual</span>
+                          <strong className={`text-sm ${Math.abs(poolDiff) < 0.05 ? 'text-emerald-700' : 'text-amber-700'}`}>
+                            {poolDiff > 0 ? `+${formatCurrency(poolDiff)}` : formatCurrency(poolDiff)}
+                          </strong>
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            )}
+
+            <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsWizardModalOpen(false);
+                  setConfig(prev => ({ ...prev, allowDedicatedGroups: true }));
+                  setIsDedicatedGroupsModalOpen(true);
+                }}
+                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-black cursor-pointer flex items-center gap-1.5"
+              >
+                <Users size={14} />
+                <span>Grupos Personalizados</span>
+              </button>
+
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setIsWizardModalOpen(false)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-black uppercase cursor-pointer"
+                >
+                  Fechar
+                </button>
+                {wizardStep === 1 ? (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenWizardModal(2)}
+                    className="min-h-[44px] px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black uppercase shadow-md cursor-pointer flex items-center gap-1.5 active:scale-95"
+                  >
+                    <Check size={15} />
+                    <span>Confirmar Lista e Definir Montantes</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleApplyWizardDistribution}
+                    className="min-h-[44px] px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black uppercase shadow-md cursor-pointer flex items-center gap-1.5 active:scale-95"
+                  >
+                    <Check size={15} />
+                    <span>Aplicar Montantes por Grupo</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>

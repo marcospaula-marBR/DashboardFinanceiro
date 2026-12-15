@@ -3746,6 +3746,217 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.ok(eligibleTablesJoined32.includes('Redistribuição p/ operação'), 'Notas de auditoria devem conter justificativa do rateio editado');
 
   console.log('   ✅ Bloco 32 (Edição de Valor Rateado com Redistribuição E/T/O + PDF Não Contemplados) aprovado!');
+
+  // ============================================================================
+  // BLOCO 33: Valores Travados (Imunidade), Piso Mínimo Exato (O / O_CLT), Divisão PJ x CLT & PDF
+  // ============================================================================
+  console.log('\n🔬 Bloco 33: Testando travamento de valores (🔒), Piso Mínimo exato (incl. fator 75%), Divisão Operacional PJ x CLT e PDF...');
+
+  const cands33Base = [
+    { employeeId: '33-e1', name: 'Dir Alpha', corporateName: 'DIR ALPHA LTDA', company: 'MarBR', department: 'Dir', jobRole: 'Diretor', linkType: 'PJ', camada: 'E', camadaLabel: 'Estratégico', isEligible: true, performanceFactor: 1.0 },
+    { employeeId: '33-e2', name: 'Dir Beta', corporateName: 'DIR BETA LTDA', company: 'MarBR', department: 'Dir', jobRole: 'Diretor', linkType: 'PJ', camada: 'E', camadaLabel: 'Estratégico', isEligible: true, performanceFactor: 1.0 },
+    { employeeId: '33-t1', name: 'Coord Gama', company: 'DZM', department: 'Ops', jobRole: 'Coordenador', linkType: 'CLT', camada: 'T', camadaLabel: 'Tático', isEligible: true, performanceFactor: 1.0 },
+    { employeeId: '33-t2', name: 'Coord Delta', company: 'DZM', department: 'Ops', jobRole: 'Coordenador', linkType: 'CLT', camada: 'T', camadaLabel: 'Tático', isEligible: true, performanceFactor: 1.0 },
+    { employeeId: '33-opj1', name: 'Tec PJ 1', corporateName: 'TEC PJ 1 LTDA', company: 'MarBR', department: 'Campo', jobRole: 'Técnico', linkType: 'PJ', camada: 'O', camadaLabel: 'Operacional - PJ', camadaVisualKey: 'O_PJ', isEligible: true, performanceFactor: 1.0 },
+    { employeeId: '33-opj2', name: 'Tec PJ 2', corporateName: 'TEC PJ 2 LTDA', company: 'MarBR', department: 'Campo', jobRole: 'Técnico', linkType: 'PJ', camada: 'O', camadaLabel: 'Operacional - PJ', camadaVisualKey: 'O_PJ', isEligible: true, performanceFactor: 1.0 },
+    { employeeId: '33-oclt1', name: 'Aux CLT 1', company: 'G2', department: 'Ops', jobRole: 'Auxiliar', linkType: 'CLT', camada: 'O', camadaLabel: 'Operacional - CLT', camadaVisualKey: 'O_CLT', isEligible: true, performanceFactor: 1.0 },
+    { employeeId: '33-oclt2', name: 'Aux CLT 2 (75%)', company: 'G2', department: 'Ops', jobRole: 'Auxiliar', linkType: 'CLT', camada: 'O', camadaLabel: 'Operacional - CLT', camadaVisualKey: 'O_CLT', isEligible: true, performanceFactor: 0.75 },
+  ];
+
+  // Montante 20.000: E=45% (9.000 => 4.500 cada), T=40% (8.000 => 4.000 cada), O=15% (3.000 => 750 base; Aux CLT 2 recebe 562,50 com 75%)
+  const cfg33 = {
+    cycle: 'ciclo_1',
+    year: 2026,
+    periodStartDate: '2026-01-01',
+    periodEndDate: '2026-06-30',
+    paymentDate: '2026-09-30',
+    totalPoolAmount: 20000,
+    splitMode: 'percentage',
+    tierSplits: { E: 45, T: 40, O: 15 },
+    allowGlosados: false,
+    selectedGlosadosExceptions: [],
+    allowInativos: false,
+    selectedInativosExceptions: [],
+    manuallyExcludedEmployeeIds: [],
+    companiesFilter: [],
+    linkTypesFilter: [],
+  };
+
+  const summ33Base = RealBprService.recalculateSnapshotWithNewConfig(cands33Base, cfg33);
+  assert.strictEqual(summ33Base.candidates.find(c => c.employeeId === '33-opj1').allocatedAmount, 750);
+  assert.strictEqual(summ33Base.candidates.find(c => c.employeeId === '33-oclt2').allocatedAmount, 562.5);
+
+  // 33A. Travamento Imune: fixar '33-opj1' em R$ 1.000 (abatendo de ['E']) e depois alterar outro membro ('33-e1') ou split de E/T
+  const summ33A = RealBprService.recalculateSnapshotWithNewConfig(cands33Base, {
+    ...cfg33,
+    lockedValues: {
+      '33-opj1': { amount: 1000, sourceLayers: ['E'], reason: 'Fixado manualmente' },
+    },
+    rateioOverrides: {
+      '33-e1': { amount: 3000, targetLayers: ['T'], reason: 'Realocação para Tático' },
+    },
+  });
+  const opj1Locked33 = summ33A.candidates.find(c => c.employeeId === '33-opj1');
+  assert.strictEqual(opj1Locked33.isValueLocked, true);
+  assert.strictEqual(opj1Locked33.allocatedAmount, 1000, 'Valor travado deve permanecer exatamente R$ 1.000,00 após outras alterações');
+  assert.strictEqual(summ33A.candidates.find(c => c.employeeId === '33-opj2').allocatedAmount, 750, 'Outro membro de O não sofre redução indevida');
+
+  // 33B. Piso Mínimo R$ 1.000,00 em Operacional (O) tirando de E + T (incluindo quem tem 75%!)
+  const floor33B = RealBprService.computeLayerFloorComplement(summ33Base, 'O', 1000, ['E', 'T']);
+  assert.strictEqual(floor33B.eligibleIds.length, 4);
+  assert.strictEqual(floor33B.affectedIds.length, 4, 'Todos os 4 do Operacional (incluindo fator 75%) estão abaixo de R$ 1.000');
+  assert.strictEqual(floor33B.minCurrentAmount, 562.5, 'Menor valor atual detecta corretamente o caso 75% (562,50)');
+  // Faltam 250 * 3 + 437.50 = 1.187,50 no total
+  assert.strictEqual(floor33B.exactShortfallTotal, 1187.5);
+
+  const lockedFloor33B = {};
+  floor33B.affectedIds.forEach(id => {
+    lockedFloor33B[id] = { amount: 1000, sourceLayers: ['E', 'T'], reason: 'Piso mínimo R$ 1.000,00 (O)' };
+  });
+  const summ33B = RealBprService.recalculateSnapshotWithNewConfig(cands33Base, {
+    ...cfg33,
+    lockedValues: lockedFloor33B,
+  });
+  ['33-opj1', '33-opj2', '33-oclt1', '33-oclt2'].forEach(id => {
+    const c = summ33B.candidates.find(x => x.employeeId === id);
+    assert.strictEqual(c.allocatedAmount, 1000, `Beneficiário ${id} deve receber exatamente R$ 1.000,00`);
+    assert.strictEqual(c.isValueLocked, true);
+  });
+  // Soma final dos 8 favorecidos deve conservar 20.000 (exceto o resíduo prévio de 187.50 do 75%? Não! Antes o 75% pagava 562.50 deixando 187.50 residual;
+  // agora todos os 4 recebem 1.000 = 4.000 e E+T perdeu exatamente 1.187,50 -> 17.000 - 1.187,50 = 15.812,50 + 4.000 = 19.812,50 + 187,50 resíduo = 20.000!)
+  const ePlusTAfter33B = Number(
+    (summ33B.candidates.filter(c => c.camada === 'E' || c.camada === 'T').reduce((s, c) => s + c.allocatedAmount, 0)).toFixed(2)
+  );
+  assert.strictEqual(ePlusTAfter33B, 15812.5, 'E + T absorve exatamente a diferença líquida necessária (R$ 1.187,50)');
+  assert.strictEqual(summ33B.totalDistributedAmount, 19812.5);
+
+  // 33C. Piso Mínimo R$ 1.000,00 SOMENTE para Operacional - CLT (O_CLT), preservando O_PJ intacto
+  const floor33Clt = RealBprService.computeLayerFloorComplement(summ33Base, 'O_CLT', 1000, ['E', 'T']);
+  assert.deepStrictEqual([...floor33Clt.affectedIds], ['33-oclt1', '33-oclt2']);
+  const lockedClt33C = {};
+  floor33Clt.affectedIds.forEach(id => {
+    lockedClt33C[id] = { amount: 1000, sourceLayers: ['E', 'T'], reason: 'Piso mínimo R$ 1.000,00 (O_CLT)' };
+  });
+  const summ33C = RealBprService.recalculateSnapshotWithNewConfig(cands33Base, {
+    ...cfg33,
+    lockedValues: lockedClt33C,
+  });
+  assert.strictEqual(summ33C.candidates.find(c => c.employeeId === '33-oclt1').allocatedAmount, 1000);
+  assert.strictEqual(summ33C.candidates.find(c => c.employeeId === '33-oclt2').allocatedAmount, 1000);
+  assert.strictEqual(summ33C.candidates.find(c => c.employeeId === '33-opj1').allocatedAmount, 750, 'Operacional PJ permanece inalterado em R$ 750');
+  assert.strictEqual(summ33C.candidates.find(c => c.employeeId === '33-opj2').allocatedAmount, 750);
+
+  // 33D. Divisão explícita de Operacional PJ x CLT com montantes distintos por subgrupo
+  const summ33D = RealBprService.recalculateSnapshotWithNewConfig(cands33Base, {
+    ...cfg33,
+    splitMode: 'amount',
+    tierAmounts: { E: 8000, T: 6000, O: 6000 },
+    tierSplits: { E: 40, T: 30, O: 30 },
+    splitOperationalByLink: true,
+    operationalSubAmounts: { O_PJ: 4000, O_CLT: 2000 },
+  });
+  assert.strictEqual(summ33D.layers.O.isOperationalSplit, true);
+  assert.strictEqual(summ33D.layers.O.opPjAmount, 4000);
+  assert.strictEqual(summ33D.layers.O.opCltAmount, 2000);
+  assert.strictEqual(summ33D.layers.O.opPjAmountPerEligible, 2000);
+  assert.strictEqual(summ33D.layers.O.opCltAmountPerEligible, 1000);
+  assert.strictEqual(summ33D.candidates.find(c => c.employeeId === '33-opj1').allocatedAmount, 2000);
+  assert.strictEqual(summ33D.candidates.find(c => c.employeeId === '33-oclt1').allocatedAmount, 1000);
+  assert.strictEqual(summ33D.candidates.find(c => c.employeeId === '33-oclt2').allocatedAmount, 750);
+
+  // 33E. PDF e HTML com valores Fixados e Operacional dividido PJ x CLT sem termos proibidos
+  const capturedPdf33 = { texts: [], autoTables: [], savedFiles: [] };
+  let openedHtml33 = '';
+  const PdfMod33 = (() => {
+    const fsMod = require('fs');
+    const pathMod = require('path');
+    const vmMod = require('vm');
+    const tsMod = require('typescript');
+    const src = fsMod.readFileSync(pathMod.resolve(__dirname, '../src/services/bpr-pdf.service.ts'), 'utf8');
+    const transpiled = tsMod.transpileModule(src, {
+      compilerOptions: { module: tsMod.ModuleKind.CommonJS, target: tsMod.ScriptTarget.ES2020, esModuleInterop: true },
+    }).outputText;
+    const mod = { exports: {} };
+    const captureAT = Object.assign((_doc, opts) => {
+      capturedPdf33.autoTables.push({ head: opts.head || [], body: opts.body || [], foot: opts.foot || [] });
+    }, { __esModule: true, default: (_doc, opts) => {
+      capturedPdf33.autoTables.push({ head: opts.head || [], body: opts.body || [], foot: opts.foot || [] });
+    } });
+    function MockJsPdf33() {
+      this.setFont = () => {};
+      this.setFontSize = () => {};
+      this.setTextColor = () => {};
+      this.setFillColor = () => {};
+      this.setDrawColor = () => {};
+      this.roundedRect = () => {};
+      this.line = () => {};
+      this.getNumberOfPages = () => 1;
+      this.setPage = () => {};
+      this.addPage = () => {};
+      this.splitTextToSize = (txt) => [String(txt)];
+      this.text = (txt) => {
+        if (Array.isArray(txt)) capturedPdf33.texts.push(...txt);
+        else capturedPdf33.texts.push(String(txt));
+      };
+      this.save = (filename) => { capturedPdf33.savedFiles.push(String(filename)); };
+      this.internal = { pageSize: { getWidth: () => 297, getHeight: () => 210 } };
+    }
+    const fakeWindow = {
+      open: () => ({
+        document: {
+          open: () => {},
+          write: (html) => { openedHtml33 += String(html); },
+          close: () => {},
+        },
+        focus: () => {},
+      }),
+    };
+    vmMod.runInNewContext(transpiled, {
+      module: mod,
+      exports: mod.exports,
+      window: fakeWindow,
+      alert: () => {},
+      require: (req) => (req === 'jspdf' ? { jsPDF: MockJsPdf33 } : req === 'jspdf-autotable' ? captureAT : require(req)),
+      console,
+      Intl,
+    });
+    return mod.exports.BprPdfService;
+  })();
+
+  const summ33SplitAndLocked = RealBprService.recalculateSnapshotWithNewConfig(cands33Base, {
+    ...cfg33,
+    splitMode: 'amount',
+    tierAmounts: { E: 8000, T: 6000, O: 6000 },
+    tierSplits: { E: 40, T: 30, O: 30 },
+    splitOperationalByLink: true,
+    operationalSubAmounts: { O_PJ: 4000, O_CLT: 2000 },
+    lockedValues: {
+      '33-oclt2': { amount: 1000, sourceLayers: ['E', 'T'], reason: 'Piso mínimo CLT garantido' },
+    },
+  });
+  assert.strictEqual(summ33SplitAndLocked.candidates.find(c => c.employeeId === '33-oclt2').allocatedAmount, 1000);
+
+  PdfMod33.exportBprPdf(summ33SplitAndLocked, cfg33, {
+    scenarioName: 'BPR Dividido + Fixado 33',
+    studyDate: '2026-12-15',
+  });
+  const pdfJoined33 = capturedPdf33.autoTables.flatMap(t => [...t.head.flat(), ...t.body.flat()]).map(normSpace).join(' | ');
+  assert.ok(pdfJoined33.includes('Fixado'), 'PDF deve sinalizar favorecidos com valor fixado');
+  assert.ok(pdfJoined33.includes('Piso mínimo CLT garantido'), 'Nota de auditoria deve listar motivo do travamento');
+  assert.ok(pdfJoined33.includes('Dividido PJ / CLT'), 'Resumo das camadas deve destacar Operacional dividido PJ / CLT');
+
+  PdfMod33.openPrintableReport(summ33SplitAndLocked, cfg33, {
+    scenarioName: 'BPR HTML 33',
+    studyDate: '2026-12-15',
+  });
+  assert.ok(openedHtml33.includes('Valores Fixados'), 'Impressão HTML deve conter tabela de auditoria para Fixados');
+  assert.ok(openedHtml33.includes('(PJ / CLT)'), 'Impressão HTML deve mostrar divisão Operacional PJ / CLT');
+
+  const forbiddenTermsRegex33 = /\b(cargo|cargos|função|funcao|funções|funcoes|colaborador|colaboradores|razão social|razao social)\b/i;
+  assert.ok(!forbiddenTermsRegex33.test(pdfJoined33), 'PDF Bloco 33 não pode conter termos proibidos');
+  assert.ok(!forbiddenTermsRegex33.test(openedHtml33), 'HTML Bloco 33 não pode conter termos proibidos');
+
+  console.log('   ✅ Bloco 33 (Valores Travados Imunes, Piso Exato O/O_CLT, Divisão PJ/CLT & PDF) aprovado!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);

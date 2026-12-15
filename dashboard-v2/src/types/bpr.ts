@@ -92,6 +92,12 @@ export interface BprRateioOverride {
   reason?: string; // Justificativa opcional da alteração
 }
 
+export interface BprLockedValue {
+  amount: number; // Valor final fixado em R$ (imutável em novas distribuições)
+  sourceLayers?: BprCamada[]; // Camadas de onde abater/distribuir eventual diferença (padrão: própria camada)
+  reason?: string; // Justificativa / etiqueta (ex: "Valor fixado manualmente" | "Piso mínimo R$ 1.000,00")
+}
+
 export interface BprRuleConfig {
   cycle: BprCycle;
   year: number;
@@ -102,9 +108,12 @@ export interface BprRuleConfig {
   splitMode?: BprSplitMode; // 'percentage' | 'amount'
   tierSplits: BprTierSplit; // Percentuais por camada
   tierAmounts?: BprTierAmounts; // Valores fixos em R$ por camada
+  splitOperationalByLink?: boolean; // Permite dividir o montante Operacional (O) em sub-pools PJ x CLT
+  operationalSubAmounts?: { O_PJ: number; O_CLT: number }; // Montantes específicos de Operacional - PJ e Operacional - CLT
   additionalAmounts?: Record<string, number>; // Mapa employeeId -> valor adicional em R$
   additionalReasons?: Record<string, string>; // Mapa employeeId -> motivo / observação curta do adicional
   rateioOverrides?: Record<string, BprRateioOverride>; // Overrides individuais do Valor Rateado com redistribuição em E/T/O
+  lockedValues?: Record<string, BprLockedValue>; // Valores finais travados por favorecido (imunes a redistribuições posteriores)
   additionalDeductionSource?: BprAdditionalDeductionSource; // 'total_pool' (padrão) | 'own_layer' | 'selected_layers' | 'E' | 'T' | 'O' | 'extra_bonus'
   additionalDeductionLayers?: BprCamada[]; // Camadas selecionadas como origem quando additionalDeductionSource === 'selected_layers' (ex: ['E', 'T'])
   allowDedicatedGroups?: boolean; // Permissão/chave para habilitar grupos de montante específico exclusivo
@@ -182,6 +191,10 @@ export interface BprCandidateResult {
   originalRateioAmount?: number; // Valor rateado calculado originalmente antes do ajuste manual
   rateioOverrideTargetLayers?: BprCamada[]; // Camadas selecionadas para absorver/distribuir a diferença
   rateioOverrideReason?: string; // Justificativa registrada na edição manual do rateio
+  isValueLocked?: boolean; // Indica valor travado/fixado manualmente (imune a novas redistribuições)
+  lockedAmount?: number; // Valor final fixado em R$
+  lockedSourceLayers?: BprCamada[]; // Camadas utilizadas para absorver a diferença ao fixar o valor
+  lockedReason?: string; // Etiqueta/motivo do valor fixado
   additionalAmount?: number; // R$ valor adicional individual inserido para o colaborador
   additionalReason?: string; // Motivo / observação curta vinculada ao adicional individual
   allocatedAmount: number;   // R$ valor individual final (rateioAmount + additionalAmount)
@@ -224,6 +237,15 @@ export interface BprLayerSummary {
   dedicatedGroupsDeductedFromLayer?: number; // R$ valor de grupos dedicados descontado desta camada
   additionalDeductedFromLayer?: number;      // R$ valor de adicionais individuais descontado desta camada
   rateioOverrideAdjustment?: number;         // R$ ajuste líquido nesta camada vindo de edições manuais de valor rateado (+/-)
+  lockedCount?: number;                      // Quantidade de favorecidos travados com valor fixo nesta camada
+  lockedTotalAmount?: number;                // Soma dos valores fixos travados nesta camada
+  isOperationalSplit?: boolean;              // Indica divisão explícita Operacional - PJ x Operacional - CLT
+  opPjAmount?: number;                       // Montante líquido da subcamada Operacional - PJ
+  opCltAmount?: number;                      // Montante líquido da subcamada Operacional - CLT
+  opPjEligibleCount?: number;                // Qtde de elegíveis Operacional - PJ
+  opCltEligibleCount?: number;               // Qtde de elegíveis Operacional - CLT
+  opPjAmountPerEligible?: number;            // Base per capita Operacional - PJ
+  opCltAmountPerEligible?: number;           // Base per capita Operacional - CLT
   eligibleCount: number;
   ineligibleCount: number;
   amountPerEligible: number;

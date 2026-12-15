@@ -10,6 +10,7 @@ import {
   BprTierAmounts,
   BprAdditionalDeductionSource,
   BprRateioOverride,
+  BprLockedValue,
   BprLayerSummary,
   BprLayerRelativeWeight,
   BprTargetMultipleLayerProjection,
@@ -144,54 +145,106 @@ export class BprService {
   }
 
   /**
-   * Calcula de forma pura e idempotente o complemento por elegível para garantir piso mínimo em uma camada,
-   * sugerindo como origem de abatimento as demais camadas (ex: E + T ao complementar Operacional).
+   * Calcula de forma pura e idempotente o complemento para garantir piso mínimo em uma camada (E, T, O)
+   * ou subcamada visual (O_PJ, O_CLT), contabilizando também fatores de desempenho (<100%) e origem abatida.
    */
   static computeLayerFloorComplement(
     summary: BprCalculationSummary,
-    targetLayer: BprCamada,
-    minAmountPerEligible: number
+    targetLayer: BprCamada | BprCamadaVisual,
+    minAmountPerEligible: number,
+    customSourceLayers?: BprCamada[]
   ): {
     eligibleIds: string[];
+    affectedIds: string[];
     currentBasePerEligible: number;
+    minCurrentAmount: number;
     complementPerEligible: number;
     totalComplement: number;
+    exactShortfallTotal: number;
     sourceLayers: BprCamada[];
   } {
     const round2 = (v: number) => Number(v.toFixed(2));
-    const sourceLayers: BprCamada[] = ALL_CAMADAS.filter(k => k !== targetLayer);
+    const baseCamada: BprCamada = (targetLayer === 'O_PJ' || targetLayer === 'O_CLT') ? 'O' : targetLayer;
+    const defaultSources: BprCamada[] = ALL_CAMADAS.filter(k => k !== baseCamada);
+    const cleanedSources = Array.isArray(customSourceLayers) && customSourceLayers.length > 0
+      ? ALL_CAMADAS.filter(k => customSourceLayers.includes(k))
+      : [];
+    const sourceLayers: BprCamada[] = cleanedSources.length > 0 ? cleanedSources : defaultSources;
     const minVal = Math.max(0, round2(Number(minAmountPerEligible) || 0));
-    const eligibleIds = (summary.candidates || [])
-      .filter(c => c.isEligible && !c.dedicatedGroupId && c.camada === targetLayer)
-      .map(c => c.employeeId);
+
+    const matchedCandidates = (summary.candidates || []).filter(c => {
+      if (!c.isEligible || c.dedicatedGroupId) return false;
+      if (targetLayer === 'O_PJ' || targetLayer === 'O_CLT') {
+        return this.resolveCandidateVisualCamada(c) === targetLayer;
+      }
+      return c.camada === targetLayer;
+    });
+    const eligibleIds = matchedCandidates.map(c => c.employeeId);
 
     if (eligibleIds.length === 0 || minVal <= 0) {
       return {
         eligibleIds: [],
+        affectedIds: [],
         currentBasePerEligible: 0,
+        minCurrentAmount: 0,
         complementPerEligible: 0,
         totalComplement: 0,
+        exactShortfallTotal: 0,
         sourceLayers,
       };
     }
 
-    const layer = summary.layers?.[targetLayer];
-    const grossMinusDedicated = Math.max(
-      0,
-      round2(
-        Number(layer?.grossLayerAmount ?? layer?.totalLayerAmount ?? 0) -
-        Number(layer?.dedicatedGroupsDeductedFromLayer || 0)
-      )
-    );
-    const currentBasePerEligible = round2(grossMinusDedicated / eligibleIds.length);
+    const layer = summary.layers?.[baseCamada];
+    let currentBasePerEligible = 0;
+    if (targetLayer === 'O_PJ' && layer?.isOperationalSplit) {
+      currentBasePerEligible = round2(layer.opPjAmountPerEligible ?? 0);
+    } else if (targetLayer === 'O_CLT' && layer?.isOperationalSplit) {
+      currentBasePerEligible = round2(layer.opCltAmountPerEligible ?? 0);
+    } else {
+      const totalLayerEligCount = (summary.candidates || []).filter(
+        c => c.isEligible && !c.dedicatedGroupId && c.camada === baseCamada
+      ).length || eligibleIds.length;
+      const grossMinusDedicated = Math.max(
+        0,
+        round2(
+          Number(layer?.grossLayerAmount ?? layer?.totalLayerAmount ?? 0) -
+          Number(layer?.dedicatedGroupsDeductedFromLayer || 0)
+        )
+      );
+      currentBasePerEligible = round2(grossMinusDedicated / totalLayerEligCount);
+    }
+
     const complementPerEligible = Math.max(0, round2(minVal - currentBasePerEligible));
     const totalComplement = round2(complementPerEligible * eligibleIds.length);
 
+    let minCurrentAmount = Number.POSITIVE_INFINITY;
+    const affectedIds: string[] = [];
+    let exactShortfallTotal = 0;
+
+    matchedCandidates.forEach(c => {
+      const curVal = round2(Number(c.allocatedAmount ?? c.rateioAmount ?? 0));
+      if (curVal < minCurrentAmount) minCurrentAmount = curVal;
+      const isExistingFloorLock = Boolean(c.isValueLocked && String(c.lockedReason || '').startsWith('Piso mínimo'));
+      const basePreFloor = isExistingFloorLock
+        ? round2(Number(c.originalRateioAmount ?? curVal))
+        : curVal;
+
+      if (curVal < minVal - 0.005 || (isExistingFloorLock && Math.abs(curVal - minVal) >= 0.005)) {
+        affectedIds.push(c.employeeId);
+        exactShortfallTotal = round2(exactShortfallTotal + Math.max(0, round2(minVal - basePreFloor)));
+      }
+    });
+
+    if (!Number.isFinite(minCurrentAmount)) minCurrentAmount = 0;
+
     return {
       eligibleIds,
+      affectedIds,
       currentBasePerEligible,
+      minCurrentAmount: round2(minCurrentAmount),
       complementPerEligible,
       totalComplement,
+      exactShortfallTotal,
       sourceLayers,
     };
   }
@@ -1040,14 +1093,20 @@ export class BprService {
     const layerIneligibleCounts: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
     const additionalByOwnLayer: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
     const additionalMap = config.additionalAmounts || {};
+    const lockedValuesMap = config.lockedValues || {};
+    const isLockedId = (empId: string): boolean => {
+      const spec = lockedValuesMap[empId];
+      return Boolean(spec && Number.isFinite(Number(spec.amount)) && Number(spec.amount) >= 0);
+    };
     let totalAdditionalAmount = 0;
 
     normalizedCandidates.forEach(c => {
       const dedicated = memberAssignment.get(c.employeeId);
+      const locked = isLockedId(c.employeeId);
       if (dedicated) {
         if (dedicated.isEligibleInGroup) {
           // Membro elegível em grupo dedicado recebe exclusivamente pelo grupo (não entra no divisor E/T/O)
-          const addVal = Math.max(0, round2(Number(additionalMap[c.employeeId] || 0)));
+          const addVal = locked ? 0 : Math.max(0, round2(Number(additionalMap[c.employeeId] || 0)));
           additionalByOwnLayer[c.camada] = round2(additionalByOwnLayer[c.camada] + addVal);
           totalAdditionalAmount = round2(totalAdditionalAmount + addVal);
         } else {
@@ -1056,7 +1115,7 @@ export class BprService {
         }
       } else if (c.isEligible) {
         layerEligibleCounts[c.camada] = (layerEligibleCounts[c.camada] || 0) + 1;
-        const addVal = Math.max(0, round2(Number(additionalMap[c.employeeId] || 0)));
+        const addVal = locked ? 0 : Math.max(0, round2(Number(additionalMap[c.employeeId] || 0)));
         additionalByOwnLayer[c.camada] = round2(additionalByOwnLayer[c.camada] + addVal);
         totalAdditionalAmount = round2(totalAdditionalAmount + addVal);
       } else {
@@ -1232,6 +1291,44 @@ export class BprService {
     const layerPctT = isAmountMode ? (basePoolAmount > 0 ? Number(((gross.T / basePoolAmount) * 100).toFixed(1)) : 0) : splitT;
     const layerPctO = isAmountMode ? (basePoolAmount > 0 ? Number(((gross.O / basePoolAmount) * 100).toFixed(1)) : 0) : splitO;
 
+    // Divisão opcional de Operacional em sub-pools PJ x CLT
+    const isOpSplit = Boolean(config.splitOperationalByLink);
+    let opPjEligCount = 0;
+    let opCltEligCount = 0;
+    if (isOpSplit) {
+      normalizedCandidates.forEach(c => {
+        const dedicated = memberAssignment.get(c.employeeId);
+        if (!dedicated && c.isEligible && c.camada === 'O') {
+          if (this.resolveCandidateVisualCamada(c) === 'O_PJ') opPjEligCount += 1;
+          else opCltEligCount += 1;
+        }
+      });
+    }
+
+    let opPjNet = 0;
+    let opCltNet = 0;
+    if (isOpSplit) {
+      const subCfg = config.operationalSubAmounts;
+      const rawPj = Math.max(0, round2(Number(subCfg?.O_PJ || 0)));
+      const rawClt = Math.max(0, round2(Number(subCfg?.O_CLT || 0)));
+      const rawSubSum = round2(rawPj + rawClt);
+      if (rawSubSum > 0) {
+        if (Math.abs(rawSubSum - net.O) < 0.02) {
+          opPjNet = Math.min(net.O, rawPj);
+          opCltNet = Math.max(0, round2(net.O - opPjNet));
+        } else {
+          opPjNet = round2(net.O * (rawPj / rawSubSum));
+          opCltNet = Math.max(0, round2(net.O - opPjNet));
+        }
+      } else if (opPjEligCount + opCltEligCount > 0) {
+        opPjNet = round2(net.O * (opPjEligCount / (opPjEligCount + opCltEligCount)));
+        opCltNet = Math.max(0, round2(net.O - opPjNet));
+      } else {
+        opPjNet = round2(net.O / 2);
+        opCltNet = Math.max(0, round2(net.O - opPjNet));
+      }
+    }
+
     const buildLayerSummary = (camadaKey: BprCamada, pct: number): BprLayerSummary => ({
       camada: camadaKey,
       label: CAMADA_LABELS[camadaKey],
@@ -1246,7 +1343,16 @@ export class BprService {
       ineligibleCount: layerIneligibleCounts[camadaKey],
       amountPerEligible: layerEligibleCounts[camadaKey] > 0
         ? round2(net[camadaKey] / layerEligibleCounts[camadaKey])
-        : 0
+        : 0,
+      ...(camadaKey === 'O' && isOpSplit ? {
+        isOperationalSplit: true,
+        opPjAmount: opPjNet,
+        opCltAmount: opCltNet,
+        opPjEligibleCount: opPjEligCount,
+        opCltEligibleCount: opCltEligCount,
+        opPjAmountPerEligible: opPjEligCount > 0 ? round2(opPjNet / opPjEligCount) : 0,
+        opCltAmountPerEligible: opCltEligCount > 0 ? round2(opCltNet / opCltEligCount) : 0,
+      } : {})
     });
 
     const layers: Record<BprCamada, BprLayerSummary> = {
@@ -1255,7 +1361,7 @@ export class BprService {
       O: buildLayerSummary('O', layerPctO),
     };
 
-    // 5. Atribuição Individual (grupo dedicado exclusivo OU rateio da camada * desempenho + valor adicional) e overrides manuais de rateio
+    // 5. Atribuição Individual (grupo dedicado exclusivo OU rateio da camada * desempenho + valor adicional), overrides e travas
     let totalDistributed = 0;
     let totalPeriodReceivedAmount = 0;
     const reasonsMap = config.additionalReasons || {};
@@ -1263,12 +1369,14 @@ export class BprService {
 
     interface InitialCandidateComputed {
       candidate: BprCandidateResult;
+      visualCamada: BprCamadaVisual;
       isDedicatedEligible: boolean;
       origBaseAmount: number;
       origRateioAmount: number;
       addVal: number;
       addReason?: string;
       overrideSpec?: BprRateioOverride;
+      lockedSpec?: BprLockedValue;
       dedicatedFields: Partial<BprCandidateResult>;
     }
 
@@ -1277,6 +1385,7 @@ export class BprService {
       const periodAvg = round2(c.periodReceivedAverage || 0);
       const periodMonths = c.periodMonthsCount || 0;
       const dedicated = memberAssignment.get(c.employeeId);
+      const visualCamada = c.camadaVisualKey || this.resolveCandidateVisualCamada(c);
 
       if (dedicated) {
         if (!dedicated.isEligibleInGroup) {
@@ -1301,6 +1410,7 @@ export class BprService {
               bprVsAveragePct: 0,
               bprVsTotalPct: 0
             },
+            visualCamada,
             isDedicatedEligible: false,
             origBaseAmount: 0,
             origRateioAmount: 0,
@@ -1312,10 +1422,14 @@ export class BprService {
         const wasIneligible = !c.isEligible;
         const baseVal = dedicated.baseShare;
         const rateioVal = dedicated.shareAmount;
-        const addVal = Math.max(0, round2(Number(additionalMap[c.employeeId] || 0)));
+        const rawLock = lockedValuesMap[c.employeeId];
+        const lockedSpec = rawLock && Number.isFinite(Number(rawLock.amount)) && Number(rawLock.amount) >= 0
+          ? rawLock
+          : undefined;
+        const addVal = lockedSpec ? 0 : Math.max(0, round2(Number(additionalMap[c.employeeId] || 0)));
         const addReason = addVal > 0 ? ((reasonsMap[c.employeeId] || '').trim() || undefined) : undefined;
         const rawOv = rateioOverridesMap[c.employeeId];
-        const overrideSpec = rawOv && Number.isFinite(Number(rawOv.amount)) && Number(rawOv.amount) >= 0
+        const overrideSpec = !lockedSpec && rawOv && Number.isFinite(Number(rawOv.amount)) && Number(rawOv.amount) >= 0
           ? rawOv
           : undefined;
 
@@ -1328,12 +1442,14 @@ export class BprService {
             periodReceivedAverage: periodAvg,
             periodMonthsCount: periodMonths
           },
+          visualCamada,
           isDedicatedEligible: true,
           origBaseAmount: baseVal,
           origRateioAmount: rateioVal,
           addVal,
           addReason,
           overrideSpec,
+          lockedSpec,
           dedicatedFields: {
             dedicatedGroupId: dedicated.groupId,
             dedicatedGroupName: dedicated.groupName,
@@ -1346,12 +1462,18 @@ export class BprService {
       }
 
       if (c.isEligible) {
-        const baseVal = layers[c.camada]?.amountPerEligible || 0;
+        const baseVal = (c.camada === 'O' && isOpSplit)
+          ? (visualCamada === 'O_PJ' ? (layers.O.opPjAmountPerEligible || 0) : (layers.O.opCltAmountPerEligible || 0))
+          : (layers[c.camada]?.amountPerEligible || 0);
         const rateioVal = round2(baseVal * (c.performanceFactor ?? 1.0));
-        const addVal = Math.max(0, round2(Number(additionalMap[c.employeeId] || 0)));
+        const rawLock = lockedValuesMap[c.employeeId];
+        const lockedSpec = rawLock && Number.isFinite(Number(rawLock.amount)) && Number(rawLock.amount) >= 0
+          ? rawLock
+          : undefined;
+        const addVal = lockedSpec ? 0 : Math.max(0, round2(Number(additionalMap[c.employeeId] || 0)));
         const addReason = addVal > 0 ? ((reasonsMap[c.employeeId] || '').trim() || undefined) : undefined;
         const rawOv = rateioOverridesMap[c.employeeId];
-        const overrideSpec = rawOv && Number.isFinite(Number(rawOv.amount)) && Number(rawOv.amount) >= 0
+        const overrideSpec = !lockedSpec && rawOv && Number.isFinite(Number(rawOv.amount)) && Number(rawOv.amount) >= 0
           ? rawOv
           : undefined;
 
@@ -1362,12 +1484,14 @@ export class BprService {
             periodReceivedAverage: periodAvg,
             periodMonthsCount: periodMonths
           },
+          visualCamada,
           isDedicatedEligible: false,
           origBaseAmount: baseVal,
           origRateioAmount: rateioVal,
           addVal,
           addReason,
           overrideSpec,
+          lockedSpec,
           dedicatedFields: {
             dedicatedGroupId: undefined,
             dedicatedGroupName: undefined,
@@ -1399,6 +1523,7 @@ export class BprService {
           bprVsAveragePct: 0,
           bprVsTotalPct: 0
         },
+        visualCamada,
         isDedicatedEligible: false,
         origBaseAmount: 0,
         origRateioAmount: 0,
@@ -1407,95 +1532,167 @@ export class BprService {
       };
     });
 
-    // 5b. Redistribuição exata de diferenças provenientes de edições manuais de Valor Rateado
+    // 5b. Redistribuição exata unificada (Valores Travados/Fixos + Edições Manuais de Valor Rateado)
+    // Regra de ouro: favorecidos travados (lockedSpec) são 100% imunes a qualquer redistribuição posterior.
     const hasAnyRateioOverride = initialComputed.some(item => Boolean(item.overrideSpec));
+    const hasAnyLocked = initialComputed.some(item => Boolean(item.lockedSpec));
     const finalRateioByEmployeeId = new Map<string, number>();
     const overrideMetaByEmployeeId = new Map<string, {
       originalRateioAmount: number;
       targetLayers: BprCamada[];
       reason?: string;
     }>();
+    const lockedMetaByEmployeeId = new Map<string, {
+      originalRateioAmount: number;
+      lockedAmount: number;
+      sourceLayers: BprCamada[];
+      reason?: string;
+    }>();
 
-    if (hasAnyRateioOverride) {
-      const nonOverriddenIndicesByLayer: Record<BprCamada, number[]> = { E: [], T: [], O: [] };
-      const nonOverriddenBaseSum: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
+    if (hasAnyRateioOverride || hasAnyLocked) {
+      type RedistributionBucketKey = 'E' | 'T' | 'O_PJ' | 'O_CLT';
+      const ALL_BUCKETS: RedistributionBucketKey[] = ['E', 'T', 'O_PJ', 'O_CLT'];
+      const bucketIndices: Record<RedistributionBucketKey, number[]> = { E: [], T: [], O_PJ: [], O_CLT: [] };
+      const bucketBaseSum: Record<RedistributionBucketKey, number> = { E: 0, T: 0, O_PJ: 0, O_CLT: 0 };
+      const bucketToCamada = (b: RedistributionBucketKey): BprCamada =>
+        (b === 'O_PJ' || b === 'O_CLT') ? 'O' : b;
 
       initialComputed.forEach((item, idx) => {
-        if (item.candidate.isEligible && !item.isDedicatedEligible && !item.overrideSpec) {
-          const layerKey = item.candidate.camada;
-          nonOverriddenIndicesByLayer[layerKey].push(idx);
-          nonOverriddenBaseSum[layerKey] += item.origRateioAmount;
+        if (item.candidate.isEligible && !item.isDedicatedEligible && !item.overrideSpec && !item.lockedSpec) {
+          const bKey: RedistributionBucketKey = item.candidate.camada === 'O'
+            ? (item.visualCamada === 'O_PJ' ? 'O_PJ' : 'O_CLT')
+            : item.candidate.camada;
+          bucketIndices[bKey].push(idx);
+          bucketBaseSum[bKey] += item.origRateioAmount;
         }
       });
 
-      const layerPoolNow: Record<BprCamada, number> = {
-        E: nonOverriddenBaseSum.E,
-        T: nonOverriddenBaseSum.T,
-        O: nonOverriddenBaseSum.O,
+      const bucketPoolNow: Record<RedistributionBucketKey, number> = {
+        E: bucketBaseSum.E,
+        T: bucketBaseSum.T,
+        O_PJ: bucketBaseSum.O_PJ,
+        O_CLT: bucketBaseSum.O_CLT,
       };
-      const targetDelta: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
-      const standardOverrideShiftOut: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
+      const bucketDelta: Record<RedistributionBucketKey, number> = { E: 0, T: 0, O_PJ: 0, O_CLT: 0 };
+      const standardShiftOut: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
+      const lockedCountByLayer: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
+      const lockedTotalByLayer: Record<BprCamada, number> = { E: 0, T: 0, O: 0 };
 
-      const distributeAmountAcrossTargets = (targets: BprCamada[], deltaAmount: number) => {
+      const expandCamadasToBuckets = (
+        targets: BprCamada[],
+        originVisual?: BprCamadaVisual
+      ): RedistributionBucketKey[] => {
+        // Quando Operacional está dividido PJ x CLT e o destino é exclusivamente 'O', prioriza o subgrupo de origem
+        const list: RedistributionBucketKey[] = [];
+        ALL_CAMADAS.filter(k => targets.includes(k)).forEach(k => {
+          if (k === 'E' || k === 'T') {
+            list.push(k);
+          } else if (isOpSplit && originVisual && targets.length === 1 && targets[0] === 'O') {
+            const first: RedistributionBucketKey = originVisual === 'O_PJ' ? 'O_PJ' : 'O_CLT';
+            const second: RedistributionBucketKey = originVisual === 'O_PJ' ? 'O_CLT' : 'O_PJ';
+            if (bucketIndices[first].length > 0) list.push(first);
+            else if (bucketIndices[second].length > 0) list.push(second);
+          } else {
+            list.push('O_PJ', 'O_CLT');
+          }
+        });
+        return list.filter(b => bucketIndices[b].length > 0);
+      };
+
+      const distributeAmountAcrossTargets = (
+        targets: BprCamada[],
+        deltaAmount: number,
+        originVisual?: BprCamadaVisual
+      ) => {
         if (Math.abs(deltaAmount) < 0.005) return;
-        const cleanTargets = ALL_CAMADAS.filter(k => targets.includes(k));
-        const activeTargets = cleanTargets.filter(k => nonOverriddenIndicesByLayer[k].length > 0);
-        const recipients = activeTargets.length > 0
-          ? activeTargets
-          : ALL_CAMADAS.filter(k => nonOverriddenIndicesByLayer[k].length > 0);
+        const activeBuckets = expandCamadasToBuckets(targets, originVisual);
+        const recipients = activeBuckets.length > 0
+          ? activeBuckets
+          : ALL_BUCKETS.filter(b => bucketIndices[b].length > 0);
         if (recipients.length === 0) return;
 
         if (deltaAmount > 0) {
-          // Excesso a distribuir entre as camadas destino selecionadas
-          const totalWeight = recipients.reduce((acc, k) => acc + Math.max(0, layerPoolNow[k]), 0);
+          const totalWeight = recipients.reduce((acc, b) => acc + Math.max(0, bucketPoolNow[b]), 0);
           let allocatedCents = 0;
           const totalCents = Math.round(deltaAmount * 100);
-          recipients.forEach((k, pos) => {
+          recipients.forEach((b, pos) => {
             let shareCents: number;
             if (pos === recipients.length - 1) {
               shareCents = totalCents - allocatedCents;
             } else {
-              const weight = totalWeight > 0 ? Math.max(0, layerPoolNow[k]) / totalWeight : 1 / recipients.length;
+              const weight = totalWeight > 0 ? Math.max(0, bucketPoolNow[b]) / totalWeight : 1 / recipients.length;
               shareCents = Math.round(totalCents * weight);
             }
             allocatedCents += shareCents;
             const shareVal = shareCents / 100;
-            layerPoolNow[k] = round2(layerPoolNow[k] + shareVal);
-            targetDelta[k] = round2(targetDelta[k] + shareVal);
+            bucketPoolNow[b] = round2(bucketPoolNow[b] + shareVal);
+            bucketDelta[b] = round2(bucketDelta[b] + shareVal);
           });
         } else {
-          // Aumento individual exige abatimento proporcional das camadas destino com overflow se faltar saldo
           let remainingToDeduct = -deltaAmount;
-          const tryDeductFrom = (keys: BprCamada[]) => {
+          const tryDeductFrom = (keys: RedistributionBucketKey[]) => {
             if (remainingToDeduct <= 0.005 || keys.length === 0) return;
-            const poolSnapshot: Record<BprCamada, number> = { ...layerPoolNow };
-            const totalCap = keys.reduce((acc, k) => acc + Math.max(0, poolSnapshot[k]), 0);
+            const poolSnapshot: Record<RedistributionBucketKey, number> = { ...bucketPoolNow };
+            const totalCap = keys.reduce((acc, b) => acc + Math.max(0, poolSnapshot[b]), 0);
             if (totalCap <= 0) return;
             const toDeduct = Math.min(totalCap, remainingToDeduct);
             let deductedInPass = 0;
-            keys.forEach((k, pos) => {
-              const capK = Math.max(0, poolSnapshot[k]);
+            keys.forEach((b, pos) => {
+              const capB = Math.max(0, poolSnapshot[b]);
               const share = pos === keys.length - 1
-                ? Math.min(capK, Math.max(0, round2(toDeduct - deductedInPass)))
-                : Math.min(capK, round2(toDeduct * (capK / totalCap)));
+                ? Math.min(capB, Math.max(0, round2(toDeduct - deductedInPass)))
+                : Math.min(capB, round2(toDeduct * (capB / totalCap)));
               deductedInPass = round2(deductedInPass + share);
-              layerPoolNow[k] = Math.max(0, round2(layerPoolNow[k] - share));
-              targetDelta[k] = round2(targetDelta[k] - share);
+              bucketPoolNow[b] = Math.max(0, round2(bucketPoolNow[b] - share));
+              bucketDelta[b] = round2(bucketDelta[b] - share);
               remainingToDeduct = Math.max(0, round2(remainingToDeduct - share));
             });
           };
 
-          tryDeductFrom(activeTargets);
+          tryDeductFrom(activeBuckets);
           if (remainingToDeduct > 0.005) {
-            const overflowKeys = ALL_CAMADAS.filter(
-              k => !activeTargets.includes(k) && nonOverriddenIndicesByLayer[k].length > 0
+            const overflowKeys = ALL_BUCKETS.filter(
+              b => !activeBuckets.includes(b) && bucketIndices[b].length > 0
             );
             tryDeductFrom(overflowKeys);
           }
         }
       };
 
-      // Passo A: Aplicar overrides e calcular necessidade/sobra líquida
+      // Passo A1: Processar valores fixos travados (prioridade absoluta)
+      initialComputed.forEach(item => {
+        if (!item.lockedSpec || !item.candidate.isEligible) return;
+        const newAmt = Math.max(0, round2(Number(item.lockedSpec.amount)));
+        const diff = round2(item.origRateioAmount - newAmt);
+        const rawTargets = Array.isArray(item.lockedSpec.sourceLayers) ? item.lockedSpec.sourceLayers : [];
+        const sanitizedTargets: BprCamada[] = ALL_CAMADAS.filter(k =>
+          rawTargets.some(t => ((t as string) === 'OCLT' ? 'O' : t) === k)
+        );
+        const resolvedTargets = sanitizedTargets.length > 0 ? sanitizedTargets : [item.candidate.camada];
+
+        finalRateioByEmployeeId.set(item.candidate.employeeId, newAmt);
+        lockedMetaByEmployeeId.set(item.candidate.employeeId, {
+          originalRateioAmount: item.origRateioAmount,
+          lockedAmount: newAmt,
+          sourceLayers: resolvedTargets,
+          reason: (item.lockedSpec.reason || '').trim() || 'Valor fixado manualmente',
+        });
+
+        lockedCountByLayer[item.candidate.camada] += 1;
+        lockedTotalByLayer[item.candidate.camada] = round2(lockedTotalByLayer[item.candidate.camada] + newAmt);
+
+        if (!item.isDedicatedEligible) {
+          standardShiftOut[item.candidate.camada] = round2(
+            standardShiftOut[item.candidate.camada] + diff
+          );
+        }
+
+        if (Math.abs(diff) >= 0.005) {
+          distributeAmountAcrossTargets(resolvedTargets, diff, item.visualCamada);
+        }
+      });
+
+      // Passo A2: Processar overrides manuais não travados
       initialComputed.forEach(item => {
         if (!item.overrideSpec || !item.candidate.isEligible) return;
         const newAmt = Math.max(0, round2(Number(item.overrideSpec.amount)));
@@ -1515,26 +1712,23 @@ export class BprService {
         });
 
         if (!item.isDedicatedEligible) {
-          standardOverrideShiftOut[item.candidate.camada] = round2(
-            standardOverrideShiftOut[item.candidate.camada] + diff
+          standardShiftOut[item.candidate.camada] = round2(
+            standardShiftOut[item.candidate.camada] + diff
           );
         }
 
         if (Math.abs(diff) >= 0.005) {
-          distributeAmountAcrossTargets(resolvedTargets, diff);
+          distributeAmountAcrossTargets(resolvedTargets, diff, item.visualCamada);
         }
       });
 
-      // Passo B: Ratear o saldo atualizado de cada camada pelos favorecidos elegíveis não editados (com centavo exato)
-      ALL_CAMADAS.forEach(k => {
-        const indices = nonOverriddenIndicesByLayer[k];
+      // Passo B: Ratear o saldo atualizado pelos favorecidos elegíveis NÃO travados nem editados (centavo exato)
+      const allocateIndicesExact = (indices: number[], targetPool: number, baseSum: number) => {
         if (indices.length === 0) return;
-
-        const targetPool = Math.max(0, round2(nonOverriddenBaseSum[k] + targetDelta[k]));
-        const targetCents = Math.round(targetPool * 100);
+        const targetCents = Math.round(Math.max(0, targetPool) * 100);
         const weights = indices.map(idx => {
           const it = initialComputed[idx];
-          if (nonOverriddenBaseSum[k] > 0) return Math.max(0, it.origRateioAmount);
+          if (baseSum > 0) return Math.max(0, it.origRateioAmount);
           return (it.candidate.performanceFactor ?? 1.0) > 0 ? (it.candidate.performanceFactor ?? 1.0) : 1;
         });
         const totalWeight = weights.reduce((acc, w) => acc + w, 0);
@@ -1560,9 +1754,33 @@ export class BprService {
           const item = initialComputed[indices[r.pos]];
           finalRateioByEmployeeId.set(item.candidate.employeeId, round2(r.floored / 100));
         });
+      };
 
-        // Passo C: Atualizar resumo da camada refletindo o ajuste líquido das redistribuições
-        const netAdj = round2(targetDelta[k] - standardOverrideShiftOut[k]);
+      allocateIndicesExact(bucketIndices.E, bucketBaseSum.E + bucketDelta.E, bucketBaseSum.E);
+      allocateIndicesExact(bucketIndices.T, bucketBaseSum.T + bucketDelta.T, bucketBaseSum.T);
+      if (isOpSplit) {
+        allocateIndicesExact(bucketIndices.O_PJ, bucketBaseSum.O_PJ + bucketDelta.O_PJ, bucketBaseSum.O_PJ);
+        allocateIndicesExact(bucketIndices.O_CLT, bucketBaseSum.O_CLT + bucketDelta.O_CLT, bucketBaseSum.O_CLT);
+      } else {
+        const mergedOIndices = [...bucketIndices.O_PJ, ...bucketIndices.O_CLT];
+        const mergedOBaseSum = bucketBaseSum.O_PJ + bucketBaseSum.O_CLT;
+        const mergedODelta = bucketDelta.O_PJ + bucketDelta.O_CLT;
+        allocateIndicesExact(mergedOIndices, mergedOBaseSum + mergedODelta, mergedOBaseSum);
+      }
+
+      // Passo C: Atualizar resumo das camadas refletindo ajustes líquidos e contagens de travados
+      const targetDeltaByCamada: Record<BprCamada, number> = {
+        E: bucketDelta.E,
+        T: bucketDelta.T,
+        O: round2(bucketDelta.O_PJ + bucketDelta.O_CLT),
+      };
+
+      ALL_CAMADAS.forEach(k => {
+        if (lockedCountByLayer[k] > 0) {
+          layers[k].lockedCount = lockedCountByLayer[k];
+          layers[k].lockedTotalAmount = lockedTotalByLayer[k];
+        }
+        const netAdj = round2(targetDeltaByCamada[k] - standardShiftOut[k]);
         if (Math.abs(netAdj) >= 0.005) {
           layers[k].rateioOverrideAdjustment = netAdj;
           layers[k].totalLayerAmount = Math.max(0, round2(layers[k].totalLayerAmount + netAdj));
@@ -1572,19 +1790,28 @@ export class BprService {
         }
       });
 
-      // Se alguma camada só teve membros editados (ou nenhum não editado) mas recebeu/cedeu saldo líquido
-      ALL_CAMADAS.forEach(k => {
-        if (nonOverriddenIndicesByLayer[k].length === 0) {
-          const netAdj = round2(targetDelta[k] - standardOverrideShiftOut[k]);
-          if (Math.abs(netAdj) >= 0.005) {
-            layers[k].rateioOverrideAdjustment = netAdj;
-            layers[k].totalLayerAmount = Math.max(0, round2(layers[k].totalLayerAmount + netAdj));
-            layers[k].amountPerEligible = layers[k].eligibleCount > 0
-              ? round2(layers[k].totalLayerAmount / layers[k].eligibleCount)
-              : 0;
-          }
-        }
-      });
+      if (isOpSplit) {
+        const opPjAdj = round2(
+          initialComputed.reduce((acc, it) => {
+            if (!it.candidate.isEligible || it.isDedicatedEligible || it.visualCamada !== 'O_PJ') return acc;
+            const fin = finalRateioByEmployeeId.get(it.candidate.employeeId) ?? it.origRateioAmount;
+            return acc + fin;
+          }, 0)
+        );
+        const opCltAdj = round2(
+          initialComputed.reduce((acc, it) => {
+            if (!it.candidate.isEligible || it.isDedicatedEligible || it.visualCamada !== 'O_CLT') return acc;
+            const fin = finalRateioByEmployeeId.get(it.candidate.employeeId) ?? it.origRateioAmount;
+            return acc + fin;
+          }, 0)
+        );
+        layers.O.opPjAmount = opPjAdj;
+        layers.O.opCltAmount = opCltAdj;
+        layers.O.opPjAmountPerEligible = opPjEligCount > 0 ? round2(opPjAdj / opPjEligCount) : 0;
+        layers.O.opCltAmountPerEligible = opCltEligCount > 0 ? round2(opCltAdj / opCltEligCount) : 0;
+      }
+      // Referência não utilizada evitada caso strict lint peça:
+      void bucketToCamada;
     }
 
     // Passo Final: Montar resultados finais dos favorecidos
@@ -1594,7 +1821,8 @@ export class BprService {
         return c;
       }
 
-      const ovMeta = overrideMetaByEmployeeId.get(c.employeeId);
+      const lockMeta = lockedMetaByEmployeeId.get(c.employeeId);
+      const ovMeta = lockMeta ? undefined : overrideMetaByEmployeeId.get(c.employeeId);
       const effectiveRateio = finalRateioByEmployeeId.has(c.employeeId)
         ? (finalRateioByEmployeeId.get(c.employeeId) as number)
         : origRateioAmount;
@@ -1612,12 +1840,29 @@ export class BprService {
         ...dedicatedFields,
         baseAmount: origBaseAmount,
         rateioAmount: effectiveRateio,
-        ...(ovMeta ? {
+        ...(lockMeta ? {
+          isValueLocked: true,
+          lockedAmount: lockMeta.lockedAmount,
+          lockedSourceLayers: lockMeta.sourceLayers,
+          lockedReason: lockMeta.reason,
+          isRateioOverridden: false,
+          originalRateioAmount: lockMeta.originalRateioAmount,
+          rateioOverrideTargetLayers: undefined,
+          rateioOverrideReason: undefined,
+        } : ovMeta ? {
+          isValueLocked: false,
+          lockedAmount: undefined,
+          lockedSourceLayers: undefined,
+          lockedReason: undefined,
           isRateioOverridden: true,
           originalRateioAmount: ovMeta.originalRateioAmount,
           rateioOverrideTargetLayers: ovMeta.targetLayers,
           rateioOverrideReason: ovMeta.reason,
         } : {
+          isValueLocked: false,
+          lockedAmount: undefined,
+          lockedSourceLayers: undefined,
+          lockedReason: undefined,
           isRateioOverridden: false,
           originalRateioAmount: undefined,
           rateioOverrideTargetLayers: undefined,
@@ -2149,6 +2394,13 @@ export class BprService {
       ...(normalizedDeductionSource !== undefined ? { additionalDeductionSource: normalizedDeductionSource } : {}),
       tierSplits: migratedSplits,
       ...(migratedAmounts !== undefined ? { tierAmounts: migratedAmounts } : {}),
+      ...(config.splitOperationalByLink !== undefined ? { splitOperationalByLink: Boolean(config.splitOperationalByLink) } : {}),
+      ...(config.operationalSubAmounts && typeof config.operationalSubAmounts === 'object' ? {
+        operationalSubAmounts: {
+          O_PJ: Math.max(0, Number(Number(config.operationalSubAmounts.O_PJ || 0).toFixed(2))),
+          O_CLT: Math.max(0, Number(Number(config.operationalSubAmounts.O_CLT || 0).toFixed(2))),
+        }
+      } : {}),
       ...(rawDeductionLayers !== undefined ? { additionalDeductionLayers: rawDeductionLayers } : {}),
       additionalAmounts: config.additionalAmounts && typeof config.additionalAmounts === 'object' ? { ...config.additionalAmounts } : {},
       additionalReasons: config.additionalReasons && typeof config.additionalReasons === 'object' ? { ...config.additionalReasons } : {},
@@ -2163,6 +2415,24 @@ export class BprService {
                   targetLayers: Array.isArray(v.targetLayers)
                     ? ALL_CAMADAS.filter(k =>
                         v.targetLayers.some(t => ((t as string) === 'OCLT' ? 'O' : t) === k)
+                      )
+                    : [],
+                  ...(v.reason ? { reason: String(v.reason).trim().slice(0, 120) } : {}),
+                }
+              ])
+          )
+        : {},
+      lockedValues: config.lockedValues && typeof config.lockedValues === 'object'
+        ? Object.fromEntries(
+            Object.entries(config.lockedValues)
+              .filter(([, v]) => v && Number.isFinite(Number(v.amount)) && Number(v.amount) >= 0)
+              .map(([empId, v]) => [
+                empId,
+                {
+                  amount: Number(Number(v.amount).toFixed(2)),
+                  sourceLayers: Array.isArray(v.sourceLayers)
+                    ? ALL_CAMADAS.filter(k =>
+                        v.sourceLayers!.some(t => ((t as string) === 'OCLT' ? 'O' : t) === k)
                       )
                     : [],
                   ...(v.reason ? { reason: String(v.reason).trim().slice(0, 120) } : {}),

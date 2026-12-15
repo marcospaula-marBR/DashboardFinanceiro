@@ -953,12 +953,15 @@ export class BprPdfService {
           key === 'O' && l.eligibleCount > 0 && opPjEligCount + opCltEligCount > 0
             ? `${l.eligibleCount} fav. (${opPjEligCount} PJ · ${opCltEligCount} CLT)`
             : `${l.eligibleCount} favorecido(s)`;
+        const opSplitLine = key === 'O' && l.isOperationalSplit
+          ? `\nPJ: ${formatCurrency(l.opPjAmount || 0)} (${l.opPjEligibleCount || 0} fav. · ${formatCurrency(l.opPjAmountPerEligible || 0)}/fav.)\nCLT: ${formatCurrency(l.opCltAmount || 0)} (${l.opCltEligibleCount || 0} fav. · ${formatCurrency(l.opCltAmountPerEligible || 0)}/fav.)`
+          : '';
         return [
-          labelOverride || formatCamadaFullLabel(key),
+          (labelOverride || formatCamadaFullLabel(key)) + (key === 'O' && l.isOperationalSplit ? '\n(Dividido PJ / CLT)' : ''),
           formatSplitPctPtBr(realPct),
           formatCurrency(l.grossLayerAmount ?? l.totalLayerAmount),
           formatCurrency((l.dedicatedGroupsDeductedFromLayer || 0) + (l.additionalDeductedFromLayer || 0)),
-          hasRealDiff ? `${formatCurrency(l.totalLayerAmount)}\n(Real: ${formatCurrency(realAmt)})` : formatCurrency(l.totalLayerAmount),
+          (hasRealDiff ? `${formatCurrency(l.totalLayerAmount)}\n(Real: ${formatCurrency(realAmt)})` : formatCurrency(l.totalLayerAmount)) + opSplitLine,
           eligText,
           formatCurrency(l.amountPerEligible),
           fmtLayerWeight(l)
@@ -1156,9 +1159,11 @@ export class BprPdfService {
         ? (c.dedicatedGroupId ? 'Grupo Excl.' : 'Elegível')
         : `Inelegível\n(${formatIneligibilityReasonsFull(c)})`;
       const rateioCell = c.isEligible
-        ? (c.isRateioOverridden
-            ? `${formatCurrency(c.rateioAmount ?? c.allocatedAmount)}\n(Editado · Orig: ${formatCurrency(c.originalRateioAmount ?? 0)})`
-            : formatCurrency(c.rateioAmount ?? c.allocatedAmount))
+        ? (c.isValueLocked
+            ? `${formatCurrency(c.rateioAmount ?? c.allocatedAmount)}\n(Fixado · Orig: ${formatCurrency(c.originalRateioAmount ?? 0)})`
+            : c.isRateioOverridden
+              ? `${formatCurrency(c.rateioAmount ?? c.allocatedAmount)}\n(Editado · Orig: ${formatCurrency(c.originalRateioAmount ?? 0)})`
+              : formatCurrency(c.rateioAmount ?? c.allocatedAmount))
         : 'R$ 0,00';
 
       return [
@@ -1253,21 +1258,23 @@ export class BprPdfService {
       }
     });
 
-    // Notas de Auditoria — Edições Manuais de Valor Rateado
-    const auditRateioOverrides = filteredCandidates.filter(c => c.isEligible && c.isRateioOverridden);
+    // Notas de Auditoria — Valores Fixados & Edições Manuais de Valor Rateado
+    const auditRateioOverrides = filteredCandidates.filter(c => c.isEligible && (c.isValueLocked || c.isRateioOverridden));
     if (auditRateioOverrides.length > 0) {
       const docWithTable = doc as jsPDF & { lastAutoTable?: { finalY?: number } };
       const ovStartY = (docWithTable.lastAutoTable?.finalY ?? nextY) + 6;
       autoTable(doc, {
         startY: ovStartY,
-        head: [['Favorecido', 'Camada', 'Rateio Original', 'Novo Rateio', 'Diferença p/ Camada(s)', 'Justificativa']],
+        head: [['Favorecido', 'Camada', 'Rateio Original', 'Valor Definido', 'Tipo / Camada(s)', 'Justificativa']],
         body: auditRateioOverrides.map(c => [
           c.corporateName || c.name,
           formatCamadaFullLabel(resolveCandidateVisualKey(c)),
           formatCurrency(c.originalRateioAmount ?? 0),
           formatCurrency(c.rateioAmount ?? c.allocatedAmount),
-          formatRateioOverrideTargetLabel(c.rateioOverrideTargetLayers),
-          c.rateioOverrideReason || '—'
+          c.isValueLocked
+            ? `Fixado (${formatRateioOverrideTargetLabel(c.lockedSourceLayers)})`
+            : `Editado (${formatRateioOverrideTargetLabel(c.rateioOverrideTargetLayers)})`,
+          (c.isValueLocked ? c.lockedReason : c.rateioOverrideReason) || '—'
         ]),
         theme: 'grid',
         headStyles: {
@@ -1369,7 +1376,7 @@ export class BprPdfService {
       c => c.isEligible && (c.additionalAmount || 0) > 0 && Boolean((c.additionalReason || '').trim())
     );
     const auditRateioOverrides = filteredCandidates.filter(
-      c => c.isEligible && Boolean(c.isRateioOverridden)
+      c => c.isEligible && Boolean(c.isValueLocked || c.isRateioOverridden)
     );
 
     const eligLabel = meta?.eligibilityFilter === 'all' 
@@ -1760,13 +1767,19 @@ export class BprPdfService {
                     <td class="amount-cell" style="color: #0369a1;">${(summary.layers.T.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.T.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.T.bprMultipleOfMonthlyAvg)})` : '—'}</td>
                   </tr>
                   <tr>
-                    <td><strong>Operacional (O)</strong></td>
+                    <td><strong>Operacional (O)${summary.layers.O.isOperationalSplit ? ' <span style="font-size: 8.5px; color: #047857;">(PJ / CLT)</span>' : ''}</strong></td>
                     <td style="text-align: center;">${formatSplitPctPtBr(rd.percentages.O)}</td>
                     <td class="amount-cell">${formatCurrency(summary.layers.O.grossLayerAmount ?? summary.layers.O.totalLayerAmount)}</td>
                     <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.O.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.O.additionalDeductedFromLayer || 0))}</td>
-                    <td class="amount-cell">${formatCurrency(summary.layers.O.totalLayerAmount)}${fmtRealDiffHtml('O')}</td>
+                    <td class="amount-cell">
+                      ${formatCurrency(summary.layers.O.totalLayerAmount)}${fmtRealDiffHtml('O')}
+                      ${summary.layers.O.isOperationalSplit ? `<div style="font-size: 8px; color: #047857; font-weight: 700;">PJ: ${formatCurrency(summary.layers.O.opPjAmount || 0)} · CLT: ${formatCurrency(summary.layers.O.opCltAmount || 0)}</div>` : ''}
+                    </td>
                     <td style="text-align: center;">${summary.layers.O.eligibleCount > 0 && opPjHtmlCount + opCltHtmlCount > 0 ? `${summary.layers.O.eligibleCount} fav. (${opPjHtmlCount} PJ · ${opCltHtmlCount} CLT)` : `${summary.layers.O.eligibleCount} favorecido(s)`}</td>
-                    <td class="amount-cell" style="color: #047857;">${formatCurrency(summary.layers.O.amountPerEligible)}</td>
+                    <td class="amount-cell" style="color: #047857;">
+                      ${formatCurrency(summary.layers.O.amountPerEligible)}
+                      ${summary.layers.O.isOperationalSplit ? `<div style="font-size: 8px; color: #0f766e; font-weight: 700;">PJ: ${formatCurrency(summary.layers.O.opPjAmountPerEligible || 0)} · CLT: ${formatCurrency(summary.layers.O.opCltAmountPerEligible || 0)}</div>` : ''}
+                    </td>
                     <td class="amount-cell" style="color: #0369a1;">${(summary.layers.O.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.O.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.O.bprMultipleOfMonthlyAvg)})` : '—'}</td>
                   </tr>
                 `;
@@ -1911,7 +1924,7 @@ export class BprPdfService {
                   </td>
                   <td class="amount-cell" style="color: ${c.isEligible ? '#334155' : '#94a3b8'};">
                     ${c.isEligible ? formatCurrency(c.rateioAmount ?? c.allocatedAmount) : 'R$ 0,00'}
-                    ${c.isEligible && c.isRateioOverridden ? `<div style="font-size: 8px; color: #0369a1; font-weight: 700;">Editado (Orig: ${formatCurrency(c.originalRateioAmount ?? 0)})</div>` : ''}
+                    ${c.isEligible && c.isValueLocked ? `<div style="font-size: 8px; color: #b45309; font-weight: 800;">Fixado (Orig: ${formatCurrency(c.originalRateioAmount ?? 0)})</div>` : c.isEligible && c.isRateioOverridden ? `<div style="font-size: 8px; color: #0369a1; font-weight: 700;">Editado (Orig: ${formatCurrency(c.originalRateioAmount ?? 0)})</div>` : ''}
                   </td>
                   <td class="amount-cell" style="color: ${c.isEligible && (c.additionalAmount || 0) > 0 ? '#b45309' : '#94a3b8'};">
                     ${c.isEligible ? formatCurrency(c.additionalAmount || 0) : 'R$ 0,00'}
@@ -1950,15 +1963,15 @@ export class BprPdfService {
           </table>
 
           ${auditRateioOverrides.length > 0 ? `
-            <div class="table-title" style="color: #0369a1;">Notas de Auditoria — Edições Manuais de Valor Rateado</div>
+            <div class="table-title" style="color: #0369a1;">Notas de Auditoria — Valores Fixados &amp; Edições Manuais de Valor Rateado</div>
             <table>
               <thead>
                 <tr>
                   <th style="background: #0369a1; border-color: #0369a1;">Favorecido</th>
                   <th style="background: #0369a1; border-color: #0369a1;">Camada</th>
                   <th style="background: #0369a1; border-color: #0369a1; text-align: right;">Rateio Original</th>
-                  <th style="background: #0369a1; border-color: #0369a1; text-align: right;">Novo Rateio</th>
-                  <th style="background: #0369a1; border-color: #0369a1;">Diferença p/ Camada(s)</th>
+                  <th style="background: #0369a1; border-color: #0369a1; text-align: right;">Valor Definido</th>
+                  <th style="background: #0369a1; border-color: #0369a1;">Tipo / Camada(s)</th>
                   <th style="background: #0369a1; border-color: #0369a1;">Justificativa</th>
                 </tr>
               </thead>
@@ -1968,9 +1981,9 @@ export class BprPdfService {
                     <td><strong>${escapeHtml(c.corporateName || c.name)}</strong></td>
                     <td>${escapeHtml(formatCamadaFullLabel(resolveCandidateVisualKey(c)))}</td>
                     <td class="amount-cell">${formatCurrency(c.originalRateioAmount ?? 0)}</td>
-                    <td class="amount-cell" style="color: #0369a1;">${formatCurrency(c.rateioAmount ?? c.allocatedAmount)}</td>
-                    <td>${escapeHtml(formatRateioOverrideTargetLabel(c.rateioOverrideTargetLayers))}</td>
-                    <td>${escapeHtml(c.rateioOverrideReason || '—')}</td>
+                    <td class="amount-cell" style="color: ${c.isValueLocked ? '#b45309' : '#0369a1'};">${formatCurrency(c.rateioAmount ?? c.allocatedAmount)}</td>
+                    <td>${escapeHtml(c.isValueLocked ? `Fixado (${formatRateioOverrideTargetLabel(c.lockedSourceLayers)})` : `Editado (${formatRateioOverrideTargetLabel(c.rateioOverrideTargetLayers)})`)}</td>
+                    <td>${escapeHtml((c.isValueLocked ? c.lockedReason : c.rateioOverrideReason) || '—')}</td>
                   </tr>
                 `).join('')}
               </tbody>
