@@ -12,7 +12,7 @@ export type BprAdditionalDeductionSource = 'total_pool' | 'own_layer' | 'selecte
 
 export type BprDedicatedGroupDistributionMode = 'equal' | 'percentage' | 'amount';
 
-export type BprDedicatedGroupFundingSource = 'total_pool' | BprCamada | 'extra_bonus';
+export type BprDedicatedGroupFundingSource = 'total_pool' | 'selected_layers' | BprCamada | 'extra_bonus';
 
 export type BprDedicatedGroupEligibilityPolicy = 'follow_bpr_rules' | 'include_all_as_exception';
 
@@ -30,7 +30,8 @@ export interface BprDedicatedGroup {
   enabled: boolean;                                      // Ativo ou pausado
   poolAmount: number;                                    // Montante específico destinado ao grupo (R$)
   distributionMode: BprDedicatedGroupDistributionMode;   // 'equal' | 'percentage' | 'amount'
-  fundingSource: BprDedicatedGroupFundingSource;         // 'total_pool' | 'E' | 'T' | 'O' | 'extra_bonus'
+  fundingSource: BprDedicatedGroupFundingSource;         // 'total_pool' | 'selected_layers' | 'E' | 'T' | 'O' | 'extra_bonus'
+  fundingSourceLayers?: BprCamada[];                     // Camadas escolhidas quando fundingSource === 'selected_layers'
   eligibilityPolicy?: BprDedicatedGroupEligibilityPolicy; // 'follow_bpr_rules' | 'include_all_as_exception'
   applyPerformanceFactor?: boolean;                      // Se true, aplica fator de desempenho do BPR
   reducedFactorPct?: number;                             // % padrão aplicado quando meta 90%-99% (ex: 75)
@@ -43,6 +44,7 @@ export interface BprDedicatedGroupSummary {
   name: string;
   criteriaDescription?: string;
   fundingSource: BprDedicatedGroupFundingSource;
+  fundingSourceLayers?: BprCamada[];
   distributionMode: BprDedicatedGroupDistributionMode;
   poolAmount: number;
   allocatedTotal: number;

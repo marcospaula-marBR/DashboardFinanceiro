@@ -221,17 +221,23 @@ export class BprService {
     const affectedIds: string[] = [];
     let exactShortfallTotal = 0;
 
+    const sameLayerSet = (a?: BprCamada[], b?: BprCamada[]) => {
+      const sa = ALL_CAMADAS.filter(k => (a || []).includes(k));
+      const sb = ALL_CAMADAS.filter(k => (b || []).includes(k));
+      return sa.length === sb.length && sa.every((k, idx) => k === sb[idx]);
+    };
+
     matchedCandidates.forEach(c => {
       const curVal = round2(Number(c.allocatedAmount ?? c.rateioAmount ?? 0));
       if (curVal < minCurrentAmount) minCurrentAmount = curVal;
       const isExistingFloorLock = Boolean(c.isValueLocked && String(c.lockedReason || '').startsWith('Piso mínimo'));
-      const basePreFloor = isExistingFloorLock
-        ? round2(Number(c.originalRateioAmount ?? curVal))
-        : curVal;
+      const hasSourceMismatch = isExistingFloorLock && !sameLayerSet(c.lockedSourceLayers, sourceLayers);
+      // Cota cheia do slot já custeada pela própria camada (evita cobrança dupla quando há fator 75% ou reaplicação)
+      const slotBaseline = Math.max(curVal, round2(Number(c.baseAmount || 0)));
 
-      if (curVal < minVal - 0.005 || (isExistingFloorLock && Math.abs(curVal - minVal) >= 0.005)) {
+      if (curVal < minVal - 0.005 || (isExistingFloorLock && (Math.abs(curVal - minVal) >= 0.005 || hasSourceMismatch))) {
         affectedIds.push(c.employeeId);
-        exactShortfallTotal = round2(exactShortfallTotal + Math.max(0, round2(minVal - basePreFloor)));
+        exactShortfallTotal = round2(exactShortfallTotal + Math.max(0, round2(minVal - slotBaseline)));
       }
     });
 
@@ -247,6 +253,45 @@ export class BprService {
       exactShortfallTotal,
       sourceLayers,
     };
+  }
+
+  /**
+   * Retorna uma configuração limpa na tela (mantendo ciclo, ano, datas e montante global/escopo RBAC),
+   * zerando travamentos, edições manuais, adicionais, grupos dedicados e exceções.
+   */
+  static createCleanScenarioConfig(
+    currentConfig: BprRuleConfig,
+    scopePolicy?: { canViewCltEstagio?: boolean; canViewPj?: boolean } | null
+  ): BprRuleConfig {
+    const cleanBase: BprRuleConfig = {
+      cycle: currentConfig.cycle,
+      year: currentConfig.year,
+      periodStartDate: currentConfig.periodStartDate,
+      periodEndDate: currentConfig.periodEndDate,
+      paymentDate: currentConfig.paymentDate,
+      totalPoolAmount: Number(currentConfig.totalPoolAmount || 0),
+      splitMode: 'percentage',
+      tierSplits: { E: 30, T: 40, O: 30 },
+      tierAmounts: undefined,
+      splitOperationalByLink: false,
+      operationalSubAmounts: undefined,
+      additionalAmounts: {},
+      additionalReasons: {},
+      rateioOverrides: {},
+      lockedValues: {},
+      additionalDeductionSource: 'total_pool',
+      additionalDeductionLayers: undefined,
+      allowDedicatedGroups: false,
+      dedicatedGroups: [],
+      allowGlosados: false,
+      selectedGlosadosExceptions: [],
+      allowInativos: false,
+      selectedInativosExceptions: [],
+      manuallyExcludedEmployeeIds: [],
+      companiesFilter: [],
+      linkTypesFilter: Array.isArray(currentConfig.linkTypesFilter) ? [...currentConfig.linkTypesFilter] : [],
+    };
+    return this.sanitizeConfigForScope(cleanBase, scopePolicy);
   }
 
   /**
@@ -1066,6 +1111,9 @@ export class BprService {
           name: groupNameTrimmed,
           criteriaDescription: (group.criteriaDescription || '').trim() || undefined,
           fundingSource: group.fundingSource || 'total_pool',
+          ...(Array.isArray(group.fundingSourceLayers) && group.fundingSourceLayers.length > 0
+            ? { fundingSourceLayers: ALL_CAMADAS.filter(k => group.fundingSourceLayers!.includes(k)) }
+            : {}),
           distributionMode: mode,
           poolAmount: effectiveGroupPool,
           allocatedTotal: groupAllocated,
@@ -1219,11 +1267,21 @@ export class BprService {
       }
     };
 
-    // 4a. Abatimento dos Grupos Dedicados (primeiro os vinculados a camada específica E/T/O, depois total_pool)
+    // 4a. Abatimento dos Grupos Dedicados (camada única, múltiplas camadas selecionadas ou total_pool)
     dedicatedGroupSummaries.forEach(gs => {
       const gsSource = (gs.fundingSource as string) === 'OCLT' ? 'O' : gs.fundingSource;
       if (gsSource === 'E' || gsSource === 'T' || gsSource === 'O') {
         deductFromTargetLayersWithOverflow([gsSource], gs.poolAmount, deductDedicated);
+      } else if (gsSource === 'selected_layers') {
+        const rawLayers = Array.isArray(gs.fundingSourceLayers) ? gs.fundingSourceLayers : [];
+        const mappedLayers = ALL_CAMADAS.filter(k =>
+          rawLayers.some(t => ((t as string) === 'OCLT' ? 'O' : t) === k)
+        );
+        if (mappedLayers.length > 0) {
+          deductFromTargetLayersWithOverflow(mappedLayers, gs.poolAmount, deductDedicated);
+        } else {
+          deductProportionallyFromCaps(gs.poolAmount, deductDedicated, true);
+        }
       }
     });
     dedicatedGroupSummaries.forEach(gs => {
@@ -1663,7 +1721,18 @@ export class BprService {
       initialComputed.forEach(item => {
         if (!item.lockedSpec || !item.candidate.isEligible) return;
         const newAmt = Math.max(0, round2(Number(item.lockedSpec.amount)));
-        const diff = round2(item.origRateioAmount - newAmt);
+        // Aproveita eventual sobra do próprio slot (quando fator < 100%: base > origRateio) antes de abater outras camadas
+        let effectiveDiff: number;
+        if (newAmt > item.origRateioAmount) {
+          const ownSlotHeadroom = !item.isDedicatedEligible
+            ? Math.max(0, round2(item.origBaseAmount - item.origRateioAmount))
+            : 0;
+          const netExternalDeficit = Math.max(0, round2((newAmt - item.origRateioAmount) - ownSlotHeadroom));
+          effectiveDiff = -netExternalDeficit;
+        } else {
+          effectiveDiff = round2(item.origRateioAmount - newAmt);
+        }
+
         const rawTargets = Array.isArray(item.lockedSpec.sourceLayers) ? item.lockedSpec.sourceLayers : [];
         const sanitizedTargets: BprCamada[] = ALL_CAMADAS.filter(k =>
           rawTargets.some(t => ((t as string) === 'OCLT' ? 'O' : t) === k)
@@ -1683,12 +1752,12 @@ export class BprService {
 
         if (!item.isDedicatedEligible) {
           standardShiftOut[item.candidate.camada] = round2(
-            standardShiftOut[item.candidate.camada] + diff
+            standardShiftOut[item.candidate.camada] + effectiveDiff
           );
         }
 
-        if (Math.abs(diff) >= 0.005) {
-          distributeAmountAcrossTargets(resolvedTargets, diff, item.visualCamada);
+        if (Math.abs(effectiveDiff) >= 0.005) {
+          distributeAmountAcrossTargets(resolvedTargets, effectiveDiff, item.visualCamada);
         }
       });
 
@@ -1696,7 +1765,17 @@ export class BprService {
       initialComputed.forEach(item => {
         if (!item.overrideSpec || !item.candidate.isEligible) return;
         const newAmt = Math.max(0, round2(Number(item.overrideSpec.amount)));
-        const diff = round2(item.origRateioAmount - newAmt);
+        let effectiveDiff: number;
+        if (newAmt > item.origRateioAmount) {
+          const ownSlotHeadroom = !item.isDedicatedEligible
+            ? Math.max(0, round2(item.origBaseAmount - item.origRateioAmount))
+            : 0;
+          const netExternalDeficit = Math.max(0, round2((newAmt - item.origRateioAmount) - ownSlotHeadroom));
+          effectiveDiff = -netExternalDeficit;
+        } else {
+          effectiveDiff = round2(item.origRateioAmount - newAmt);
+        }
+
         const sanitizedTargets: BprCamada[] = Array.isArray(item.overrideSpec.targetLayers)
           ? ALL_CAMADAS.filter(k =>
               item.overrideSpec!.targetLayers.some(t => ((t as string) === 'OCLT' ? 'O' : t) === k)
@@ -1713,12 +1792,12 @@ export class BprService {
 
         if (!item.isDedicatedEligible) {
           standardShiftOut[item.candidate.camada] = round2(
-            standardShiftOut[item.candidate.camada] + diff
+            standardShiftOut[item.candidate.camada] + effectiveDiff
           );
         }
 
-        if (Math.abs(diff) >= 0.005) {
-          distributeAmountAcrossTargets(resolvedTargets, diff, item.visualCamada);
+        if (Math.abs(effectiveDiff) >= 0.005) {
+          distributeAmountAcrossTargets(resolvedTargets, effectiveDiff, item.visualCamada);
         }
       });
 

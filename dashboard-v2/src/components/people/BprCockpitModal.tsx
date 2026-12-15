@@ -9,6 +9,7 @@ import {
   BprCamada, 
   BprCamadaVisual,
   BprAdditionalDeductionSource,
+  BprLockedValue,
   BprDedicatedGroup,
   BprDedicatedGroupDistributionMode,
   BprDedicatedGroupEligibilityPolicy,
@@ -145,8 +146,10 @@ export function BprCockpitModal({
   const [isConfirmPatchOpen, setIsConfirmPatchOpen] = useState(false);
   const [saveSuccessToast, setSaveSuccessToast] = useState<string | null>(null);
 
-  // Cenários Salvos & Comparador
+  // Cenários Salvos, Edição Ativa & Comparador
   const [savedScenarios, setSavedScenarios] = useState<BprSavedScenario[]>([]);
+  const [editingScenario, setEditingScenario] = useState<BprSavedScenario | null>(null);
+  const [saveScenarioUpdateExisting, setSaveScenarioUpdateExisting] = useState(true);
   const [isSaveScenarioModalOpen, setIsSaveScenarioModalOpen] = useState(false);
   const [isSavingScenario, setIsSavingScenario] = useState(false);
   const [isSavedScenariosModalOpen, setIsSavedScenariosModalOpen] = useState(false);
@@ -753,11 +756,30 @@ export function BprCockpitModal({
   };
 
   const handleToggleFloorSourceLayer = (layer: BprCamada) => {
-    setFloorSourceLayers(prev => {
-      const exists = prev.includes(layer);
-      if (exists && prev.length <= 1) return prev;
-      const next = exists ? prev.filter(k => k !== layer) : [...prev, layer];
-      return (['E', 'T', 'O'] as BprCamada[]).filter(k => next.includes(k));
+    const exists = floorSourceLayers.includes(layer);
+    if (exists && floorSourceLayers.length <= 1) return;
+    const rawNext = exists ? floorSourceLayers.filter(k => k !== layer) : [...floorSourceLayers, layer];
+    const nextSources = (['E', 'T', 'O'] as BprCamada[]).filter(k => rawNext.includes(k));
+    setFloorSourceLayers(nextSources);
+
+    // Se já houver piso mínimo travado para o nível alvo, atualiza as camadas de origem e recalcula na hora
+    const targetPrefix = 'Piso mínimo';
+    const targetSuffix = `(${floorTargetLayer})`;
+    setConfig(prev => {
+      const curLocked = prev.lockedValues || {};
+      let changed = false;
+      const nextLocked: Record<string, BprLockedValue> = { ...curLocked };
+      Object.entries(curLocked).forEach(([empId, spec]) => {
+        const reasonStr = String(spec?.reason || '');
+        if (reasonStr.startsWith(targetPrefix) && reasonStr.includes(targetSuffix)) {
+          nextLocked[empId] = {
+            ...spec,
+            sourceLayers: nextSources,
+          };
+          changed = true;
+        }
+      });
+      return changed ? { ...prev, lockedValues: nextLocked } : prev;
     });
   };
 
@@ -1067,9 +1089,14 @@ export function BprCockpitModal({
     }));
   };
 
-  const formatDedicatedFundingLabel = (src: BprDedicatedGroupFundingSource) => {
+  const formatDedicatedFundingLabel = (src: BprDedicatedGroupFundingSource, layers?: BprCamada[]) => {
+    if (src === 'selected_layers') {
+      const clean = (layers || []).filter((k): k is BprCamada => k === 'E' || k === 'T' || k === 'O');
+      return clean.length > 0 ? `Abate de ${clean.join(' + ')}` : 'Abate de Camadas Selecionadas';
+    }
     const map: Record<BprDedicatedGroupFundingSource, string> = {
       total_pool: 'Abate do Bolo Geral',
+      selected_layers: 'Abate de Camadas Selecionadas',
       extra_bonus: 'Acréscimo Extra (Não Abate)',
       E: 'Abate da Camada E',
       T: 'Abate da Camada T',
@@ -1569,30 +1596,63 @@ export function BprCockpitModal({
     return `Ciclo ${cycleLabel} ${config.year} | Montante R$ ${summary.totalPoolAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} | ${splitDesc}${opSplitDesc}${dedicatedDesc}${addDesc}${lockedDesc}${rateioOvDesc} | ${glosaDesc} | ${inativoDesc} | ${empresasDesc} | ${vinculosDesc}`;
   };
 
-  // Abrir Modal de Salvar Cenário
+  // Limpar Cenário na Tela (antes de salvar, preservando ciclo, ano, datas e montante global)
+  const handleResetCurrentScenario = () => {
+    if (!confirm('Deseja limpar todos os ajustes da simulação atual na tela (travamentos, edições, adicionais, grupos e exceções)?')) {
+      return;
+    }
+    setConfig(prev => BprService.createCleanScenarioConfig(prev, scopePolicy));
+    setEditingScenario(null);
+    setSelectedIdsForNewGroup([]);
+    setFloorSourceLayers(['E', 'T']);
+    setSaveSuccessToast('Cenário limpo na tela! Parâmetros padrão restaurados.');
+    setTimeout(() => setSaveSuccessToast(null), 3500);
+  };
+
+  // Editar Cenário Já Salvo diretamente no Cockpit
+  const handleStartEditSavedScenario = (scenario: BprSavedScenario) => {
+    setConfig(BprService.sanitizeConfigForScope(scenario.config, scopePolicy));
+    setEditingScenario(scenario);
+    setSaveScenarioUpdateExisting(true);
+    setIsSavedScenariosModalOpen(false);
+    setSaveSuccessToast(`Editando cenário "${scenario.name}". Faça os ajustes e clique em "Atualizar Cenário".`);
+    setTimeout(() => setSaveSuccessToast(null), 4000);
+  };
+
+  // Abrir Modal de Salvar / Atualizar Cenário
   const handleOpenSaveScenarioModal = () => {
     const cycleLabel = BprService.resolveReferenceSemesterLabel(config, 'short');
-    const defaultName = `Cenário BPR ${cycleLabel} ${config.year} - ${new Date().toLocaleDateString('pt-BR')}`;
-    setScenarioNameInput(defaultName);
-    setStudyDateInput(new Date().toISOString().slice(0, 10));
-    setCriteriaDescriptionInput(generateCurrentCriteriaSummary());
-    setSaveAsBaselineInput(false);
+    if (editingScenario) {
+      setScenarioNameInput(editingScenario.name);
+      setStudyDateInput(new Date().toISOString().slice(0, 10));
+      setCriteriaDescriptionInput(generateCurrentCriteriaSummary());
+      setSaveAsBaselineInput(Boolean(editingScenario.isBaseline));
+      setSaveScenarioUpdateExisting(true);
+    } else {
+      const defaultName = `Cenário BPR ${cycleLabel} ${config.year} - ${new Date().toLocaleDateString('pt-BR')}`;
+      setScenarioNameInput(defaultName);
+      setStudyDateInput(new Date().toISOString().slice(0, 10));
+      setCriteriaDescriptionInput(generateCurrentCriteriaSummary());
+      setSaveAsBaselineInput(false);
+      setSaveScenarioUpdateExisting(false);
+    }
     setIsSaveScenarioModalOpen(true);
   };
 
-  // Confirmar e Salvar Cenário (com atualização otimista instantânea e compactação para Supabase/LocalStorage)
+  // Confirmar e Salvar/Atualizar Cenário (com atualização otimista instantânea e compactação para Supabase/LocalStorage)
   const handleConfirmSaveScenario = async () => {
     if (isSavingScenario || !scenarioNameInput.trim()) return;
     setIsSavingScenario(true);
 
+    const isUpdatingExisting = Boolean(editingScenario && saveScenarioUpdateExisting);
     const nowIso = new Date().toISOString();
     const newScenario: BprSavedScenario = BprService.compactScenarioForStorage({
-      id: `bpr-scen-${Date.now()}`,
+      id: isUpdatingExisting && editingScenario ? editingScenario.id : `bpr-scen-${Date.now()}`,
       name: scenarioNameInput.trim(),
       studyDate: studyDateInput || nowIso.slice(0, 10),
       criteriaDescription: criteriaDescriptionInput.trim() || generateCurrentCriteriaSummary(),
       isBaseline: saveAsBaselineInput,
-      createdAt: nowIso,
+      createdAt: isUpdatingExisting && editingScenario ? editingScenario.createdAt : nowIso,
       updatedAt: nowIso,
       config: JSON.parse(JSON.stringify(config)),
       summary: {
@@ -1629,8 +1689,15 @@ export function BprCockpitModal({
         ? BprService.applyBaselineFlagForCycle(next, newScenario.id, true, nowIso)
         : next;
     });
+    if (isUpdatingExisting) {
+      setEditingScenario(newScenario);
+    }
     setIsSaveScenarioModalOpen(false);
-    setSaveSuccessToast(`Cenário "${newScenario.name}" salvo! Sincronizando na nuvem...`);
+    setSaveSuccessToast(
+      isUpdatingExisting
+        ? `Cenário "${newScenario.name}" atualizado! Sincronizando na nuvem...`
+        : `Cenário "${newScenario.name}" salvo! Sincronizando na nuvem...`
+    );
 
     try {
       const [syncRes, saveRes] = await Promise.all([
@@ -1653,12 +1720,20 @@ export function BprCockpitModal({
       }
 
       if (saveRes.syncStatus === 'synced') {
-        setSaveSuccessToast(`Cenário "${newScenario.name}" salvo na nuvem com sucesso!`);
+        setSaveSuccessToast(
+          isUpdatingExisting
+            ? `Cenário "${newScenario.name}" atualizado na nuvem com sucesso!`
+            : `Cenário "${newScenario.name}" salvo na nuvem com sucesso!`
+        );
       } else {
-        setSaveSuccessToast(`Cenário "${newScenario.name}" salvo localmente (nuvem indisponível).`);
+        setSaveSuccessToast(
+          isUpdatingExisting
+            ? `Cenário "${newScenario.name}" atualizado localmente (nuvem indisponível).`
+            : `Cenário "${newScenario.name}" salvo localmente (nuvem indisponível).`
+        );
       }
     } catch {
-      setSaveSuccessToast(`Cenário "${newScenario.name}" salvo no cache local.`);
+      setSaveSuccessToast(`Cenário "${newScenario.name}" gravado no cache local.`);
     } finally {
       setIsSavingScenario(false);
       setTimeout(() => setSaveSuccessToast(null), 4000);
@@ -2194,15 +2269,30 @@ export function BprCockpitModal({
               )}
             </button>
 
-            {/* Salvar Novo Cenário / Estudo */}
+            {/* Limpar Cenário na Tela (antes de salvar) */}
+            <button
+              type="button"
+              onClick={handleResetCurrentScenario}
+              className="flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs sm:text-sm font-bold transition-all active:scale-95 cursor-pointer"
+              title="Limpar ajustes, travamentos, adicionais e grupos do cenário atual na tela"
+            >
+              <RotateCcw size={14} />
+              <span>Limpar Cenário</span>
+            </button>
+
+            {/* Salvar Novo Cenário / Atualizar Cenário em Edição */}
             <button
               type="button"
               onClick={handleOpenSaveScenarioModal}
-              className="flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all active:scale-95 shadow-md shadow-indigo-700/20 cursor-pointer"
-              title="Salvar cenário e congelar critérios com data do estudo para impressão posterior"
+              className={`flex items-center gap-1.5 px-3.5 py-2 text-white rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all active:scale-95 shadow-md cursor-pointer ${
+                editingScenario
+                  ? 'bg-sky-600 hover:bg-sky-500 shadow-sky-700/20'
+                  : 'bg-indigo-600 hover:bg-indigo-500 shadow-indigo-700/20'
+              }`}
+              title={editingScenario ? `Atualizar cenário salvo "${editingScenario.name}" ou salvar nova cópia` : 'Salvar cenário e congelar critérios com data do estudo para impressão posterior'}
             >
               <Save size={15} />
-              <span>Salvar Cenário</span>
+              <span>{editingScenario ? 'Atualizar Cenário' : 'Salvar Cenário'}</span>
             </button>
 
             <button
@@ -2216,6 +2306,34 @@ export function BprCockpitModal({
             </button>
           </div>
         </header>
+
+        {/* Banner de Edição Ativa de Cenário Salvo */}
+        {editingScenario && (
+          <div className="bg-sky-50 border-b border-sky-200 px-4 sm:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+            <div className="flex items-center gap-2 text-sky-900 font-bold min-w-0">
+              <Edit3 size={14} className="text-sky-600 shrink-0" />
+              <span className="truncate">
+                Editando cenário salvo: <strong className="font-black">&quot;{editingScenario.name}&quot;</strong>
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleOpenSaveScenarioModal}
+                className="min-h-[34px] px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-black uppercase tracking-wider cursor-pointer transition-all"
+              >
+                Salvar Alterações
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingScenario(null)}
+                className="min-h-[34px] px-3 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold cursor-pointer transition-all"
+              >
+                Desvincular (Novo)
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* ── CONTEÚDO SCROLLÁVEL PRINCIPAL ── */}
         <div className="flex-1 overflow-y-auto p-6 sm:p-10 space-y-6 bg-slate-50">
@@ -2605,9 +2723,17 @@ export function BprCockpitModal({
                   </div>
 
                   {config.splitMode === 'amount' ? (
-                    <div className="flex justify-between items-center text-xs font-bold text-blue-600/80">
-                      <span>Equivalência percentual:</span>
-                      <span>{formatSplitPct(summary.layers.E.allocatedPercentage)} do montante</span>
+                    <div className="space-y-1">
+                      <div className="flex justify-between items-center text-xs font-bold text-blue-600/80">
+                        <span>Equivalência percentual:</span>
+                        <span>{formatSplitPct(summary.layers.E.allocatedPercentage)} do montante</span>
+                      </div>
+                      {Math.abs((summary.layers.E.realDistributedAmount ?? summary.layers.E.totalLayerAmount) - (config.tierAmounts?.E ?? summary.layers.E.grossLayerAmount ?? 0)) >= 0.01 && (
+                        <div className="flex justify-between items-center text-[10.5px] font-bold text-blue-800 pt-0.5 border-t border-blue-200/60">
+                          <span>Real pós-ajustes ({formatSplitPct(summary.layers.E.allocatedPercentage)}):</span>
+                          <span className="font-mono">{formatCurrency(summary.layers.E.realDistributedAmount ?? summary.layers.E.totalLayerAmount)}</span>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <>
@@ -2694,9 +2820,17 @@ export function BprCockpitModal({
                   </div>
 
                   {config.splitMode === 'amount' ? (
-                    <div className="flex justify-between items-center text-xs font-bold text-indigo-600/80">
-                      <span>Equivalência percentual:</span>
-                      <span>{formatSplitPct(summary.layers.T.allocatedPercentage)} do montante</span>
+                    <div className="space-y-1">
+                      <div className="flex justify-between items-center text-xs font-bold text-indigo-600/80">
+                        <span>Equivalência percentual:</span>
+                        <span>{formatSplitPct(summary.layers.T.allocatedPercentage)} do montante</span>
+                      </div>
+                      {Math.abs((summary.layers.T.realDistributedAmount ?? summary.layers.T.totalLayerAmount) - (config.tierAmounts?.T ?? summary.layers.T.grossLayerAmount ?? 0)) >= 0.01 && (
+                        <div className="flex justify-between items-center text-[10.5px] font-bold text-indigo-800 pt-0.5 border-t border-indigo-200/60">
+                          <span>Real pós-ajustes ({formatSplitPct(summary.layers.T.allocatedPercentage)}):</span>
+                          <span className="font-mono">{formatCurrency(summary.layers.T.realDistributedAmount ?? summary.layers.T.totalLayerAmount)}</span>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <>
@@ -2789,9 +2923,17 @@ export function BprCockpitModal({
                   </div>
 
                   {config.splitMode === 'amount' ? (
-                    <div className="flex justify-between items-center text-xs font-bold text-emerald-600/80">
-                      <span>Equivalência percentual:</span>
-                      <span>{formatSplitPct(summary.layers.O.allocatedPercentage)} do montante</span>
+                    <div className="space-y-1">
+                      <div className="flex justify-between items-center text-xs font-bold text-emerald-600/80">
+                        <span>Equivalência percentual:</span>
+                        <span>{formatSplitPct(summary.layers.O.allocatedPercentage)} do montante</span>
+                      </div>
+                      {Math.abs((summary.layers.O.realDistributedAmount ?? summary.layers.O.totalLayerAmount) - (config.tierAmounts?.O ?? summary.layers.O.grossLayerAmount ?? 0)) >= 0.01 && (
+                        <div className="flex justify-between items-center text-[10.5px] font-bold text-emerald-800 pt-0.5 border-t border-emerald-200/60">
+                          <span>Real pós-ajustes ({formatSplitPct(summary.layers.O.allocatedPercentage)}):</span>
+                          <span className="font-mono">{formatCurrency(summary.layers.O.realDistributedAmount ?? summary.layers.O.totalLayerAmount)}</span>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <>
@@ -3619,7 +3761,7 @@ export function BprCockpitModal({
                                 {gs.name}
                               </strong>
                               <span className="text-[11px] text-teal-700 font-semibold block truncate">
-                                {gs.memberCount} eleg.{gs.ineligibleMemberCount ? ` (+${gs.ineligibleMemberCount} inel.)` : ''} · {formatDedicatedModeLabel(gs.distributionMode)} · {formatDedicatedFundingLabel(gs.fundingSource)}
+                                {gs.memberCount} eleg.{gs.ineligibleMemberCount ? ` (+${gs.ineligibleMemberCount} inel.)` : ''} · {formatDedicatedModeLabel(gs.distributionMode)} · {formatDedicatedFundingLabel(gs.fundingSource, gs.fundingSourceLayers)}
                               </span>
                               {((gs.tierPartialCount || 0) > 0 || (gs.tierZeroCount || 0) > 0) && (
                                 <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[10px] font-bold">
@@ -4919,8 +5061,14 @@ export function BprCockpitModal({
                   <Save size={20} />
                 </div>
                 <div>
-                  <h3 className="text-lg font-black text-slate-900 uppercase tracking-tight">Salvar Cenário de BPR</h3>
-                  <p className="text-xs text-slate-500">Grave os critérios, parâmetros e o snapshot desta apuração para consulta e impressão futura</p>
+                  <h3 className="text-lg font-black text-slate-900 uppercase tracking-tight">
+                    {editingScenario ? 'Atualizar ou Clonar Cenário de BPR' : 'Salvar Cenário de BPR'}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {editingScenario
+                      ? 'Escolha atualizar o estudo salvo originalmente ou gravar como um novo cenário paralelo'
+                      : 'Grave os critérios, parâmetros e o snapshot desta apuração para consulta e impressão futura'}
+                  </p>
                 </div>
               </div>
               <button 
@@ -4933,6 +5081,36 @@ export function BprCockpitModal({
             </div>
 
             <div className="space-y-4">
+              {/* Modo de Salvamento quando há cenário em edição */}
+              {editingScenario && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSaveScenarioUpdateExisting(true)}
+                    className={`min-h-[46px] p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                      saveScenarioUpdateExisting
+                        ? 'bg-sky-50 border-sky-400 text-sky-900 ring-2 ring-sky-500/15'
+                        : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <strong className="text-xs font-black block">Atualizar este cenário</strong>
+                    <span className="text-[10.5px] text-slate-500 block truncate">Sobrescreve &quot;{editingScenario.name}&quot;</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSaveScenarioUpdateExisting(false)}
+                    className={`min-h-[46px] p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                      !saveScenarioUpdateExisting
+                        ? 'bg-emerald-50 border-emerald-400 text-emerald-900 ring-2 ring-emerald-500/15'
+                        : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <strong className="text-xs font-black block">Salvar como novo estudo</strong>
+                    <span className="text-[10.5px] text-slate-500 block">Mantém o original intacto</span>
+                  </button>
+                </div>
+              )}
+
               {/* Nome do Cenário */}
               <div>
                 <label className="text-xs font-bold text-slate-700 uppercase tracking-wider block mb-1">
@@ -5047,7 +5225,7 @@ export function BprCockpitModal({
                 className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-xl text-sm font-black uppercase tracking-wider flex items-center gap-2 shadow-md shadow-indigo-600/20 transition-all cursor-pointer active:scale-95"
               >
                 <Save size={16} />
-                <span>{isSavingScenario ? 'Salvando...' : 'Salvar Estudo'}</span>
+                <span>{isSavingScenario ? 'Salvando...' : (editingScenario && saveScenarioUpdateExisting ? 'Atualizar Cenário Salvo' : 'Salvar Estudo')}</span>
               </button>
             </div>
           </div>
@@ -5244,6 +5422,16 @@ export function BprCockpitModal({
                           >
                             <Star size={13} className={scenario.isBaseline ? 'fill-white text-white' : 'text-amber-500'} />
                             <span>{scenario.isBaseline ? 'Ref. Oficial' : 'Fixar Ref. Oficial'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditSavedScenario(scenario)}
+                            className="flex items-center gap-1 px-3 py-1.5 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded-xl text-xs font-black transition-all shadow-xs active:scale-95 cursor-pointer"
+                            title="Carregar este cenário para edição direta e atualizar no mesmo registro"
+                          >
+                            <Edit3 size={13} className="text-sky-600" />
+                            <span>Editar</span>
                           </button>
 
                           <button
@@ -7167,19 +7355,54 @@ export function BprCockpitModal({
                           </label>
                           <select
                             value={group.fundingSource}
-                            onChange={e =>
+                            onChange={e => {
+                              const nextSrc = e.target.value as BprDedicatedGroupFundingSource;
                               handleUpdateDedicatedGroup(group.id, {
-                                fundingSource: e.target.value as BprDedicatedGroupFundingSource,
-                              })
-                            }
+                                fundingSource: nextSrc,
+                                ...(nextSrc === 'selected_layers' && (!group.fundingSourceLayers || group.fundingSourceLayers.length === 0)
+                                  ? { fundingSourceLayers: ['E', 'T'] }
+                                  : {}),
+                              });
+                            }}
                             className="w-full min-h-[42px] bg-white border border-slate-300 focus:border-teal-500 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 outline-none"
                           >
                             <option value="total_pool">Abater do Bolo Geral (Proporcional E/T/O)</option>
+                            <option value="selected_layers">Abater de Níveis Específicos (1 ou mais)</option>
                             <option value="extra_bonus">Acréscimo Extra ao Total (Não Abate)</option>
                             <option value="E">Abater da Camada Estratégico (E)</option>
                             <option value="T">Abater da Camada Tático (T)</option>
                             <option value="O">Abater da Camada Operacional (O)</option>
                           </select>
+                          {group.fundingSource === 'selected_layers' && (
+                            <div className="flex flex-wrap gap-1.5 mt-2">
+                              {(['E', 'T', 'O'] as BprCamada[]).map(lk => {
+                                const currentLayers = group.fundingSourceLayers && group.fundingSourceLayers.length > 0
+                                  ? group.fundingSourceLayers
+                                  : ['E', 'T'];
+                                const isSel = currentLayers.includes(lk);
+                                return (
+                                  <button
+                                    key={lk}
+                                    type="button"
+                                    onClick={() => {
+                                      if (isSel && currentLayers.length <= 1) return;
+                                      const nextRaw = isSel ? currentLayers.filter(x => x !== lk) : [...currentLayers, lk];
+                                      const nextSorted = (['E', 'T', 'O'] as BprCamada[]).filter(x => nextRaw.includes(x));
+                                      handleUpdateDedicatedGroup(group.id, { fundingSourceLayers: nextSorted });
+                                    }}
+                                    className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-black cursor-pointer inline-flex items-center gap-1 ${
+                                      isSel
+                                        ? 'bg-teal-600 text-white border-teal-700'
+                                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {isSel && <Check size={12} />}
+                                    <span>{lk === 'E' ? 'Estratégico (E)' : lk === 'T' ? 'Tático (T)' : 'Operacional (O)'}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       </div>
 

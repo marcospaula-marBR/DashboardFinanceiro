@@ -3806,8 +3806,8 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.strictEqual(floor33B.eligibleIds.length, 4);
   assert.strictEqual(floor33B.affectedIds.length, 4, 'Todos os 4 do Operacional (incluindo fator 75%) estão abaixo de R$ 1.000');
   assert.strictEqual(floor33B.minCurrentAmount, 562.5, 'Menor valor atual detecta corretamente o caso 75% (562,50)');
-  // Faltam 250 * 3 + 437.50 = 1.187,50 no total
-  assert.strictEqual(floor33B.exactShortfallTotal, 1187.5);
+  // Faltam 250 * 4 = 1.000,00 líquidos acima da cota cheia de cada slot (os 187,50 do 75% usam a própria sobra do slot!)
+  assert.strictEqual(floor33B.exactShortfallTotal, 1000);
 
   const lockedFloor33B = {};
   floor33B.affectedIds.forEach(id => {
@@ -3822,13 +3822,13 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
     assert.strictEqual(c.allocatedAmount, 1000, `Beneficiário ${id} deve receber exatamente R$ 1.000,00`);
     assert.strictEqual(c.isValueLocked, true);
   });
-  // Soma final dos 8 favorecidos deve conservar 20.000 (exceto o resíduo prévio de 187.50 do 75%? Não! Antes o 75% pagava 562.50 deixando 187.50 residual;
-  // agora todos os 4 recebem 1.000 = 4.000 e E+T perdeu exatamente 1.187,50 -> 17.000 - 1.187,50 = 15.812,50 + 4.000 = 19.812,50 + 187,50 resíduo = 20.000!)
+  // Aproveitando os R$ 187,50 do slot 75%, E + T absorve apenas R$ 1.000,00 (17.000 -> 16.000), O recebe 4.000 -> Total 20.000 e Resíduo = 0!
   const ePlusTAfter33B = Number(
     (summ33B.candidates.filter(c => c.camada === 'E' || c.camada === 'T').reduce((s, c) => s + c.allocatedAmount, 0)).toFixed(2)
   );
-  assert.strictEqual(ePlusTAfter33B, 15812.5, 'E + T absorve exatamente a diferença líquida necessária (R$ 1.187,50)');
-  assert.strictEqual(summ33B.totalDistributedAmount, 19812.5);
+  assert.strictEqual(ePlusTAfter33B, 16000, 'E + T absorve exatamente a diferença líquida necessária (R$ 1.000,00)');
+  assert.strictEqual(summ33B.totalDistributedAmount, 20000);
+  assert.strictEqual(summ33B.residualAmount, 0);
 
   // 33C. Piso Mínimo R$ 1.000,00 SOMENTE para Operacional - CLT (O_CLT), preservando O_PJ intacto
   const floor33Clt = RealBprService.computeLayerFloorComplement(summ33Base, 'O_CLT', 1000, ['E', 'T']);
@@ -4037,6 +4037,124 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.strictEqual(badImport34.unmatchedLines.length, 4, 'Negativos, inexistentes, malformados e inelegíveis devem ir para unmatchedLines');
 
   console.log('   ✅ Bloco 34 (Pré-Travamento em Lote + Importação/Exportação CSV/JSON) aprovado!');
+
+  // ============================================================================
+  // BLOCO 35: Limpar Cenário na Tela, Editar Cenário Salvo & Recálculo Exato no Piso e Grupos Multi-Camada
+  // ============================================================================
+  console.log('\n🔬 Bloco 35: Testando createCleanScenarioConfig, recálculo ao trocar origem do piso, grupos multi-camada e edição de cenário salvo...');
+
+  // 35A. createCleanScenarioConfig zera ajustes, travamentos, grupos e exceções preservando ciclo/ano/datas/montante/escopo RBAC
+  const dirtyCfg35 = {
+    ...cfg33,
+    splitMode: 'amount',
+    tierAmounts: { E: 10000, T: 6000, O: 4000 },
+    splitOperationalByLink: true,
+    operationalSubAmounts: { O_PJ: 2500, O_CLT: 1500 },
+    lockedValues: { '33-opj1': { amount: 1000, sourceLayers: ['E'] } },
+    rateioOverrides: { '33-t1': { amount: 3000, targetLayers: ['E'] } },
+    additionalAmounts: { '33-e1': 500 },
+    additionalReasons: { '33-e1': 'Extra' },
+    allowDedicatedGroups: true,
+    dedicatedGroups: [{ id: 'g1', name: 'Teste', enabled: true, poolAmount: 2000, distributionMode: 'equal', fundingSource: 'E', members: [] }],
+    allowGlosados: true,
+    selectedGlosadosExceptions: ['x1'],
+    manuallyExcludedEmployeeIds: ['m1'],
+    linkTypesFilter: ['CLT', 'PJ'],
+  };
+  const cleanCfg35 = RealBprService.createCleanScenarioConfig(dirtyCfg35, { canViewCltEstagio: true, canViewPj: false });
+  assert.strictEqual(cleanCfg35.cycle, cfg33.cycle);
+  assert.strictEqual(cleanCfg35.year, cfg33.year);
+  assert.strictEqual(cleanCfg35.totalPoolAmount, 20000);
+  assert.strictEqual(cleanCfg35.splitMode, 'percentage');
+  assert.strictEqual(cleanCfg35.splitOperationalByLink, false);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(cleanCfg35.tierSplits)), { E: 30, T: 40, O: 30 });
+  assert.strictEqual(Object.keys(cleanCfg35.lockedValues).length, 0);
+  assert.strictEqual(Object.keys(cleanCfg35.rateioOverrides).length, 0);
+  assert.strictEqual(Object.keys(cleanCfg35.additionalAmounts).length, 0);
+  assert.strictEqual(cleanCfg35.dedicatedGroups.length, 0);
+  assert.strictEqual(cleanCfg35.manuallyExcludedEmployeeIds.length, 0);
+  assert.deepStrictEqual([...cleanCfg35.linkTypesFilter], ['CLT'], 'Escopo RBAC preservado após limpar cenário');
+
+  // 35B. Ao alterar as camadas marcadas de origem de um piso já aplicado (['E','T'] -> ['E']), detecta mudança e recalcula E e T exatos
+  const floorSwitchPrev35 = RealBprService.computeLayerFloorComplement(summ33B, 'O', 1000, ['E']);
+  assert.strictEqual(floorSwitchPrev35.affectedIds.length, 4, 'Deve detectar que a origem marcada mudou para somente E');
+  const switchedLocks35 = {};
+  floorSwitchPrev35.affectedIds.forEach(id => {
+    switchedLocks35[id] = { amount: 1000, sourceLayers: ['E'], reason: 'Piso mínimo R$ 1.000,00 (O)' };
+  });
+  const summSwitchedE35 = RealBprService.recalculateSnapshotWithNewConfig(cands33Base, {
+    ...cfg33,
+    lockedValues: switchedLocks35,
+  });
+  const sumE35 = summSwitchedE35.candidates.filter(c => c.camada === 'E').reduce((s, c) => s + c.allocatedAmount, 0);
+  const sumT35 = summSwitchedE35.candidates.filter(c => c.camada === 'T').reduce((s, c) => s + c.allocatedAmount, 0);
+  assert.strictEqual(sumE35, 8000, 'Somente E marcada absorve R$ 1.000 (9.000 -> 8.000)');
+  assert.strictEqual(sumT35, 8000, 'T não marcada volta integralmente para R$ 8.000');
+  assert.strictEqual(summSwitchedE35.totalDistributedAmount, 20000);
+  assert.strictEqual(summSwitchedE35.residualAmount, 0);
+
+  // 35C. Grupo Dedicado com fundingSource === 'selected_layers' e fundingSourceLayers === ['E', 'T'] recalcula E e T proporcionalmente
+  const grpMulti35 = RealBprService.recalculateSnapshotWithNewConfig(cands33Base, {
+    ...cfg33,
+    allowDedicatedGroups: true,
+    dedicatedGroups: [{
+      id: 'grp-et-35',
+      name: 'Projeto Campo',
+      enabled: true,
+      poolAmount: 4250,
+      distributionMode: 'equal',
+      fundingSource: 'selected_layers',
+      fundingSourceLayers: ['E', 'T'],
+      eligibilityPolicy: 'follow_bpr_rules',
+      applyPerformanceFactor: false,
+      members: [{ employeeId: '33-opj1' }, { employeeId: '33-opj2' }],
+    }],
+  });
+  // E bruto = 9.000, T bruto = 8.000 (17.000 total -> 4.250 = 25% de cada: E fica 6.750, T fica 6.000; O permanece 3.000!)
+  assert.strictEqual(grpMulti35.layers.E.dedicatedGroupsDeductedFromLayer, 2250);
+  assert.strictEqual(grpMulti35.layers.T.dedicatedGroupsDeductedFromLayer, 2000);
+  assert.strictEqual(grpMulti35.layers.O.dedicatedGroupsDeductedFromLayer, 0);
+  assert.strictEqual(grpMulti35.layers.E.totalLayerAmount, 6750);
+  assert.strictEqual(grpMulti35.layers.T.totalLayerAmount, 6000);
+  assert.strictEqual(grpMulti35.layers.O.totalLayerAmount, 3000);
+
+  // 35D. Editar cenário salvo mantém mesmo id e atualiza conteúdo sem duplicar registro
+  mockLocalStorage.clear();
+  const initialScen35 = {
+    id: 'bpr-edit-35',
+    name: 'Estudo Original',
+    studyDate: '2026-12-15',
+    criteriaDescription: 'Original',
+    createdAt: '2026-12-15T10:00:00.000Z',
+    updatedAt: '2026-12-15T10:00:00.000Z',
+    config: cfg33,
+    summary: {
+      totalPoolAmount: 20000,
+      totalDistributedAmount: 20000,
+      residualAmount: 0,
+      totalCandidates: 8,
+      totalEligible: 8,
+      totalIneligible: 0,
+      amountPerE: 4500,
+      amountPerT: 4000,
+      amountPerO: 750,
+      layers: summ33Base.layers,
+    },
+    candidatesSnapshot: summ33Base.candidates,
+  };
+  await RealBprService.saveScenarioAsync(initialScen35);
+  const editedScen35 = {
+    ...initialScen35,
+    name: 'Estudo Editado R$ 1.000',
+    updatedAt: '2026-12-15T11:30:00.000Z',
+    config: { ...cfg33, lockedValues: switchedLocks35 },
+  };
+  const afterEdit35 = await RealBprService.saveScenarioAsync(editedScen35);
+  const matching35 = afterEdit35.scenarios.filter(s => s.id === 'bpr-edit-35');
+  assert.strictEqual(matching35.length, 1, 'Editar cenário salvo não deve duplicar o registro');
+  assert.strictEqual(matching35[0].name, 'Estudo Editado R$ 1.000');
+
+  console.log('   ✅ Bloco 35 (Limpar Cenário, Editar Cenário Salvo & Recálculo Piso/Grupos Multi-Camada) aprovado!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);

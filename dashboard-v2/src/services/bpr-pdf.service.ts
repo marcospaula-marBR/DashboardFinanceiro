@@ -50,7 +50,11 @@ const wrapPdfLinesSafe = (doc: jsPDF, text: string, maxWidthMm: number): string[
   return [text];
 };
 
-const formatDedicatedGroupFunding = (src: string): string => {
+const formatDedicatedGroupFunding = (src: string, layers?: BprCamada[]): string => {
+  if (src === 'selected_layers') {
+    const clean = (layers || []).filter((k): k is BprCamada => k === 'E' || k === 'T' || k === 'O');
+    return clean.length > 0 ? `Abate de ${clean.join(' + ')}` : 'Abate de Camadas Selecionadas';
+  }
   const map: Record<string, string> = {
     total_pool: 'Abate do Bolo Geral',
     extra_bonus: 'Acréscimo Extra (Não Abate)',
@@ -1029,7 +1033,7 @@ export class BprPdfService {
           body: visibleDedicatedSummaries.map(gs => [
             gs.name,
             gs.criteriaDescription || '—',
-            formatDedicatedGroupFunding(gs.fundingSource),
+            formatDedicatedGroupFunding(gs.fundingSource, gs.fundingSourceLayers),
             formatDedicatedGroupModeAndRules(gs),
             formatDedicatedGroupMembersCount(gs),
             formatCurrency(gs.poolAmount),
@@ -1812,7 +1816,7 @@ export class BprPdfService {
                     <tr>
                       <td><strong>${escapeHtml(gs.name)}</strong></td>
                       <td>${escapeHtml(gs.criteriaDescription || '—')}</td>
-                      <td>${escapeHtml(formatDedicatedGroupFunding(gs.fundingSource))}</td>
+                      <td>${escapeHtml(formatDedicatedGroupFunding(gs.fundingSource, gs.fundingSourceLayers))}</td>
                       <td>${escapeHtml(formatDedicatedGroupModeAndRules(gs))}</td>
                       <td style="text-align: center;">${escapeHtml(formatDedicatedGroupMembersCount(gs))}</td>
                       <td class="amount-cell">${formatCurrency(gs.poolAmount)}</td>
