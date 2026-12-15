@@ -1,8 +1,18 @@
 import { supabase } from '@/lib/supabase';
 import { PeopleHRService } from '@/services/people-hr.service';
+import type { PendingDivergenceItem } from '@/services/people-clt-reconciliation.service';
 import type { MonthlyCost } from '@/types/loans';
 
 const AUDIT_TABLE_NAME = 'people_cost_import_snapshots';
+const DIVERGENCES_TABLE_NAME = 'people_clt_import_divergences';
+
+export interface CltDivergenceBatchRecord {
+  id: string;
+  createdAt: string;
+  fileNames: string[];
+  competencias: string[];
+  items: PendingDivergenceItem[];
+}
 
 export interface ImportSnapshotRecord {
   id: string;
@@ -263,4 +273,123 @@ export async function rollbackImportSnapshot(
   ]);
 
   return { restoredCount, deletedCount, competencia };
+}
+
+/**
+ * Grava o lote de divergências que ficaram pendentes ou não foram registradas na homologação
+ * para histórico de tratativas e emissão de relatório final do RH.
+ */
+export async function saveCltImportDivergences(
+  batchMeta: { fileNames: string[]; competencias: string[]; batchNote?: string },
+  items: PendingDivergenceItem[]
+): Promise<string | null> {
+  if (!Array.isArray(items) || items.length === 0) return null;
+
+  const normalizedItems = items.map((item) => ({
+    ...item,
+    status: item.status || 'PENDENTE',
+  }));
+
+  const { data, error } = await supabase
+    .from('audit_logs')
+    .insert([
+      {
+        action: 'DIVERGENCE_BATCH',
+        table_name: DIVERGENCES_TABLE_NAME,
+        record_id: batchMeta.competencias.join(',') || 'multi',
+        new_data: {
+          fileNames: batchMeta.fileNames,
+          competencias: batchMeta.competencias,
+          batchNote: batchMeta.batchNote || '',
+          items: normalizedItems,
+        },
+      },
+    ])
+    .select('id')
+    .single();
+
+  if (error) {
+    throw new Error(`Falha ao gravar histórico de divergências: ${error.message}`);
+  }
+  return data?.id ? String(data.id) : null;
+}
+
+/**
+ * Lista o histórico de lotes de divergências pendentes/resolvidas para tratativas do RH.
+ */
+export async function listCltImportDivergences(limit = 50): Promise<CltDivergenceBatchRecord[]> {
+  try {
+    const { data, error } = await supabase
+      .from('audit_logs')
+      .select('id, created_at, new_data')
+      .eq('table_name', DIVERGENCES_TABLE_NAME)
+      .eq('action', 'DIVERGENCE_BATCH')
+      .order('created_at', { ascending: false })
+      .limit(limit);
+
+    if (error || !data) return [];
+
+    return data.map((row) => {
+      const nd = (row.new_data as Record<string, unknown> | null) || {};
+      return {
+        id: String(row.id),
+        createdAt: String(row.created_at || ''),
+        fileNames: Array.isArray(nd.fileNames) ? nd.fileNames.map(String) : [],
+        competencias: Array.isArray(nd.competencias) ? nd.competencias.map(String) : [],
+        items: Array.isArray(nd.items) ? (nd.items as PendingDivergenceItem[]) : [],
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Atualiza o status de tratativa ('PENDENTE' | 'RESOLVIDA' | 'DESCARTADA') de uma divergência específica.
+ */
+export async function updateCltDivergenceItemStatus(
+  batchLogId: string,
+  itemId: string,
+  status: PendingDivergenceItem['status'],
+  resolutionNote?: string
+): Promise<void> {
+  const { data: row, error } = await supabase
+    .from('audit_logs')
+    .select('id, new_data')
+    .eq('id', batchLogId)
+    .eq('table_name', DIVERGENCES_TABLE_NAME)
+    .single();
+
+  if (error || !row) {
+    throw new Error('Lote de divergências não encontrado.');
+  }
+
+  const nd = (row.new_data as Record<string, unknown> | null) || {};
+  const items = Array.isArray(nd.items) ? (nd.items as PendingDivergenceItem[]) : [];
+  const nowIso = new Date().toISOString();
+
+  const updatedItems = items.map((it) =>
+    it.id === itemId
+      ? {
+          ...it,
+          status,
+          resolutionNote: resolutionNote !== undefined ? resolutionNote : it.resolutionNote,
+          resolvedAt: status === 'PENDENTE' ? undefined : nowIso,
+        }
+      : it
+  );
+
+  const { error: updErr } = await supabase
+    .from('audit_logs')
+    .update({
+      new_data: {
+        ...nd,
+        items: updatedItems,
+      },
+    })
+    .eq('id', batchLogId);
+
+  if (updErr) {
+    throw new Error(`Falha ao atualizar status da divergência: ${updErr.message}`);
+  }
 }

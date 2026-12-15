@@ -1178,7 +1178,9 @@ export function CostImportStagingModal({
           const proventos = Number(row.valor_holerite || row.valor_fixo || 0);
           const outros = Number(row.valor_outros_recebidos || 0);
           const vt = Number(row.valor_vt || 0);
-          const vrCesta = Number((row.valor_cesta || 0) + (row.valor_vr || 0));
+          const cesta = Number(row.valor_cesta || 0);
+          const vr = Number(row.valor_vr || 0);
+          const vrCesta = cesta + vr;
           const bonus = Number(row.valor_bonus || 0);
           const premiacao = Number(row.valor_premiacao !== undefined ? row.valor_premiacao : (row.valor_ajuda_custo || 0));
 
@@ -1198,8 +1200,8 @@ export function CostImportStagingModal({
             valor_hora_extra: Number(row.valor_hora_extra || 0),
             valor_adicional_not: Number(row.valor_adicional_not || 0),
             valor_vt: vt,
-            valor_cesta: vrCesta,
-            valor_vr: Number(row.valor_vr || 0),
+            valor_cesta: cesta,
+            valor_vr: vr,
             valor_bonus: bonus,
             valor_ajuda_custo: premiacao,
             valor_ferias: Number(row.valor_ferias || 0),

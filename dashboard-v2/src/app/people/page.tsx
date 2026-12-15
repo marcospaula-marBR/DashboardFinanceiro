@@ -12,6 +12,7 @@ import { PeopleTable } from "@/components/people/PeopleTable";
 import { KPIStatsDrawer } from "@/components/people/KPIStatsDrawer";
 import { BatchPdfExportModal } from "@/components/people/BatchPdfExportModal";
 import { ClearCostHistoryModal } from "@/components/people/ClearCostHistoryModal";
+import { CltBatchReconciliationModal } from "@/components/people/CltBatchReconciliationModal";
 import { CltImportAuditModal } from "@/components/people/CltImportAuditModal";
 import { PjImportAuditModal } from "@/components/people/PjImportAuditModal";
 import { BatchReplicateCostsModal } from "@/components/people/BatchReplicateCostsModal";
@@ -36,7 +37,7 @@ import {
   UserCog, Plus, HandCoins, Coins, Landmark, Target,
   ChevronLeft, LayoutGrid, List, HeartPulse, ShieldAlert, Award,
   ChevronDown, TrendingUp, DollarSign, Wallet, Zap, Wifi, BarChart3,
-  FileText, Printer, Database, Trash2, FileSpreadsheet, FolderDown, Building2, Copy, MapPin, Table, Clock, Phone, Check, CheckSquare
+  FileText, Printer, Database, Trash2, FileSpreadsheet, FolderDown, Building2, Copy, MapPin, Table, Clock, Phone, Check, CheckSquare, GitCompare
 } from "lucide-react";
 import { 
   isExternalEntity, 
@@ -144,6 +145,7 @@ export default function PeoplePage() {
   const [isDiannaBatchModalOpen, setIsDiannaBatchModalOpen] = useState(false);
   const [isClearCostHistoryModalOpen, setIsClearCostHistoryModalOpen] = useState(false);
   const [isCltImportModalOpen, setIsCltImportModalOpen] = useState(false);
+  const [isCltBatchReconcileModalOpen, setIsCltBatchReconcileModalOpen] = useState(false);
   const [isPjImportModalOpen, setIsPjImportModalOpen] = useState(false);
   const [isBatchReplicateModalOpen, setIsBatchReplicateModalOpen] = useState(false);
   const [isBprModalOpen, setIsBprModalOpen] = useState(false);
@@ -1887,6 +1889,21 @@ export default function PeoplePage() {
                           Arquivos PDF &amp; Extratos
                         </div>
 
+                        {/* Option: Conciliação CLT em Lote (Multi-PDF) */}
+                        <button
+                          onClick={() => {
+                            setIsImportMenuOpen(false);
+                            setIsCltBatchReconcileModalOpen(true);
+                          }}
+                          className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-800 bg-emerald-50/70 hover:bg-emerald-100/70 hover:text-emerald-900 flex items-center gap-2.5 transition-colors border-b border-emerald-100"
+                        >
+                          <GitCompare className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <div>
+                            <div className="font-extrabold">Conciliação CLT (Multi-PDF)</div>
+                            <div className="text-[10px] text-emerald-700 font-semibold">Auditoria VT, VR, VA/Flash, Nível, Bônus &amp; Divergências</div>
+                          </div>
+                        </button>
+
                         {/* Option: Importar Folha PDF */}
                         <button
                           onClick={() => {
@@ -3177,6 +3194,15 @@ export default function PeoplePage() {
           fetchData();
         }}
         existingEmployees={scopedEmployees}
+      />
+
+      <CltBatchReconciliationModal
+        isOpen={isCltBatchReconcileModalOpen}
+        onClose={() => setIsCltBatchReconcileModalOpen(false)}
+        onSuccess={() => {
+          fetchData();
+        }}
+        employees={scopedEmployees}
       />
 
       <PjImportAuditModal

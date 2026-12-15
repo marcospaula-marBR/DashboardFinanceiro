@@ -546,7 +546,7 @@ export function parseBenefitsPdfText(text: string): DeterministicParseResult<Par
             cpf: '',
             valor,
             valor_vt: 0,
-            valor_vr: valor,
+            valor_vr: 0,
             valor_cesta: valor,
             valor_bonus: 0,
             valor_premiacao: 0,

@@ -4,7 +4,7 @@ import {
   X, Calendar, Filter, Search, Trash2, Edit3, Loader2, 
   CheckCircle2, AlertTriangle, ArrowUpDown, DollarSign, Wallet, 
   Users, ChevronRight, ChevronDown, FileSpreadsheet, RotateCcw, Building2, Briefcase, Download, Upload,
-  Printer, FileText, CheckSquare, Square, Check, SlidersHorizontal, Eye, Lock, Layers, Save, Coins, Receipt, Info, Sparkles
+  Printer, FileText, CheckSquare, Square, Check, SlidersHorizontal, Eye, Lock, Layers, Save, Coins, Receipt, Info, Sparkles, GitCompare
 } from 'lucide-react';
 import { Employee, MonthlyCost } from '@/types/loans';
 import { PeopleHRService, calculateRowFinancials, RowFinancials } from '@/services/people-hr.service';
@@ -17,6 +17,7 @@ import {
   partitionCompetenciaPdfRows,
 } from '@/services/competencias-costs-pdf.service';
 import { buildCompetenciasAnomalyMap } from '@/services/people-cost-anomaly.service';
+import { CltBatchReconciliationModal } from '@/components/people/CltBatchReconciliationModal';
 import { CostImportStagingModal } from '@/components/people/CostImportStagingModal';
 import { PeopleCostsCopilotModal } from '@/components/people/PeopleCostsCopilotModal';
 
@@ -90,6 +91,7 @@ export function CompetenciasCostsListModal({
   const [sortField, setSortField] = useState<'competencia' | 'name' | 'total'>('competencia');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [isCltMultiBatchModalOpen, setIsCltMultiBatchModalOpen] = useState(false);
   const [isCopilotModalOpen, setIsCopilotModalOpen] = useState(false);
 
   // Estados de Seleção em Lote (Checkboxes para Extra-Folha)
@@ -985,6 +987,17 @@ export function CompetenciasCostsListModal({
               <Sparkles size={14} className="text-teal-600 dark:text-teal-400" />
               <span>Copiloto Custos</span>
             </button>
+            {!isPjOnlyView && (
+              <button
+                type="button"
+                onClick={() => setIsCltMultiBatchModalOpen(true)}
+                className="px-3 py-1.5 min-h-[38px] text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-all flex items-center gap-1.5 shadow-sm active:scale-95"
+                title="Auditoria Multi-PDF CLT com comparação campo a campo e histórico de divergências"
+              >
+                <GitCompare size={14} className="text-emerald-400" />
+                <span>Auditoria Multi-PDF CLT</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setIsImportModalOpen(true)}
@@ -2657,6 +2670,20 @@ export function CompetenciasCostsListModal({
           />
         )}
 
+        {/* MODAL DE AUDITORIA & CONCILIAÇÃO CLT MULTI-PDF */}
+        {isCltMultiBatchModalOpen && (
+          <CltBatchReconciliationModal
+            isOpen={isCltMultiBatchModalOpen}
+            onClose={() => setIsCltMultiBatchModalOpen(false)}
+            onSuccess={() => {
+              onCostDeleted();
+              setSuccessToast("Conciliação CLT Multi-PDF aplicada com sucesso!");
+              setTimeout(() => setSuccessToast(null), 3500);
+            }}
+            employees={employees}
+          />
+        )}
+
         {/* MODAL DE ESCOLHA DO RELATÓRIO PDF (ANALÍTICO 10 COLUNAS OU SINTÉTICO) */}
         {isPdfModalOpen && (
           <div className="fixed inset-0 z-70 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in">
@@ -3652,7 +3679,7 @@ export function CompetenciasCostsListModal({
                           />
                         </div>
                         <div>
-                          <label className="text-[10px] font-bold text-slate-500 block">Bônus / Premiação:</label>
+                          <label className="text-[10px] font-bold text-slate-500 block">Bonificação:</label>
                           <input
                             type="number"
                             step="0.01"
@@ -3662,7 +3689,7 @@ export function CompetenciasCostsListModal({
                           />
                         </div>
                         <div>
-                          <label className="text-[10px] font-bold text-slate-500 block">Ajuda de Custo / Complementos:</label>
+                          <label className="text-[10px] font-bold text-slate-500 block">Valor Nível / Ajuda de Custo:</label>
                           <input
                             type="number"
                             step="0.01"

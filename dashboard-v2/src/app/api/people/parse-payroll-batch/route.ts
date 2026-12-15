@@ -4,6 +4,12 @@ import { GoogleGenAI, Type, type Schema } from '@google/genai';
 // @ts-expect-error pdf-parse internal module has no bundled types
 import pdfParse from 'pdf-parse/lib/pdf-parse.js';
 import {
+  buildPdfPageLayout,
+  CltParsedFileResult,
+  parseCltPdfPages,
+  PdfPageLayout,
+} from '@/services/people-clt-batch-parser.service';
+import {
   detectXmlDocumentType,
   normalizeDetectedCompany,
   parseBenefitsPdfText,
@@ -223,7 +229,75 @@ export async function POST(req: Request) {
     let forceAi = false;
     const contentType = req.headers.get('content-type') || '';
 
-    if (contentType.includes('application/json')) {
+    if (!contentType.includes('application/json')) {
+      const peekFormData = await req.formData();
+      const typeParam = String(peekFormData.get('type') || 'payroll');
+
+      if (typeParam === 'clt_multi_batch') {
+        const uploadedFiles = [
+          ...peekFormData.getAll('files'),
+          ...peekFormData.getAll('file'),
+        ].filter((item): item is File => item instanceof File);
+
+        if (uploadedFiles.length === 0) {
+          return NextResponse.json({ error: 'Nenhum arquivo PDF enviado para conciliação CLT.' }, { status: 400 });
+        }
+
+        const results: CltParsedFileResult[] = [];
+        for (const f of uploadedFiles) {
+          const fBuf = Buffer.from(await f.arrayBuffer());
+          const fHash = crypto.createHash('sha256').update(fBuf).digest('hex');
+          const pages: PdfPageLayout[] = [];
+          let pageIdx = 0;
+
+          await pdfParse(fBuf, {
+            pagerender: async (pageData: {
+              getTextContent: () => Promise<{ items: Array<{ str?: string; transform: number[] }> }>;
+            }) => {
+              pageIdx += 1;
+              const tc = await pageData.getTextContent();
+              const items = tc.items.map((it) => ({
+                str: String(it.str || ''),
+                x: Number(it.transform?.[4] || 0),
+                y: Number(it.transform?.[5] || 0),
+              }));
+              pages.push(buildPdfPageLayout(pageIdx, items));
+              return '';
+            },
+          });
+
+          results.push(parseCltPdfPages(pages, f.name || 'documento.pdf', fHash));
+        }
+
+        const allCompetencias = Array.from(
+          new Set(results.flatMap((r) => r.competencias))
+        ).sort();
+        const allWarnings = results.flatMap((r) => r.warnings);
+        const totalEntries = results.reduce((s, r) => s + r.entries.length, 0);
+
+        return NextResponse.json({
+          engine: 'deterministic_clt_multi_pdf',
+          files: results,
+          competencias: allCompetencias,
+          warnings: allWarnings,
+          totalEntries,
+          durationMs: Date.now() - startedAt,
+        });
+      }
+
+      // Fluxo legado de arquivo único (reaproveita peekFormData já lido)
+      const file = peekFormData.get('file') as File | null;
+      const forceAiParam = peekFormData.get('forceAi') as string | null;
+      importType = typeParam;
+      if (forceAiParam === 'true') forceAi = true;
+
+      if (!file) {
+        return NextResponse.json({ error: 'Nenhum arquivo enviado.' }, { status: 400 });
+      }
+      if (file.type) mimeType = file.type;
+      fileName = file.name || '';
+      buffer = Buffer.from(await file.arrayBuffer());
+    } else {
       const body = await req.json();
       const { fileUrl, type, forceAi: forceAiFlag } = body;
       if (type) importType = String(type);
@@ -243,20 +317,6 @@ export async function POST(req: Request) {
       if (resType) mimeType = resType;
       fileName = String(fileUrl).split('/').pop() || '';
       buffer = Buffer.from(await fileRes.arrayBuffer());
-    } else {
-      const formData = await req.formData();
-      const file = formData.get('file') as File | null;
-      const typeParam = formData.get('type') as string | null;
-      const forceAiParam = formData.get('forceAi') as string | null;
-      if (typeParam) importType = typeParam;
-      if (forceAiParam === 'true') forceAi = true;
-
-      if (!file) {
-        return NextResponse.json({ error: 'Nenhum arquivo enviado.' }, { status: 400 });
-      }
-      if (file.type) mimeType = file.type;
-      fileName = file.name || '';
-      buffer = Buffer.from(await file.arrayBuffer());
     }
 
     const fileHash = crypto.createHash('sha256').update(buffer).digest('hex');

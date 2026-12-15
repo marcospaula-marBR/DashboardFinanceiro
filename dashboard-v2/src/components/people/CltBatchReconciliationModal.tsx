@@ -1,0 +1,1473 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  Archive,
+  Check,
+  CheckCircle2,
+  Clock,
+  Download,
+  FileCheck2,
+  FileText,
+  GitCompare,
+  History,
+  Info,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Plus,
+  Printer,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import type {
+  CltAuditCategory,
+  CltBatchWarning,
+  CltParsedFileResult,
+} from "@/services/people-clt-batch-parser.service";
+import {
+  ALL_AUDIT_CATEGORIES,
+  buildCltReconciliationPlan,
+  buildNonDestructiveCommitAndDivergences,
+  computeReconciliationStats,
+  HR_CATEGORY_LABELS,
+  PendingDivergenceItem,
+  ReconciliationCell,
+  ReconciliationRow,
+  relinkReconciliationRow,
+  updateCellDecision,
+  type CellResolutionDecision,
+} from "@/services/people-clt-reconciliation.service";
+import {
+  CltDivergenceBatchRecord,
+  createPreCommitImportSnapshot,
+  listCltImportDivergences,
+  saveCltImportDivergences,
+  updateCltDivergenceItemStatus,
+} from "@/services/people-cost-import-audit.service";
+import {
+  generateDivergenceReportCsv,
+  generateDivergenceReportHtml,
+} from "@/services/people-clt-divergence-report.service";
+import { PeopleHRService } from "@/services/people-hr.service";
+import { formatCurrency } from "@/services/loans.service";
+import type { Employee, MonthlyCost } from "@/types/loans";
+
+interface CltBatchReconciliationModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onSuccess: () => void;
+  employees: Employee[];
+  initialTab?: "reconcile" | "divergences";
+}
+
+type StatusFilter = "ALL" | "CONFLICT" | "PENDING" | "NEW" | "UNMATCHED" | "MATCHED";
+
+function formatCompShort(comp: string): string {
+  if (!comp) return "-";
+  const p = comp.split("-");
+  if (p.length >= 2) return `${p[1]}/${p[0]}`;
+  return comp;
+}
+
+export function CltBatchReconciliationModal({
+  isOpen,
+  onClose,
+  onSuccess,
+  employees,
+  initialTab = "reconcile",
+}: CltBatchReconciliationModalProps) {
+  const [activeTab, setActiveTab] = useState<"reconcile" | "divergences">(initialTab);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Etapa 1: Upload Multi-PDF
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [isParsing, setIsParsing] = useState(false);
+  const [parseError, setParseError] = useState<string | null>(null);
+  const [parsedFiles, setParsedFiles] = useState<CltParsedFileResult[]>([]);
+
+  // Etapa 2: Auditoria & Conciliação
+  const [step, setStep] = useState<"upload" | "audit" | "done">("upload");
+  const [existingCosts, setExistingCosts] = useState<MonthlyCost[]>([]);
+  const [rows, setRows] = useState<ReconciliationRow[]>([]);
+  const [allWarnings, setAllWarnings] = useState<CltBatchWarning[]>([]);
+
+  // Filtros de Auditoria
+  const [searchQuery, setSearchQuery] = useState("");
+  const [compFilter, setCompFilter] = useState<string>("ALL");
+  const [empresaFilter, setEmpresaFilter] = useState<string>("ALL");
+  const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
+  const [expandedWarningsOpen, setExpandedWarningsOpen] = useState(false);
+
+  // Etapa 3: Commit & Resultado
+  const [isCommitting, setIsCommitting] = useState(false);
+  const [commitResult, setCommitResult] = useState<{
+    committedCount: number;
+    competenciasCount: number;
+    divergencesCount: number;
+    savedDivergences: PendingDivergenceItem[];
+    snapshotCount: number;
+  } | null>(null);
+
+  // Aba Histórico de Divergências
+  const [divergenceBatches, setDivergenceBatches] = useState<CltDivergenceBatchRecord[]>([]);
+  const [isLoadingDivergences, setIsLoadingDivergences] = useState(false);
+  const [divStatusFilter, setDivStatusFilter] = useState<"ALL" | "PENDENTE" | "RESOLVIDA" | "DESCARTADA">("PENDENTE");
+  const [divCompFilter, setDivCompFilter] = useState<string>("ALL");
+  const [divSearch, setDivSearch] = useState("");
+  const [updatingDivId, setUpdatingDivId] = useState<string | null>(null);
+
+  const cltEmployees = useMemo(
+    () =>
+      employees
+        .filter((e) => e.linkType !== "PJ" && e.linkType !== "MEI")
+        .sort((a, b) => a.name.localeCompare(b.name, "pt-BR")),
+    [employees]
+  );
+
+  const loadDivergences = useCallback(async () => {
+    try {
+      setIsLoadingDivergences(true);
+      const list = await listCltImportDivergences(60);
+      setDivergenceBatches(list);
+    } finally {
+      setIsLoadingDivergences(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setActiveTab(initialTab);
+    if (initialTab === "divergences") {
+      void loadDivergences();
+    }
+  }, [isOpen, initialTab, loadDivergences]);
+
+  useEffect(() => {
+    if (isOpen && activeTab === "divergences" && divergenceBatches.length === 0) {
+      void loadDivergences();
+    }
+  }, [isOpen, activeTab, divergenceBatches.length, loadDivergences]);
+
+  const stats = useMemo(() => computeReconciliationStats(rows), [rows]);
+
+  const availableComps = useMemo(
+    () => Array.from(new Set(rows.map((r) => r.competencia))).sort().reverse(),
+    [rows]
+  );
+
+  const filteredRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return rows.filter((row) => {
+      if (compFilter !== "ALL" && row.competencia !== compFilter) return false;
+      if (empresaFilter !== "ALL" && row.empresa !== empresaFilter) return false;
+      if (q) {
+        const hay = `${row.matchedEmployeeName} ${row.extractedName} ${row.extractedCpf}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+
+      const cellValues = Object.values(row.cells).filter((c): c is ReconciliationCell => Boolean(c));
+      if (categoryFilter !== "ALL" && !row.cells[categoryFilter as CltAuditCategory]) {
+        return false;
+      }
+
+      if (statusFilter === "UNMATCHED") return !row.matchedEmployeeId && !row.isIgnored;
+      if (statusFilter === "CONFLICT") return !row.isIgnored && cellValues.some((c) => c.status === "CONFLICT");
+      if (statusFilter === "PENDING") {
+        return (
+          !row.isIgnored &&
+          (!row.matchedEmployeeId ||
+            cellValues.some(
+              (c) =>
+                c.decision === "PENDING_DIVERGENCE" ||
+                (c.status === "CONFLICT" && c.decision === "KEEP_CURRENT")
+            ))
+        );
+      }
+      if (statusFilter === "NEW") return !row.isIgnored && cellValues.some((c) => c.status === "NEW");
+      if (statusFilter === "MATCHED") {
+        return !row.isIgnored && cellValues.length > 0 && cellValues.every((c) => c.status === "MATCHED");
+      }
+      return true;
+    });
+  }, [rows, compFilter, empresaFilter, categoryFilter, statusFilter, searchQuery]);
+
+  const flattenedDivergences = useMemo(() => {
+    const items: Array<PendingDivergenceItem & { batchId: string; batchCreatedAt: string }> = [];
+    for (const batch of divergenceBatches) {
+      for (const it of batch.items) {
+        items.push({ ...it, batchId: batch.id, batchCreatedAt: batch.createdAt });
+      }
+    }
+    return items;
+  }, [divergenceBatches]);
+
+  const filteredDivergences = useMemo(() => {
+    const q = divSearch.trim().toLowerCase();
+    return flattenedDivergences.filter((it) => {
+      if (divStatusFilter !== "ALL" && it.status !== divStatusFilter) return false;
+      if (divCompFilter !== "ALL" && it.competencia !== divCompFilter) return false;
+      if (q) {
+        const hay = `${it.employeeName} ${it.cpf} ${it.categoryLabel} ${it.reason} ${it.sourceSummary}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [flattenedDivergences, divStatusFilter, divCompFilter, divSearch]);
+
+  const divAvailableComps = useMemo(
+    () => Array.from(new Set(flattenedDivergences.map((i) => i.competencia).filter(Boolean))).sort().reverse(),
+    [flattenedDivergences]
+  );
+
+  if (!isOpen) return null;
+
+  const handleAddFiles = (fileList: FileList | null) => {
+    if (!fileList) return;
+    const pdfs = Array.from(fileList).filter(
+      (f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf")
+    );
+    if (pdfs.length === 0) {
+      setParseError("Selecione apenas arquivos no formato PDF.");
+      return;
+    }
+    setParseError(null);
+    setSelectedFiles((prev) => {
+      const seen = new Set(prev.map((p) => `${p.name}_${p.size}`));
+      const next = [...prev];
+      for (const f of pdfs) {
+        if (!seen.has(`${f.name}_${f.size}`)) next.push(f);
+      }
+      return next;
+    });
+  };
+
+  const handleParseAllFiles = async () => {
+    if (selectedFiles.length === 0) return;
+    setIsParsing(true);
+    setParseError(null);
+
+    try {
+      const formData = new FormData();
+      formData.append("type", "clt_multi_batch");
+      for (const f of selectedFiles) {
+        formData.append("files", f);
+      }
+
+      const res = await fetch("/api/people/parse-payroll-batch", {
+        method: "POST",
+        body: formData,
+      });
+
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json.error || "Falha ao extrair os PDFs CLT.");
+      }
+
+      const filesRes: CltParsedFileResult[] = Array.isArray(json.files) ? json.files : [];
+      const entries = filesRes.flatMap((f) => f.entries);
+      const warnings = filesRes.flatMap((f) => f.warnings);
+      const competencias: string[] = Array.from(new Set(filesRes.flatMap((f) => f.competencias))).sort();
+
+      if (entries.length === 0) {
+        throw new Error("Nenhum lançamento CLT identificável foi encontrado nos PDFs enviados.");
+      }
+
+      // Busca custos existentes no Supabase para todas as competências encontradas nos PDFs
+      const costsArrays = await Promise.all(
+        competencias.map((comp) =>
+          PeopleHRService.getMonthlyCostsByCompetencia(comp).catch(() => [] as MonthlyCost[])
+        )
+      );
+      const loadedExisting = costsArrays.flat();
+
+      const plan = buildCltReconciliationPlan({
+        entries,
+        employees,
+        existingCosts: loadedExisting,
+        warnings,
+      });
+
+      setParsedFiles(filesRes);
+      setExistingCosts(loadedExisting);
+      setAllWarnings(warnings);
+      setRows(plan.rows);
+      setCompFilter("ALL");
+      setEmpresaFilter("ALL");
+      setCategoryFilter("ALL");
+      setStatusFilter(plan.stats.conflictCellsCount > 0 ? "CONFLICT" : "ALL");
+      setStep("audit");
+    } catch (err) {
+      setParseError(err instanceof Error ? err.message : "Erro ao processar lote de PDFs.");
+    } finally {
+      setIsParsing(false);
+    }
+  };
+
+  const handleRowCellUpdate = (
+    rowId: string,
+    category: CltAuditCategory,
+    updates: { decision?: CellResolutionDecision; selectedCandidateId?: string; auditorNote?: string }
+  ) => {
+    setRows((prev) => prev.map((r) => (r.rowId === rowId ? updateCellDecision(r, category, updates) : r)));
+  };
+
+  const handleRelinkRow = (rowId: string, employeeId: string) => {
+    const emp = cltEmployees.find((e) => e.id === employeeId) || null;
+    setRows((prev) => prev.map((r) => (r.rowId === rowId ? relinkReconciliationRow(r, emp, existingCosts) : r)));
+  };
+
+  const handleToggleIgnoreRow = (rowId: string) => {
+    setRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, isIgnored: !r.isIgnored } : r)));
+  };
+
+  const handleBulkResolveFilteredConflicts = (decision: CellResolutionDecision) => {
+    const targetIds = new Set(filteredRows.map((r) => r.rowId));
+    setRows((prev) =>
+      prev.map((r) => {
+        if (!targetIds.has(r.rowId) || r.isIgnored) return r;
+        let next = r;
+        for (const [cat, cell] of Object.entries(r.cells) as Array<[CltAuditCategory, ReconciliationCell | undefined]>) {
+          if (!cell) continue;
+          if (categoryFilter !== "ALL" && cat !== categoryFilter) continue;
+          if (cell.status === "CONFLICT") {
+            next = updateCellDecision(next, cat, { decision });
+          }
+        }
+        return next;
+      })
+    );
+  };
+
+  const handleCommit = async () => {
+    setIsCommitting(true);
+    setParseError(null);
+    try {
+      const { commitPayloads, pendingDivergences, touchedCompetencias } =
+        buildNonDestructiveCommitAndDivergences(rows, existingCosts, allWarnings);
+
+      if (commitPayloads.length === 0 && pendingDivergences.length === 0) {
+        alert("Nenhuma alteração aprovada ou divergência pendente para registrar.");
+        setIsCommitting(false);
+        return;
+      }
+
+      let snapshotCount = 0;
+      const fileNames = parsedFiles.map((f) => f.fileName);
+
+      if (commitPayloads.length > 0) {
+        // Cria 1 snapshot pré-lote por competência afetada para permitir rollback em 1 clique
+        for (const comp of touchedCompetencias) {
+          const payloadsInComp = commitPayloads.filter((p) => p.competencia === comp);
+          const empIds = payloadsInComp.map((p) => String(p.employee_id || "")).filter(Boolean);
+          const empSet = new Set(empIds);
+          const prevRows = existingCosts.filter(
+            (c) => String(c.competencia || "").slice(0, 10) === comp && empSet.has(c.employee_id)
+          );
+          const totalAmt = payloadsInComp.reduce((s, p) => s + Number(p.valor_liquido || 0), 0);
+
+          const snapId = await createPreCommitImportSnapshot({
+            competencia: comp,
+            scope: "CLT_FOLHA",
+            engine: "deterministic_clt_multi_pdf",
+            fileName: fileNames.join(", ").slice(0, 140),
+            fileHash: parsedFiles.map((f) => f.fileHash).filter(Boolean).join("|").slice(0, 128) || null,
+            previousRows: prevRows,
+            committedEmployeeIds: empIds,
+            totalAmountCommitted: totalAmt,
+          });
+          if (snapId) snapshotCount += 1;
+        }
+
+        await PeopleHRService.saveMonthlyCostsBatch(commitPayloads);
+      }
+
+      if (pendingDivergences.length > 0) {
+        await saveCltImportDivergences(
+          {
+            fileNames,
+            competencias: availableComps,
+            batchNote: `Conciliação Multi-PDF (${commitPayloads.length} gravados, ${pendingDivergences.length} divergências registradas).`,
+          },
+          pendingDivergences
+        );
+        void loadDivergences();
+      }
+
+      setCommitResult({
+        committedCount: commitPayloads.length,
+        competenciasCount: touchedCompetencias.length,
+        divergencesCount: pendingDivergences.length,
+        savedDivergences: pendingDivergences,
+        snapshotCount,
+      });
+      setStep("done");
+      if (commitPayloads.length > 0) {
+        onSuccess();
+      }
+    } catch (err) {
+      setParseError(err instanceof Error ? err.message : "Erro ao homologar conciliação CLT.");
+    } finally {
+      setIsCommitting(false);
+    }
+  };
+
+  const openPrintDivergenceReport = (items: PendingDivergenceItem[], filesLabel?: string[]) => {
+    const html = generateDivergenceReportHtml(items, {
+      fileNames: filesLabel || parsedFiles.map((f) => f.fileName),
+      filterLabel: activeTab === "divergences" ? `Status: ${divStatusFilter}` : "Divergências Pendentes do Lote",
+    });
+    const win = window.open("", "_blank");
+    if (!win) {
+      alert("Permita pop-ups para visualizar e imprimir o relatório de divergências.");
+      return;
+    }
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    setTimeout(() => {
+      try {
+        win.focus();
+        win.print();
+      } catch {
+        // usuário pode imprimir manualmente na janela aberta
+      }
+    }, 350);
+  };
+
+  const downloadCsvDivergenceReport = (items: PendingDivergenceItem[], prefix = "divergencias-clt") => {
+    const csv = generateDivergenceReportCsv(items);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${prefix}-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleUpdateDivergenceStatus = async (
+    batchId: string,
+    itemId: string,
+    nextStatus: PendingDivergenceItem["status"]
+  ) => {
+    const key = `${batchId}_${itemId}`;
+    setUpdatingDivId(key);
+    try {
+      const note =
+        nextStatus !== "PENDENTE"
+          ? window.prompt("Deseja registrar uma observação da tratativa? (opcional)", "") ?? undefined
+          : undefined;
+      await updateCltDivergenceItemStatus(batchId, itemId, nextStatus, note);
+      await loadDivergences();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Falha ao atualizar status.");
+    } finally {
+      setUpdatingDivId(null);
+    }
+  };
+
+  const resetWorkflow = () => {
+    setSelectedFiles([]);
+    setParsedFiles([]);
+    setRows([]);
+    setAllWarnings([]);
+    setCommitResult(null);
+    setParseError(null);
+    setStep("upload");
+  };
+
+  return (
+    <div
+      className={`fixed inset-0 z-50 flex items-center justify-center ${
+        isFullscreen ? "p-0" : "p-0 sm:p-4"
+      } bg-slate-950/80 backdrop-blur-sm`}
+    >
+      <div
+        className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 ${
+          isFullscreen
+            ? "w-screen h-screen rounded-none max-w-none max-h-none border-0"
+            : "w-full h-full sm:h-auto sm:max-w-7xl sm:max-h-[95vh] rounded-none sm:rounded-3xl"
+        } flex flex-col shadow-2xl overflow-hidden`}
+      >
+        {/* HEADER */}
+        <div className="p-3 sm:p-5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <GitCompare size={20} />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-lg font-black text-slate-900 dark:text-white truncate">
+                Auditoria &amp; Conciliação CLT em Lote (Multi-PDF)
+              </h3>
+              <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">
+                Merge não-destrutivo por categoria RH (Valor Nível, Bonificação, VT, VR, VA/Flash e Folha) + tratativas.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex bg-slate-200/70 dark:bg-slate-800 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setActiveTab("reconcile")}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                  activeTab === "reconcile"
+                    ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs"
+                    : "text-slate-600 dark:text-slate-300"
+                }`}
+              >
+                <FileCheck2 size={14} />
+                <span>Conciliar PDFs</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("divergences")}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                  activeTab === "divergences"
+                    ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs"
+                    : "text-slate-600 dark:text-slate-300"
+                }`}
+              >
+                <History size={14} />
+                <span>Divergências Pendentes</span>
+                {flattenedDivergences.filter((i) => i.status === "PENDENTE").length > 0 && (
+                  <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-amber-500 text-white font-black">
+                    {flattenedDivergences.filter((i) => i.status === "PENDENTE").length}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsFullscreen(!isFullscreen)}
+              className="hidden sm:flex min-h-[40px] px-2.5 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              title="Alternar tela cheia"
+            >
+              {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+              aria-label="Fechar modal"
+            >
+              <X size={20} />
+            </button>
+          </div>
+        </div>
+
+        {/* BODY */}
+        <div className="flex-1 overflow-y-auto p-3 sm:p-5 space-y-4">
+          {parseError && (
+            <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-2xl flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-300">
+              <AlertTriangle size={16} className="shrink-0 mt-0.5 text-rose-600" />
+              <span className="font-semibold">{parseError}</span>
+            </div>
+          )}
+
+          {/* ─── ABA 1: CONCILIAÇÃO MULTI-PDF ─── */}
+          {activeTab === "reconcile" && (
+            <>
+              {/* STEP 1: UPLOAD MULTI-PDF */}
+              {step === "upload" && (
+                <div className="space-y-4 max-w-4xl mx-auto">
+                  <div
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      handleAddFiles(e.dataTransfer.files);
+                    }}
+                    className="border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 rounded-3xl p-6 sm:p-10 text-center bg-slate-50/70 dark:bg-slate-900/50 transition-colors"
+                  >
+                    <div className="w-12 h-12 mx-auto rounded-2xl bg-emerald-500/15 text-emerald-600 flex items-center justify-center mb-3">
+                      <Upload size={24} />
+                    </div>
+                    <h4 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+                      Arraste todos os PDFs CLT de uma vez
+                    </h4>
+                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-xl mx-auto">
+                      Suporta Extratos Domínio (DZM e Mar Brasil), VT + Flash + Diferenças, VR/VA Mar Brasil, Matriz VA e Planilha Nível &amp; Bonificação (múltiplas competências no mesmo envio).
+                    </p>
+
+                    <label className="mt-4 inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white rounded-2xl text-xs sm:text-sm font-bold cursor-pointer shadow-sm">
+                      <Plus size={16} />
+                      <span>Selecionar Arquivos PDF</span>
+                      <input
+                        type="file"
+                        accept="application/pdf"
+                        multiple
+                        className="hidden"
+                        onChange={(e) => {
+                          handleAddFiles(e.target.files);
+                          e.target.value = "";
+                        }}
+                      />
+                    </label>
+                  </div>
+
+                  {selectedFiles.length > 0 && (
+                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                          {selectedFiles.length} arquivo(s) na fila de leitura
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedFiles([])}
+                          className="text-xs font-bold text-rose-600 hover:text-rose-700 min-h-[36px] px-2"
+                        >
+                          Limpar fila
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {selectedFiles.map((f, idx) => (
+                          <div
+                            key={`${f.name}_${f.size}`}
+                            className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <FileText size={16} className="text-emerald-600 shrink-0" />
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                                  {f.name}
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  {(f.size / 1024).toFixed(1)} KB
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-rose-600 rounded-lg"
+                              aria-label={`Remover ${f.name}`}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800">
+                        <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                          <ShieldCheck size={14} className="text-emerald-600 shrink-0" />
+                          <span>
+                            Nenhuma alteração será gravada no Supabase antes da sua auditoria campo a campo.
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isParsing}
+                          onClick={handleParseAllFiles}
+                          className="min-h-[44px] px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-sm"
+                        >
+                          {isParsing ? (
+                            <>
+                              <Loader2 size={16} className="animate-spin" />
+                              <span>Processando PDFs e comparando com banco...</span>
+                            </>
+                          ) : (
+                            <>
+                              <GitCompare size={16} />
+                              <span>Analisar &amp; Abrir Mesa de Auditoria</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* STEP 2: MESA DE AUDITORIA CAMPO-A-CAMPO */}
+              {step === "audit" && (
+                <div className="space-y-4">
+                  {/* KPIs EXECUTIVOS */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                    <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                      <div className="text-[10px] font-bold uppercase text-slate-500">Competências</div>
+                      <div className="text-lg font-black text-slate-900 dark:text-white">
+                        {stats.competenciasCount}
+                      </div>
+                      <div className="text-[10px] text-slate-500">{stats.totalRows} linhas</div>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
+                      <div className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400">
+                        Novos / Aprovados
+                      </div>
+                      <div className="text-lg font-black text-emerald-800 dark:text-emerald-300">
+                        {stats.approvedCellsCount}
+                      </div>
+                      <div className="text-[10px] text-emerald-700/80">{stats.newCellsCount} células inéditas</div>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
+                      <div className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-400">
+                        Conflitos Detectados
+                      </div>
+                      <div className="text-lg font-black text-amber-800 dark:text-amber-300">
+                        {stats.conflictCellsCount}
+                      </div>
+                      <div className="text-[10px] text-amber-700/80">
+                        {stats.pendingDivergenceCount} p/ tratativa
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800">
+                      <div className="text-[10px] font-bold uppercase text-rose-700 dark:text-rose-400">
+                        Não Vinculados
+                      </div>
+                      <div className="text-lg font-black text-rose-800 dark:text-rose-300">
+                        {stats.unmatchedRowsCount}
+                      </div>
+                      <div className="text-[10px] text-rose-700/80">Vincular ou pendente</div>
+                    </div>
+                    <div className="col-span-2 sm:col-span-1 p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800">
+                      <div className="text-[10px] font-bold uppercase text-sky-700 dark:text-sky-400">
+                        Impacto Líquido Previsto
+                      </div>
+                      <div className="text-lg font-black text-sky-900 dark:text-sky-200 tabular-nums">
+                        {stats.netImpactAbs >= 0 ? "+" : ""}
+                        {formatCurrency(stats.netImpactAbs)}
+                      </div>
+                      <div className="text-[10px] text-sky-700/80 tabular-nums">
+                        Atual {formatCurrency(stats.totalCurrentInScope)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* ALERTAS ESTRUTURAIS DOS DOCUMENTOS */}
+                  {allWarnings.length > 0 && (
+                    <div className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-extrabold text-amber-900 dark:text-amber-200">
+                          <AlertTriangle size={16} className="text-amber-600 shrink-0" />
+                          <span>
+                            {allWarnings.length} alerta(s) estruturais nos PDFs (páginas duplicadas, competências mistas, Pró-Labore ignorado)
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedWarningsOpen(!expandedWarningsOpen)}
+                          className="min-h-[36px] px-3 text-xs font-bold text-amber-800 dark:text-amber-200 bg-white/80 dark:bg-slate-900 rounded-xl border border-amber-300 dark:border-amber-700"
+                        >
+                          {expandedWarningsOpen ? "Recolher Alertas" : "Ver Detalhes"}
+                        </button>
+                      </div>
+                      {expandedWarningsOpen && (
+                        <div className="mt-2.5 space-y-1.5 max-h-44 overflow-y-auto text-[11px] text-amber-900 dark:text-amber-100">
+                          {allWarnings.map((w) => (
+                            <div
+                              key={w.id}
+                              className="p-2 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-amber-200 dark:border-amber-900 flex items-start gap-2"
+                            >
+                              <Info size={13} className="shrink-0 mt-0.5 text-amber-600" />
+                              <span>
+                                <strong>[{w.fileName} p.{w.pageNumber}]</strong> {w.message}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* BARRA DE FILTROS E AÇÕES EM MASSA */}
+                  <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-2xl p-3 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                      <div className="relative">
+                        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="text"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder="Buscar colaborador ou CPF..."
+                          className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                        />
+                      </div>
+
+                      <select
+                        value={compFilter}
+                        onChange={(e) => setCompFilter(e.target.value)}
+                        className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100"
+                      >
+                        <option value="ALL">Todas Competências ({availableComps.length})</option>
+                        {availableComps.map((c) => (
+                          <option key={c} value={c}>
+                            {formatCompShort(c)}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        value={empresaFilter}
+                        onChange={(e) => setEmpresaFilter(e.target.value)}
+                        className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100"
+                      >
+                        <option value="ALL">Todas Empresas</option>
+                        <option value="DZM">DZM</option>
+                        <option value="MarBR">MarBR</option>
+                      </select>
+
+                      <select
+                        value={categoryFilter}
+                        onChange={(e) => setCategoryFilter(e.target.value)}
+                        className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100"
+                      >
+                        <option value="ALL">Todas Verbas / Categorias</option>
+                        {ALL_AUDIT_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {HR_CATEGORY_LABELS[cat]}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        value={statusFilter}
+                        onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+                        className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100"
+                      >
+                        <option value="CONFLICT">Somente Conflitos</option>
+                        <option value="PENDING">Pendências / Não Resolvidos</option>
+                        <option value="NEW">Novos Lançamentos</option>
+                        <option value="UNMATCHED">Não Vinculados</option>
+                        <option value="MATCHED">Já Conciliados (Iguais)</option>
+                        <option value="ALL">Todos ({rows.length})</option>
+                      </select>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+                      <span className="text-[11px] font-bold text-slate-500">
+                        Exibindo {filteredRows.length} de {rows.length} registros • Ações em massa nos conflitos filtrados:
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleBulkResolveFilteredConflicts("USE_NEW")}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                        >
+                          Usar Novo (Conflitos Visíveis)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleBulkResolveFilteredConflicts("KEEP_CURRENT")}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold"
+                        >
+                          Manter Atual (Registrar Divergência)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleBulkResolveFilteredConflicts("PENDING_DIVERGENCE")}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold"
+                        >
+                          Deixar Pendente
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* LISTA DE AUDITORIA MOBILE-FIRST (CARDS POR COLABORADOR/COMPETÊNCIA) */}
+                  {filteredRows.length === 0 ? (
+                    <div className="p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                      Nenhum lançamento encontrado para os filtros aplicados.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {filteredRows.map((row) => {
+                        const visibleCells = ALL_AUDIT_CATEGORIES.map((c) => row.cells[c]).filter(
+                          (c): c is ReconciliationCell =>
+                            Boolean(c) && (categoryFilter === "ALL" || c?.category === categoryFilter)
+                        );
+                        if (visibleCells.length === 0) return null;
+
+                        return (
+                          <div
+                            key={row.rowId}
+                            className={`rounded-2xl border p-3 sm:p-4 transition-all ${
+                              row.isIgnored
+                                ? "bg-slate-100/70 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800 opacity-60"
+                                : !row.matchedEmployeeId
+                                  ? "bg-rose-50/40 dark:bg-rose-950/20 border-rose-200 dark:border-rose-900"
+                                  : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 shadow-2xs"
+                            }`}
+                          >
+                            {/* Cabeçalho da linha */}
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+                              <div className="space-y-0.5 min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="px-2 py-0.5 rounded-lg bg-slate-900 dark:bg-slate-700 text-white text-[11px] font-black">
+                                    {formatCompShort(row.competencia)}
+                                  </span>
+                                  {row.empresa && (
+                                    <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-bold">
+                                      {row.empresa}
+                                    </span>
+                                  )}
+                                  <span className="text-sm font-black text-slate-900 dark:text-white truncate">
+                                    {row.matchedEmployeeName}
+                                  </span>
+                                  {row.matchMethod === "FUZZY_NAME" && (
+                                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 font-bold">
+                                      Nome aprox. ({Math.round(row.matchScore * 100)}%) • PDF: {row.extractedName}
+                                    </span>
+                                  )}
+                                  {row.hasExistingCostInDb && (
+                                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
+                                      Já possui mês no banco
+                                    </span>
+                                  )}
+                                </div>
+                                {row.extractedCpf && (
+                                  <div className="text-[11px] text-slate-500">CPF PDF: {row.extractedCpf}</div>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                {!row.matchedEmployeeId && (
+                                  <select
+                                    value=""
+                                    onChange={(e) => handleRelinkRow(row.rowId, e.target.value)}
+                                    className="min-h-[40px] max-w-xs px-2.5 rounded-xl border border-rose-300 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100"
+                                  >
+                                    <option value="">Vincular colaborador CLT...</option>
+                                    {cltEmployees.map((emp) => (
+                                      <option key={emp.id} value={emp.id}>
+                                        {emp.name} ({emp.company})
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleIgnoreRow(row.rowId)}
+                                  className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                >
+                                  {row.isIgnored ? "Reativar linha" : "Ignorar linha"}
+                                </button>
+                              </div>
+                            </div>
+
+                            {row.warnings.length > 0 && (
+                              <div className="mt-2 space-y-1">
+                                {row.warnings.map((w) => (
+                                  <div
+                                    key={w.id}
+                                    className="px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200 font-semibold"
+                                  >
+                                    {w.message}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* Células por categoria RH */}
+                            {!row.isIgnored && (
+                              <div className="mt-3 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                                {visibleCells.map((cell) => {
+                                  const isConflict = cell.status === "CONFLICT";
+                                  const isNew = cell.status === "NEW";
+                                  const isPendingDecision =
+                                    cell.decision === "PENDING_DIVERGENCE" ||
+                                    (isConflict && cell.decision === "KEEP_CURRENT");
+
+                                  return (
+                                    <div
+                                      key={cell.category}
+                                      className={`rounded-xl border p-3 space-y-2 ${
+                                        isPendingDecision
+                                          ? "border-amber-300 dark:border-amber-700 bg-amber-50/50 dark:bg-amber-950/20"
+                                          : isConflict
+                                            ? "border-sky-300 dark:border-sky-700 bg-sky-50/40 dark:bg-sky-950/20"
+                                            : isNew
+                                              ? "border-emerald-200 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20"
+                                              : "border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40"
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-black text-slate-900 dark:text-white">
+                                          {cell.categoryLabel}
+                                          {cell.nivelLabel ? ` (${cell.nivelLabel})` : ""}
+                                        </span>
+                                        <span
+                                          className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                                            isConflict
+                                              ? "bg-amber-200/80 text-amber-900"
+                                              : isNew
+                                                ? "bg-emerald-200/80 text-emerald-900"
+                                                : "bg-slate-200 text-slate-700"
+                                          }`}
+                                        >
+                                          {isConflict ? "CONFLITO" : isNew ? "NOVO" : "IGUAL"}
+                                        </span>
+                                      </div>
+
+                                      {/* Comparação Atual x Relatório x Delta */}
+                                      <div className="grid grid-cols-3 gap-1.5 text-[11px] bg-white dark:bg-slate-900 rounded-lg p-2 border border-slate-200/70 dark:border-slate-700">
+                                        <div>
+                                          <div className="text-[9px] font-bold uppercase text-slate-400">Banco Atual</div>
+                                          <div className="font-bold text-slate-700 dark:text-slate-300 tabular-nums">
+                                            {formatCurrency(cell.currentValue)}
+                                          </div>
+                                        </div>
+                                        <div>
+                                          <div className="text-[9px] font-bold uppercase text-slate-400">Relatório PDF</div>
+                                          <div className="font-black text-slate-900 dark:text-white tabular-nums">
+                                            {formatCurrency(cell.proposedValue)}
+                                          </div>
+                                        </div>
+                                        <div className="text-right">
+                                          <div className="text-[9px] font-bold uppercase text-slate-400">Diferença</div>
+                                          <div
+                                            className={`font-black tabular-nums ${
+                                              Math.abs(cell.deltaAbs) <= 0.01
+                                                ? "text-slate-500"
+                                                : cell.deltaAbs > 0
+                                                  ? "text-sky-700 dark:text-sky-400"
+                                                  : "text-rose-600"
+                                            }`}
+                                          >
+                                            {cell.deltaAbs >= 0 ? "+" : ""}
+                                            {formatCurrency(cell.deltaAbs)}
+                                            {cell.deltaPct !== null ? ` (${cell.deltaPct > 0 ? "+" : ""}${cell.deltaPct.toFixed(1)}%)` : ""}
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      {/* Conflito entre fontes do PDF (ex.: VA Matriz x Flash Flexível) */}
+                                      {cell.candidateOptions.length > 1 && (
+                                        <div className="space-y-1">
+                                          <div className="text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                                            Fonte do Relatório:
+                                          </div>
+                                          <select
+                                            value={cell.selectedCandidateId}
+                                            onChange={(e) =>
+                                              handleRowCellUpdate(row.rowId, cell.category, {
+                                                selectedCandidateId: e.target.value,
+                                              })
+                                            }
+                                            className="w-full min-h-[38px] px-2 rounded-lg border border-amber-300 bg-white dark:bg-slate-900 text-[11px] font-bold text-slate-800 dark:text-slate-100"
+                                          >
+                                            {cell.candidateOptions.map((opt) => (
+                                              <option key={opt.id} value={opt.id}>
+                                                {opt.label}: {formatCurrency(opt.amount)}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </div>
+                                      )}
+
+                                      <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate" title={cell.sources.map((s) => `${s.fileName} p.${s.pageNumber}: R$ ${s.amount.toFixed(2)}`).join(" + ")}>
+                                        Origem:{" "}
+                                        {cell.sources
+                                          .map((s) => `${s.fileName} p.${s.pageNumber} (${formatCurrency(s.amount)})`)
+                                          .join(" + ")}
+                                      </div>
+
+                                      {/* Decisão explícita campo-a-campo */}
+                                      {cell.status !== "MATCHED" && (
+                                        <div className="space-y-1.5 pt-1">
+                                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleRowCellUpdate(row.rowId, cell.category, { decision: "USE_NEW" })
+                                              }
+                                              className={`min-h-[38px] px-2 rounded-lg text-[10px] font-black transition-all ${
+                                                cell.decision === "USE_NEW"
+                                                  ? "bg-emerald-600 text-white shadow-2xs"
+                                                  : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                                              }`}
+                                            >
+                                              Usar Novo
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleRowCellUpdate(row.rowId, cell.category, {
+                                                  decision: "KEEP_CURRENT",
+                                                })
+                                              }
+                                              className={`min-h-[38px] px-2 rounded-lg text-[10px] font-black transition-all ${
+                                                cell.decision === "KEEP_CURRENT"
+                                                  ? "bg-slate-800 text-white shadow-2xs"
+                                                  : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                                              }`}
+                                            >
+                                              Manter Atual
+                                            </button>
+                                            {cell.currentValue > 0 && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  handleRowCellUpdate(row.rowId, cell.category, {
+                                                    decision: "ADD_COMPLEMENT",
+                                                  })
+                                                }
+                                                className={`min-h-[38px] px-2 rounded-lg text-[10px] font-black transition-all ${
+                                                  cell.decision === "ADD_COMPLEMENT"
+                                                    ? "bg-sky-600 text-white shadow-2xs"
+                                                    : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                                                }`}
+                                              >
+                                                Somar
+                                              </button>
+                                            )}
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleRowCellUpdate(row.rowId, cell.category, {
+                                                  decision: "PENDING_DIVERGENCE",
+                                                })
+                                              }
+                                              className={`min-h-[38px] px-2 rounded-lg text-[10px] font-black transition-all ${
+                                                cell.decision === "PENDING_DIVERGENCE"
+                                                  ? "bg-amber-500 text-white shadow-2xs"
+                                                  : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                                              }`}
+                                            >
+                                              Pendência
+                                            </button>
+                                          </div>
+
+                                          {isPendingDecision && (
+                                            <input
+                                              type="text"
+                                              value={cell.auditorNote || ""}
+                                              onChange={(e) =>
+                                                handleRowCellUpdate(row.rowId, cell.category, {
+                                                  auditorNote: e.target.value,
+                                                })
+                                              }
+                                              placeholder="Nota p/ relatório de tratativas (opcional)..."
+                                              className="w-full min-h-[36px] px-2.5 rounded-lg border border-amber-300 bg-white dark:bg-slate-900 text-[11px] text-slate-800 dark:text-slate-200"
+                                            />
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* STEP 3: CONCLUÍDO + RELATÓRIO DE DIVERGÊNCIAS */}
+              {step === "done" && commitResult && (
+                <div className="max-w-3xl mx-auto py-4 space-y-4">
+                  <div className="p-6 rounded-3xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-center space-y-2">
+                    <CheckCircle2 size={36} className="mx-auto text-emerald-600" />
+                    <h4 className="text-lg font-black text-slate-900 dark:text-white">
+                      Conciliação CLT Homologada com Segurança
+                    </h4>
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                      <strong>{commitResult.committedCount}</strong> registro(s) atualizado(s) em{" "}
+                      <strong>{commitResult.competenciasCount}</strong> competência(s) •{" "}
+                      <strong>{commitResult.snapshotCount}</strong> snapshot(s) de rollback gravado(s).
+                    </p>
+                  </div>
+
+                  {commitResult.divergencesCount > 0 && (
+                    <div className="p-5 rounded-3xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-3">
+                      <div className="flex items-start gap-2.5">
+                        <Clock size={20} className="text-amber-600 shrink-0 mt-0.5" />
+                        <div>
+                          <h5 className="text-sm font-black text-slate-900 dark:text-white">
+                            {commitResult.divergencesCount} Divergência(s) Registrada(s) para Tratativas
+                          </h5>
+                          <p className="text-xs text-slate-600 dark:text-slate-300">
+                            Os lançamentos mantidos ou deixados como pendentes foram salvos no Histórico de Divergências. Gere agora o relatório final para envio ao RH/Contabilidade:
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openPrintDivergenceReport(commitResult.savedDivergences)}
+                          className="min-h-[44px] px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-2"
+                        >
+                          <Printer size={15} />
+                          <span>Imprimir / Salvar PDF de Divergências</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => downloadCsvDivergenceReport(commitResult.savedDivergences)}
+                          className="min-h-[44px] px-4 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-xl text-xs font-bold flex items-center gap-2"
+                        >
+                          <Download size={15} />
+                          <span>Exportar CSV</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("divergences")}
+                          className="min-h-[44px] px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold flex items-center gap-2"
+                        >
+                          <History size={15} />
+                          <span>Abrir Aba de Tratativas</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex justify-center gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={resetWorkflow}
+                      className="min-h-[44px] px-5 py-2 rounded-2xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200"
+                    >
+                      Iniciar Nova Conciliação
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="min-h-[44px] px-5 py-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                    >
+                      Concluir e Fechar
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {/* ─── ABA 2: HISTÓRICO DE DIVERGÊNCIAS PENDENTES ─── */}
+          {activeTab === "divergences" && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-2xl p-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 flex-1 min-w-[240px]">
+                  <div className="relative">
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={divSearch}
+                      onChange={(e) => setDivSearch(e.target.value)}
+                      placeholder="Buscar no histórico..."
+                      className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                    />
+                  </div>
+                  <select
+                    value={divStatusFilter}
+                    onChange={(e) => setDivStatusFilter(e.target.value as typeof divStatusFilter)}
+                    className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                  >
+                    <option value="PENDENTE">Pendentes</option>
+                    <option value="RESOLVIDA">Resolvidas</option>
+                    <option value="DESCARTADA">Descartadas</option>
+                    <option value="ALL">Todas ({flattenedDivergences.length})</option>
+                  </select>
+                  <select
+                    value={divCompFilter}
+                    onChange={(e) => setDivCompFilter(e.target.value)}
+                    className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                  >
+                    <option value="ALL">Todas Competências</option>
+                    {divAvailableComps.map((c) => (
+                      <option key={c} value={c}>
+                        {formatCompShort(c)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={loadDivergences}
+                    className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <RefreshCw size={14} className={isLoadingDivergences ? "animate-spin" : ""} />
+                    <span>Atualizar</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={filteredDivergences.length === 0}
+                    onClick={() => openPrintDivergenceReport(filteredDivergences, [])}
+                    className="min-h-[42px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <Printer size={14} />
+                    <span>Relatório PDF (Tratativas)</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={filteredDivergences.length === 0}
+                    onClick={() => downloadCsvDivergenceReport(filteredDivergences, "historico-divergencias-clt")}
+                    className="min-h-[42px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <Download size={14} />
+                    <span>CSV</span>
+                  </button>
+                </div>
+              </div>
+
+              {isLoadingDivergences ? (
+                <div className="py-12 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+                  <Loader2 size={16} className="animate-spin" />
+                  <span>Carregando histórico de divergências...</span>
+                </div>
+              ) : filteredDivergences.length === 0 ? (
+                <div className="p-10 text-center rounded-2xl border border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                  Nenhuma divergência encontrada neste filtro.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {filteredDivergences.map((item) => {
+                    const isUpdating = updatingDivId === `${item.batchId}_${item.id}`;
+                    return (
+                      <div
+                        key={`${item.batchId}_${item.id}`}
+                        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-lg bg-slate-900 text-white text-[10px] font-black">
+                              {formatCompShort(item.competencia)}
+                            </span>
+                            <span className="text-xs font-black text-slate-900 dark:text-white">
+                              {item.employeeName}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-700 dark:text-slate-300">
+                              {item.categoryLabel}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                item.status === "RESOLVIDA"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : item.status === "DESCARTADA"
+                                    ? "bg-slate-200 text-slate-700"
+                                    : "bg-amber-100 text-amber-900"
+                              }`}
+                            >
+                              {item.status}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-700 dark:text-slate-300 font-semibold">
+                            {item.reason}
+                          </div>
+                          <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-4 gap-y-1">
+                            <span>Banco: {formatCurrency(item.currentValue)}</span>
+                            <span>Relatório: {formatCurrency(item.reportedValue)}</span>
+                            <span className="font-bold text-slate-800 dark:text-slate-200">
+                              Δ {formatCurrency(item.deltaAbs)}
+                              {item.deltaPct !== null ? ` (${item.deltaPct.toFixed(1)}%)` : ""}
+                            </span>
+                            <span>Origem: {item.sourceSummary}</span>
+                          </div>
+                          {item.auditorNote && (
+                            <div className="text-[11px] text-sky-700 dark:text-sky-400">
+                              Obs. auditor: {item.auditorNote}
+                            </div>
+                          )}
+                          {item.resolutionNote && (
+                            <div className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                              Tratativa: {item.resolutionNote}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {item.status !== "RESOLVIDA" && (
+                            <button
+                              type="button"
+                              disabled={isUpdating}
+                              onClick={() => handleUpdateDivergenceStatus(item.batchId, item.id, "RESOLVIDA")}
+                              className="min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1"
+                            >
+                              <Check size={14} />
+                              <span>Resolvida</span>
+                            </button>
+                          )}
+                          {item.status !== "DESCARTADA" && (
+                            <button
+                              type="button"
+                              disabled={isUpdating}
+                              onClick={() => handleUpdateDivergenceStatus(item.batchId, item.id, "DESCARTADA")}
+                              className="min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold flex items-center gap-1"
+                            >
+                              <Archive size={14} />
+                              <span>Descartar</span>
+                            </button>
+                          )}
+                          {item.status !== "PENDENTE" && (
+                            <button
+                              type="button"
+                              disabled={isUpdating}
+                              onClick={() => handleUpdateDivergenceStatus(item.batchId, item.id, "PENDENTE")}
+                              className="min-h-[40px] px-3 rounded-xl border border-amber-300 text-amber-800 text-xs font-bold"
+                            >
+                              Reabrir
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* FOOTER FIXO NA ETAPA DE AUDITORIA */}
+        {activeTab === "reconcile" && step === "audit" && (
+          <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+            <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-3">
+              <span>
+                <strong className="text-emerald-700 dark:text-emerald-400">{stats.approvedCellsCount}</strong> células para gravar (preservando demais campos)
+              </span>
+              <span>•</span>
+              <span>
+                <strong className="text-amber-700 dark:text-amber-400">{stats.pendingDivergenceCount + stats.unmatchedRowsCount}</strong> divergências/pendências para tratativa
+              </span>
+            </div>
+            <div className="flex items-center gap-2 justify-end">
+              <button
+                type="button"
+                onClick={resetWorkflow}
+                className="min-h-[44px] px-4 py-2 rounded-2xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200"
+              >
+                Voltar / Trocar PDFs
+              </button>
+              <button
+                type="button"
+                disabled={isCommitting}
+                onClick={handleCommit}
+                className="min-h-[44px] px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-black flex items-center gap-2 shadow-sm"
+              >
+                {isCommitting ? (
+                  <>
+                    <Loader2 size={16} className="animate-spin" />
+                    <span>Homologando...</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck size={16} />
+                    <span>Homologar &amp; Registrar Pendências</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
