@@ -188,6 +188,18 @@ export function BprCockpitModal({
     O_CLT: '0',
   });
 
+  // Modal de Pré-Travamento em Lote & Importação/Exportação CSV/JSON
+  const [isBatchLockModalOpen, setIsBatchLockModalOpen] = useState(false);
+  const [batchLockTab, setBatchLockTab] = useState<'selection' | 'import_export'>('selection');
+  const [batchLockTargetMode, setBatchLockTargetMode] = useState<'selected_grid' | 'visible_grid' | 'camada'>('visible_grid');
+  const [batchLockTargetCamada, setBatchLockTargetCamada] = useState<BprCamadaVisual>('O_CLT');
+  const [batchLockAmountInput, setBatchLockAmountInput] = useState<string>('1000');
+  const [batchLockSourceLayers, setBatchLockSourceLayers] = useState<BprCamada[]>(['E', 'T']);
+  const [batchLockReasonInput, setBatchLockReasonInput] = useState<string>('Pré-travamento em lote');
+  const [batchLockImportText, setBatchLockImportText] = useState<string>('');
+  const [batchLockImportMode, setBatchLockImportMode] = useState<'merge' | 'replace'>('merge');
+  const [batchLockCopyToast, setBatchLockCopyToast] = useState(false);
+
   // Campos do Modal de Salvar Cenário
   const [scenarioNameInput, setScenarioNameInput] = useState('');
   const [studyDateInput, setStudyDateInput] = useState(() => new Date().toISOString().slice(0, 10));
@@ -1278,6 +1290,164 @@ export function BprCockpitModal({
     const predominantCamada: BprCamada = counts[sorted[0]] > 0 ? sorted[0] : 'O';
     return { chosen, count: chosen.length, eligibleInSelection, predominantCamada };
   }, [selectedIdsForNewGroup, summary.candidates]);
+
+  const handleOpenBatchLockModal = (
+    tab: 'selection' | 'import_export' = 'selection',
+    defaultTarget?: 'selected_grid' | 'visible_grid' | 'camada'
+  ) => {
+    const resolvedTarget = defaultTarget || (selectedCandidatesSummary.count > 0 ? 'selected_grid' : 'visible_grid');
+    setBatchLockTab(tab);
+    setBatchLockTargetMode(resolvedTarget);
+    setBatchLockCopyToast(false);
+    setIsBatchLockModalOpen(true);
+  };
+
+  const handleToggleBatchLockSourceLayer = (layer: BprCamada) => {
+    setBatchLockSourceLayers(prev => {
+      const exists = prev.includes(layer);
+      if (exists && prev.length <= 1) return prev;
+      const next = exists ? prev.filter(k => k !== layer) : [...prev, layer];
+      return (['E', 'T', 'O'] as BprCamada[]).filter(k => next.includes(k));
+    });
+  };
+
+  const batchLockParsedAmount = useMemo(() => {
+    const num = parseFloat(batchLockAmountInput.trim().replace(',', '.'));
+    return Number.isFinite(num) && num >= 0 ? Number(num.toFixed(2)) : 0;
+  }, [batchLockAmountInput]);
+
+  const batchLockTargetIds = useMemo(() => {
+    if (batchLockTargetMode === 'selected_grid') {
+      return selectedIdsForNewGroup;
+    }
+    if (batchLockTargetMode === 'visible_grid') {
+      return displayedCandidates.filter(c => c.isEligible).map(c => c.employeeId);
+    }
+    return summary.candidates
+      .filter(c => c.isEligible && !c.dedicatedGroupId && BprService.resolveCandidateVisualCamada(c) === batchLockTargetCamada)
+      .map(c => c.employeeId);
+  }, [batchLockTargetMode, batchLockTargetCamada, selectedIdsForNewGroup, displayedCandidates, summary.candidates]);
+
+  const batchLockBuildResult = useMemo(() => {
+    return BprService.buildBatchLockedValuesPatch(summary.candidates, batchLockTargetIds, {
+      amount: batchLockParsedAmount,
+      sourceLayers: batchLockSourceLayers,
+      reason: batchLockReasonInput,
+    });
+  }, [summary.candidates, batchLockTargetIds, batchLockParsedAmount, batchLockSourceLayers, batchLockReasonInput]);
+
+  const batchLockPreviewSummary = useMemo(() => {
+    if (!isBatchLockModalOpen || batchLockTab !== 'selection' || batchLockBuildResult.appliedIds.length === 0) {
+      return null;
+    }
+    const nextLocked = { ...(config.lockedValues || {}), ...batchLockBuildResult.lockedValuesPatch };
+    const nextOverrides = { ...(config.rateioOverrides || {}) };
+    const nextAdd = { ...(config.additionalAmounts || {}) };
+    const nextAddReasons = { ...(config.additionalReasons || {}) };
+    batchLockBuildResult.appliedIds.forEach(id => {
+      delete nextOverrides[id];
+      delete nextAdd[id];
+      delete nextAddReasons[id];
+    });
+    return BprService.calculateBpr(employees, monthlyCosts, {
+      ...config,
+      lockedValues: nextLocked,
+      rateioOverrides: nextOverrides,
+      additionalAmounts: nextAdd,
+      additionalReasons: nextAddReasons,
+    });
+  }, [isBatchLockModalOpen, batchLockTab, batchLockBuildResult, config, employees, monthlyCosts]);
+
+  const handleConfirmBatchLockApply = () => {
+    if (batchLockBuildResult.appliedIds.length === 0) return;
+    setConfig(prev => {
+      const nextLocked = { ...(prev.lockedValues || {}), ...batchLockBuildResult.lockedValuesPatch };
+      const nextOverrides = { ...(prev.rateioOverrides || {}) };
+      const nextAdd = { ...(prev.additionalAmounts || {}) };
+      const nextAddReasons = { ...(prev.additionalReasons || {}) };
+      batchLockBuildResult.appliedIds.forEach(id => {
+        delete nextOverrides[id];
+        delete nextAdd[id];
+        delete nextAddReasons[id];
+      });
+      return {
+        ...prev,
+        lockedValues: nextLocked,
+        rateioOverrides: nextOverrides,
+        additionalAmounts: nextAdd,
+        additionalReasons: nextAddReasons,
+      };
+    });
+    setIsBatchLockModalOpen(false);
+  };
+
+  const batchLockParsedImport = useMemo(() => {
+    if (!batchLockImportText.trim()) {
+      return { matched: [], unmatchedLines: [], totalLockedAmount: 0 };
+    }
+    return BprService.parseBatchLockedValuesImport(batchLockImportText, summary.candidates);
+  }, [batchLockImportText, summary.candidates]);
+
+  const handleDownloadLockedCsv = (includeAllTemplate: boolean) => {
+    const csv = BprService.exportLockedValuesCsv(summary.candidates, config.lockedValues, includeAllTemplate);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = includeAllTemplate
+      ? `Modelo_Travamento_BPR_${config.cycle}_${config.year}.csv`
+      : `Valores_Fixados_BPR_${config.cycle}_${config.year}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCopyLockedCsv = async () => {
+    const csv = BprService.exportLockedValuesCsv(summary.candidates, config.lockedValues, false);
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      await navigator.clipboard.writeText(csv);
+      setBatchLockCopyToast(true);
+      setTimeout(() => setBatchLockCopyToast(false), 2500);
+    }
+  };
+
+  const handleUploadBatchLockFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setBatchLockImportText(String(reader.result || ''));
+    };
+    reader.readAsText(file, 'utf-8');
+    e.target.value = '';
+  };
+
+  const handleConfirmBatchImportApply = () => {
+    if (batchLockParsedImport.matched.length === 0) return;
+    setConfig(prev => {
+      const nextLocked = batchLockImportMode === 'replace' ? {} : { ...(prev.lockedValues || {}) };
+      const nextOverrides = { ...(prev.rateioOverrides || {}) };
+      const nextAdd = { ...(prev.additionalAmounts || {}) };
+      const nextAddReasons = { ...(prev.additionalReasons || {}) };
+      batchLockParsedImport.matched.forEach(item => {
+        nextLocked[item.employeeId] = {
+          amount: item.amount,
+          sourceLayers: item.sourceLayers,
+          ...(item.reason ? { reason: item.reason } : { reason: 'Importado em lote' }),
+        };
+        delete nextOverrides[item.employeeId];
+        delete nextAdd[item.employeeId];
+        delete nextAddReasons[item.employeeId];
+      });
+      return {
+        ...prev,
+        lockedValues: nextLocked,
+        rateioOverrides: nextOverrides,
+        additionalAmounts: nextAdd,
+        additionalReasons: nextAddReasons,
+      };
+    });
+    setIsBatchLockModalOpen(false);
+  };
 
   const handleToggleSelectForNewGroup = (employeeId: string) => {
     setSelectedIdsForNewGroup(prev =>
@@ -3544,6 +3714,15 @@ export function BprCockpitModal({
                   <ListChecks size={15} />
                   <span>Lista &amp; Grupos por Nível</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenBatchLockModal('selection')}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 shadow-sm active:scale-95"
+                  title="Fixar o mesmo valor para múltiplos favorecidos de uma só vez ou importar/exportar travamentos em CSV/JSON"
+                >
+                  <Lock size={14} />
+                  <span>Fixar em Lote / CSV</span>
+                </button>
                 {lockedValuesCount > 0 && (
                   <button
                     type="button"
@@ -3807,6 +3986,14 @@ export function BprCockpitModal({
                     className="min-h-[44px] px-4 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold cursor-pointer"
                   >
                     Limpar Seleção
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenBatchLockModal('selection', 'selected_grid')}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs sm:text-sm font-black uppercase tracking-wider shadow-md transition-all cursor-pointer flex items-center gap-2 active:scale-95"
+                  >
+                    <Lock size={15} />
+                    <span>Fixar Valor em Lote</span>
                   </button>
                   <button
                     type="button"
@@ -8204,6 +8391,351 @@ export function BprCockpitModal({
                   </button>
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE PRÉ-TRAVAMENTO EM LOTE & IMPORTAÇÃO/EXPORTAÇÃO CSV/JSON */}
+      {isBatchLockModalOpen && (
+        <div className="fixed inset-0 z-[130] flex items-end sm:items-center justify-center bg-slate-900/65 backdrop-blur-sm p-0 sm:p-4 animate-in fade-in">
+          <div className="bg-white w-full sm:max-w-3xl rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[94vh]">
+            <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="font-black text-base flex items-center gap-2">
+                  <Lock size={17} className="text-amber-400 shrink-0" />
+                  <span>Pré-Travamento em Lote &amp; CSV / JSON</span>
+                </h3>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Fixe o mesmo valor para múltiplos favorecidos ou importe/exporte planilhas de travamento
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBatchLockModalOpen(false)}
+                aria-label="Fechar modal de pré-travamento em lote"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="px-4 sm:px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setBatchLockTab('selection')}
+                className={`flex-1 min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer border ${
+                  batchLockTab === 'selection'
+                    ? 'bg-amber-500 text-slate-950 border-amber-600 shadow-xs'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                1. Fixar Valor em Lote
+              </button>
+              <button
+                type="button"
+                onClick={() => setBatchLockTab('import_export')}
+                className={`flex-1 min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer border ${
+                  batchLockTab === 'import_export'
+                    ? 'bg-sky-600 text-white border-sky-700 shadow-xs'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                2. Importar / Exportar CSV &amp; JSON
+              </button>
+            </div>
+
+            {batchLockTab === 'selection' ? (
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
+                {/* Escopo do Lote */}
+                <div className="space-y-2">
+                  <label className="text-xs font-black text-slate-700 uppercase tracking-wider block">
+                    Quais favorecidos fixar no mesmo valor?
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setBatchLockTargetMode('selected_grid')}
+                      disabled={selectedCandidatesSummary.eligibleInSelection === 0}
+                      className={`min-h-[48px] p-2.5 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-40 ${
+                        batchLockTargetMode === 'selected_grid'
+                          ? 'bg-amber-50 border-amber-400 text-amber-950 ring-2 ring-amber-500/15'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <strong className="text-xs font-black block">Marcados na Grade</strong>
+                      <span className="text-[11px] font-mono text-slate-500">{selectedCandidatesSummary.eligibleInSelection} elegível(is)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBatchLockTargetMode('visible_grid')}
+                      className={`min-h-[48px] p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        batchLockTargetMode === 'visible_grid'
+                          ? 'bg-amber-50 border-amber-400 text-amber-950 ring-2 ring-amber-500/15'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <strong className="text-xs font-black block">Filtrados Visíveis</strong>
+                      <span className="text-[11px] font-mono text-slate-500">
+                        {displayedCandidates.filter(c => c.isEligible).length} elegível(is)
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBatchLockTargetMode('camada')}
+                      className={`min-h-[48px] p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        batchLockTargetMode === 'camada'
+                          ? 'bg-amber-50 border-amber-400 text-amber-950 ring-2 ring-amber-500/15'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <strong className="text-xs font-black block">Nível / Subgrupo</strong>
+                      <span className="text-[11px] font-mono text-slate-500">Escolher camada</span>
+                    </button>
+                  </div>
+
+                  {batchLockTargetMode === 'camada' && (
+                    <div className="pt-1">
+                      <select
+                        aria-label="Selecionar nível para pré-travamento em lote"
+                        value={batchLockTargetCamada}
+                        onChange={e => setBatchLockTargetCamada(e.target.value as BprCamadaVisual)}
+                        className="w-full min-h-[42px] bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-amber-500"
+                      >
+                        <option value="O_CLT">Operacional - CLT</option>
+                        <option value="O_PJ">Operacional - PJ</option>
+                        <option value="T">Tático (T)</option>
+                        <option value="E">Estratégico (E)</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                {/* Valor Fixo Único e Justificativa */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-black text-slate-700 uppercase tracking-wider block mb-1">
+                      Valor Fixado Único (R$)
+                    </label>
+                    <div className="relative">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-black text-slate-400">R$</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="50"
+                        value={batchLockAmountInput}
+                        onChange={e => setBatchLockAmountInput(e.target.value)}
+                        className="w-full min-h-[44px] pl-9 pr-3 py-2 rounded-xl border border-slate-300 focus:border-amber-500 font-mono font-black text-sm text-slate-900 outline-none"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-xs font-black text-slate-700 uppercase tracking-wider block mb-1">
+                      Justificativa (Auditoria)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      value={batchLockReasonInput}
+                      onChange={e => setBatchLockReasonInput(e.target.value)}
+                      placeholder="Ex.: Piso fixado por lote operacional"
+                      className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 focus:border-amber-500 text-xs text-slate-800 outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Camadas de Origem / Destino da Diferença */}
+                <div className="space-y-1.5">
+                  <span className="text-xs font-black text-slate-700 uppercase tracking-wider block">
+                    Abater / redistribuir diferença em (1 ou mais camadas):
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {(['E', 'T', 'O'] as BprCamada[]).map(layerKey => {
+                      const active = batchLockSourceLayers.includes(layerKey);
+                      return (
+                        <button
+                          key={layerKey}
+                          type="button"
+                          onClick={() => handleToggleBatchLockSourceLayer(layerKey)}
+                          className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-black cursor-pointer inline-flex items-center gap-1.5 ${
+                            active
+                              ? 'bg-sky-50 border-sky-400 text-sky-900'
+                              : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          {active && <Check size={13} />}
+                          <span>{layerKey === 'E' ? 'Estratégico (E)' : layerKey === 'T' ? 'Tático (T)' : 'Operacional (O)'}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Prévia do Impacto */}
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-slate-600">
+                      Favorecidos elegíveis no lote: <strong className="text-slate-900 font-black">{batchLockBuildResult.appliedIds.length}</strong>
+                    </span>
+                    <span className="font-bold text-slate-600 font-mono">
+                      Total travado: <strong className="text-amber-800 font-black">{formatCurrency(batchLockBuildResult.totalLockedAmount)}</strong>
+                    </span>
+                  </div>
+                  {batchLockPreviewSummary && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono pt-1">
+                      {(['E', 'T', 'O'] as BprCamada[]).map(k => {
+                        const afterAmt = batchLockPreviewSummary.layers[k].realDistributedAmount ?? batchLockPreviewSummary.layers[k].totalLayerAmount;
+                        const afterPct = batchLockPreviewSummary.layers[k].allocatedPercentage;
+                        return (
+                          <div key={k} className="bg-white border border-slate-200 rounded-lg p-2">
+                            <div className="flex justify-between font-sans font-bold text-slate-700">
+                              <span>Camada {k}</span>
+                              <span className="text-sky-700">{afterPct.toFixed(1).replace('.', ',')}%</span>
+                            </div>
+                            <strong className="text-xs text-slate-900">{formatCurrency(afterAmt)}</strong>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
+                {/* Exportação Rápida */}
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                  <span className="text-xs font-black text-slate-700 uppercase tracking-wider block">
+                    Exportar Planilha / CSV (Excel)
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={lockedValuesCount === 0}
+                      onClick={() => handleDownloadLockedCsv(false)}
+                      className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-800 border border-slate-300 text-xs font-black cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <Download size={14} />
+                      <span>Baixar CSV Fixados ({lockedValuesCount})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadLockedCsv(true)}
+                      className="min-h-[42px] px-3.5 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 text-xs font-black cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <Download size={14} />
+                      <span>Baixar Modelo Completo (Todos Elegíveis)</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={lockedValuesCount === 0}
+                      onClick={handleCopyLockedCsv}
+                      className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700 border border-slate-300 text-xs font-black cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      {batchLockCopyToast ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
+                      <span>{batchLockCopyToast ? 'CSV Copiado!' : 'Copiar CSV'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Importação via Arquivo ou Colagem do Excel */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-black text-slate-700 uppercase tracking-wider">
+                      Importar CSV / Colar do Excel / JSON
+                    </label>
+                    <label className="min-h-[36px] px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-black cursor-pointer inline-flex items-center gap-1.5">
+                      <FileUp size={13} />
+                      <span>Carregar Arquivo (.csv / .json)</span>
+                      <input
+                        type="file"
+                        accept=".csv,.txt,.json"
+                        onChange={handleUploadBatchLockFile}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Formatos aceitos: <code className="bg-slate-100 px-1 rounded">Favorecido;Valor;Origem(E+T);Motivo</code>, modelo completo exportado acima ou JSON.
+                  </p>
+                  <textarea
+                    rows={5}
+                    value={batchLockImportText}
+                    onChange={e => setBatchLockImportText(e.target.value)}
+                    placeholder={'Exemplo:\nMARIA SILVA;1000,00;E+T;Piso Operacional\nJOAO SOUZA;1500,00;E;Acordo Diretoria'}
+                    className="w-full p-3 rounded-xl border border-slate-300 focus:border-sky-500 font-mono text-xs text-slate-800 bg-white outline-none"
+                  />
+
+                  <div className="flex flex-wrap gap-3 text-xs">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer font-bold text-slate-700">
+                      <input
+                        type="radio"
+                        checked={batchLockImportMode === 'merge'}
+                        onChange={() => setBatchLockImportMode('merge')}
+                        className="accent-sky-600"
+                      />
+                      <span>Mesclar com travamentos atuais</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer font-bold text-slate-700">
+                      <input
+                        type="radio"
+                        checked={batchLockImportMode === 'replace'}
+                        onChange={() => setBatchLockImportMode('replace')}
+                        className="accent-sky-600"
+                      />
+                      <span>Substituir todos os travamentos</span>
+                    </label>
+                  </div>
+
+                  {batchLockImportText.trim() && (
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5 text-xs">
+                      <div className="flex flex-wrap justify-between gap-2 font-bold">
+                        <span className="text-emerald-700">
+                          ✓ {batchLockParsedImport.matched.length} favorecido(s) reconhecido(s)
+                        </span>
+                        <span className="font-mono text-slate-900">
+                          Total: {formatCurrency(batchLockParsedImport.totalLockedAmount)}
+                        </span>
+                      </div>
+                      {batchLockParsedImport.unmatchedLines.length > 0 && (
+                        <div className="text-[11px] text-rose-700 font-medium">
+                          ⚠ {batchLockParsedImport.unmatchedLines.length} linha(s) não reconhecida(s) ou inelegível(is): {batchLockParsedImport.unmatchedLines.slice(0, 3).join(' | ')}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsBatchLockModalOpen(false)}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-black uppercase cursor-pointer"
+              >
+                Cancelar
+              </button>
+              {batchLockTab === 'selection' ? (
+                <button
+                  type="button"
+                  disabled={batchLockBuildResult.appliedIds.length === 0}
+                  onClick={handleConfirmBatchLockApply}
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-slate-950 text-xs font-black uppercase shadow-md cursor-pointer flex items-center gap-1.5 active:scale-95"
+                >
+                  <Lock size={15} />
+                  <span>Fixar {batchLockBuildResult.appliedIds.length} em Lote</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={batchLockParsedImport.matched.length === 0}
+                  onClick={handleConfirmBatchImportApply}
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white text-xs font-black uppercase shadow-md cursor-pointer flex items-center gap-1.5 active:scale-95"
+                >
+                  <Check size={15} />
+                  <span>Aplicar {batchLockParsedImport.matched.length} Importado(s)</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

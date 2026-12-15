@@ -3957,6 +3957,86 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.ok(!forbiddenTermsRegex33.test(openedHtml33), 'HTML Bloco 33 não pode conter termos proibidos');
 
   console.log('   ✅ Bloco 33 (Valores Travados Imunes, Piso Exato O/O_CLT, Divisão PJ/CLT & PDF) aprovado!');
+
+  // ============================================================================
+  // BLOCO 34: Pré-Travamento em Lote & Importação/Exportação CSV/JSON de Valores Fixados
+  // ============================================================================
+  console.log('\n🔬 Bloco 34: Testando pré-travamento em lote e round-trip CSV/JSON de valores fixados...');
+
+  const candsWithIneligible34 = [
+    ...cands33Base,
+    { employeeId: '34-inel', name: 'Inativo Fora', company: 'MarBR', department: 'Ops', jobRole: 'Auxiliar', linkType: 'CLT', camada: 'O', camadaLabel: 'Operacional - CLT', isEligible: false, performanceFactor: 0, allocatedAmount: 0 },
+  ];
+
+  // 34A. buildBatchLockedValuesPatch: fixa seleção mista (ignora inelegível) e aplica no motor com conservação
+  const batchRes34A = RealBprService.buildBatchLockedValuesPatch(
+    candsWithIneligible34,
+    ['33-opj1', '33-opj2', '33-oclt1', '33-oclt2', '34-inel'],
+    { amount: 1100, sourceLayers: ['E', 'T'], reason: 'Lote Operacional R$ 1.100' }
+  );
+  assert.strictEqual(batchRes34A.appliedIds.length, 4);
+  assert.deepStrictEqual([...batchRes34A.skippedIneligibleIds], ['34-inel']);
+  assert.strictEqual(batchRes34A.totalLockedAmount, 4400);
+
+  const summ34A = RealBprService.recalculateSnapshotWithNewConfig(cands33Base, {
+    ...cfg33,
+    lockedValues: batchRes34A.lockedValuesPatch,
+  });
+  ['33-opj1', '33-opj2', '33-oclt1', '33-oclt2'].forEach(id => {
+    const cand = summ34A.candidates.find(x => x.employeeId === id);
+    assert.strictEqual(cand.allocatedAmount, 1100);
+    assert.strictEqual(cand.isValueLocked, true);
+    assert.strictEqual(cand.lockedReason, 'Lote Operacional R$ 1.100');
+  });
+
+  // 34B. exportLockedValuesCsv (somente travados e modelo completo) + round-trip via parseBatchLockedValuesImport
+  const csvLocked34 = RealBprService.exportLockedValuesCsv(summ34A.candidates, batchRes34A.lockedValuesPatch, false);
+  assert.ok(csvLocked34.startsWith('\uFEFFemployee_id;favorecido;empresa;camada;valor_fixado;camadas_origem;motivo'));
+  const forbiddenTermsRegex34 = /\b(cargo|cargos|função|funcao|funções|funcoes|colaborador|colaboradores|razão social|razao social)\b/i;
+  assert.ok(!forbiddenTermsRegex34.test(csvLocked34), 'CSV de travamentos não pode conter termos proibidos');
+
+  const parsedCsvRoundTrip34 = RealBprService.parseBatchLockedValuesImport(csvLocked34, summ34A.candidates);
+  assert.strictEqual(parsedCsvRoundTrip34.matched.length, 4);
+  assert.strictEqual(parsedCsvRoundTrip34.totalLockedAmount, 4400);
+  assert.strictEqual(parsedCsvRoundTrip34.unmatchedLines.length, 0);
+
+  const csvTemplateAll34 = RealBprService.exportLockedValuesCsv(summ34A.candidates, batchRes34A.lockedValuesPatch, true);
+  assert.strictEqual(csvTemplateAll34.trim().split('\n').length, 9, 'Modelo completo deve exportar cabeçalho + 8 elegíveis');
+
+  // Colagem livre sem employee_id usando apenas Nome (sem acento / caixa mista) e formato monetário BR
+  const excelPasteText34 = [
+    'Favorecido;Valor;Origem;Motivo',
+    'TEC PJ 1 LTDA;1.250,50;E+T;Ajuste Diretoria',
+    'aux clt 1;R$ 1.000,00;T;Piso Manual',
+  ].join('\n');
+  const parsedPaste34 = RealBprService.parseBatchLockedValuesImport(excelPasteText34, summ34A.candidates);
+  assert.strictEqual(parsedPaste34.matched.length, 2);
+  assert.strictEqual(parsedPaste34.matched[0].employeeId, '33-opj1');
+  assert.strictEqual(parsedPaste34.matched[0].amount, 1250.5);
+  assert.deepStrictEqual([...parsedPaste34.matched[0].sourceLayers], ['E', 'T']);
+  assert.strictEqual(parsedPaste34.matched[1].employeeId, '33-oclt1');
+  assert.strictEqual(parsedPaste34.matched[1].amount, 1000);
+
+  // Importação JSON (array e mapa)
+  const jsonArrayImport34 = JSON.stringify([
+    { employeeId: '33-e1', amount: 4200, sourceLayers: ['T'], reason: 'Teto Diretor' },
+    { name: 'Coord Gama', amount: '3.500,00', camadas_origem: 'E+T' },
+  ]);
+  const parsedJson34 = RealBprService.parseBatchLockedValuesImport(jsonArrayImport34, summ34A.candidates);
+  assert.strictEqual(parsedJson34.matched.length, 2);
+  assert.strictEqual(parsedJson34.totalLockedAmount, 7700);
+
+  // 34C. Casos vazios, negativos e linhas inválidas
+  const emptyImport34 = RealBprService.parseBatchLockedValuesImport('   ', summ34A.candidates);
+  assert.strictEqual(emptyImport34.matched.length, 0);
+  const badImport34 = RealBprService.parseBatchLockedValuesImport(
+    '33-opj1;-500\nPessoa Inexistente;1000\nlinha_sem_separador\nInativo Fora;1000',
+    candsWithIneligible34
+  );
+  assert.strictEqual(badImport34.matched.length, 0);
+  assert.strictEqual(badImport34.unmatchedLines.length, 4, 'Negativos, inexistentes, malformados e inelegíveis devem ir para unmatchedLines');
+
+  console.log('   ✅ Bloco 34 (Pré-Travamento em Lote + Importação/Exportação CSV/JSON) aprovado!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);

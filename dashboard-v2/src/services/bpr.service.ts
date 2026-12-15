@@ -3296,4 +3296,336 @@ export class BprService {
   static loadSavedRuns(): any[] {
     return this.loadSavedScenarios();
   }
+
+  /**
+   * Constrói de forma pura um patch de valores fixados (travados) em lote para uma lista de IDs,
+   * ignorando não elegíveis e preservando arredondamento exato para 2 casas decimais.
+   */
+  static buildBatchLockedValuesPatch(
+    candidates: BprCandidateResult[],
+    selectedEmployeeIds: string[],
+    options: {
+      amount: number;
+      sourceLayers?: BprCamada[];
+      reason?: string;
+    }
+  ): {
+    lockedValuesPatch: Record<string, BprLockedValue>;
+    appliedIds: string[];
+    skippedIneligibleIds: string[];
+    totalLockedAmount: number;
+  } {
+    const round2 = (v: number) => Number((Number(v) || 0).toFixed(2));
+    const parsedAmt = Number(options.amount);
+    const amount = Number.isFinite(parsedAmt) && parsedAmt >= 0 ? round2(parsedAmt) : 0;
+    const rawSources = Array.isArray(options.sourceLayers) ? options.sourceLayers : [];
+    const sourceLayers: BprCamada[] = ALL_CAMADAS.filter(k => rawSources.includes(k));
+    const cleanReason = (options.reason || '').trim().slice(0, 120) || 'Pré-travamento em lote';
+
+    const byId = new Map<string, BprCandidateResult>();
+    (candidates || []).forEach(c => {
+      if (c && c.employeeId) byId.set(c.employeeId, c);
+    });
+
+    const uniqueIds = Array.from(new Set((selectedEmployeeIds || []).filter(Boolean)));
+    const lockedValuesPatch: Record<string, BprLockedValue> = {};
+    const appliedIds: string[] = [];
+    const skippedIneligibleIds: string[] = [];
+    let totalLockedAmount = 0;
+
+    uniqueIds.forEach(empId => {
+      const cand = byId.get(empId);
+      if (!cand || !cand.isEligible) {
+        skippedIneligibleIds.push(empId);
+        return;
+      }
+      const effectiveSources = sourceLayers.length > 0 ? sourceLayers : [cand.camada];
+      lockedValuesPatch[empId] = {
+        amount,
+        sourceLayers: effectiveSources,
+        reason: cleanReason,
+      };
+      appliedIds.push(empId);
+      totalLockedAmount = round2(totalLockedAmount + amount);
+    });
+
+    return {
+      lockedValuesPatch,
+      appliedIds,
+      skippedIneligibleIds,
+      totalLockedAmount,
+    };
+  }
+
+  /**
+   * Exporta valores fixados (ou modelo completo com todos os elegíveis) em CSV compatível com Excel (BOM UTF-8 + ';').
+   */
+  static exportLockedValuesCsv(
+    candidates: BprCandidateResult[],
+    lockedValues?: Record<string, BprLockedValue>,
+    includeAllEligibleTemplate: boolean = false
+  ): string {
+    const lockMap = lockedValues || {};
+    const header = 'employee_id;favorecido;empresa;camada;valor_fixado;camadas_origem;motivo';
+    const sanitizeCsvCell = (val: string) => {
+      const clean = String(val ?? '').replace(/\r?\n/g, ' ').replace(/"/g, '""');
+      return clean.includes(';') || clean.includes('"') ? `"${clean}"` : clean;
+    };
+
+    const rows: string[] = [header];
+    (candidates || []).forEach(c => {
+      if (!c || !c.isEligible) return;
+      const locked = lockMap[c.employeeId];
+      if (!includeAllEligibleTemplate && !locked) return;
+
+      const amt = locked ? Number(locked.amount || 0) : Number(c.allocatedAmount || c.rateioAmount || 0);
+      const amtStr = amt.toFixed(2).replace('.', ',');
+      const sources = (locked?.sourceLayers && locked.sourceLayers.length > 0)
+        ? locked.sourceLayers.join('+')
+        : c.camada;
+      const reason = locked?.reason || '';
+      const visual = this.resolveCandidateVisualCamada(c);
+      const camadaStr = visual === 'O_PJ' ? 'Operacional - PJ' : visual === 'O_CLT' ? 'Operacional - CLT' : visual === 'E' ? 'Estratégico' : 'Tático';
+      const displayName = c.corporateName || c.name;
+
+      rows.push([
+        sanitizeCsvCell(c.employeeId),
+        sanitizeCsvCell(displayName),
+        sanitizeCsvCell(c.company),
+        sanitizeCsvCell(camadaStr),
+        sanitizeCsvCell(amtStr),
+        sanitizeCsvCell(sources),
+        sanitizeCsvCell(reason),
+      ].join(';'));
+    });
+
+    return `\uFEFF${rows.join('\n')}`;
+  }
+
+  /**
+   * Analisa entrada em lote via JSON ou CSV/TSV colado do Excel para pré-travar valores no BPR.
+   */
+  static parseBatchLockedValuesImport(
+    rawText: string,
+    candidates: BprCandidateResult[]
+  ): {
+    matched: Array<{
+      employeeId: string;
+      displayName: string;
+      camada: BprCamada;
+      amount: number;
+      sourceLayers: BprCamada[];
+      reason?: string;
+    }>;
+    unmatchedLines: string[];
+    totalLockedAmount: number;
+  } {
+    const cleanInput = String(rawText || '').replace(/^\uFEFF/, '').trim();
+    if (!cleanInput) {
+      return { matched: [], unmatchedLines: [], totalLockedAmount: 0 };
+    }
+
+    const round2 = (v: number) => Number((Number(v) || 0).toFixed(2));
+    const normStr = (s: string) =>
+      String(s || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const parseMoney = (raw: unknown): number | null => {
+      if (typeof raw === 'number') {
+        return Number.isFinite(raw) && raw >= 0 ? round2(raw) : null;
+      }
+      let s = String(raw ?? '').replace(/r\$/gi, '').replace(/\s+/g, '').trim();
+      if (!s) return null;
+      if (s.includes('-')) return null;
+      if (s.includes(',')) {
+        const lastComma = s.lastIndexOf(',');
+        const lastDot = s.lastIndexOf('.');
+        if (lastDot !== -1 && lastComma > lastDot) {
+          s = s.replace(/\./g, '').replace(',', '.');
+        } else if (lastDot !== -1 && lastDot > lastComma) {
+          s = s.replace(/,/g, '');
+        } else {
+          s = s.replace(',', '.');
+        }
+      } else if (/^\d{1,3}(\.\d{3})+$/.test(s)) {
+        s = s.replace(/\./g, '');
+      }
+      const num = Number(s);
+      return Number.isFinite(num) && num >= 0 ? round2(num) : null;
+    };
+
+    const parseLayers = (raw: unknown, fallback: BprCamada): BprCamada[] => {
+      if (Array.isArray(raw)) {
+        const list = ALL_CAMADAS.filter(k => raw.some(x => String(x).toUpperCase().trim() === k));
+        return list.length > 0 ? list : [fallback];
+      }
+      const txt = String(raw ?? '').toUpperCase();
+      if (!txt.trim()) return [fallback];
+      const tokens = txt.split(/[+,/\s|;]+/).map(t => t.trim()).filter(Boolean);
+      const found = ALL_CAMADAS.filter(k => tokens.includes(k));
+      return found.length > 0 ? found : [fallback];
+    };
+
+    const byId = new Map<string, BprCandidateResult>();
+    const byNormName = new Map<string, BprCandidateResult>();
+    (candidates || []).forEach(c => {
+      if (!c) return;
+      byId.set(c.employeeId, c);
+      const names = [c.corporateName || '', c.name || ''].map(normStr).filter(Boolean);
+      names.forEach(n => {
+        const prev = byNormName.get(n);
+        if (!prev || (!prev.isEligible && c.isEligible)) {
+          byNormName.set(n, c);
+        }
+      });
+    });
+
+    const resolveCand = (idOrName: string, nameHint?: string): BprCandidateResult | undefined => {
+      const k1 = String(idOrName || '').trim();
+      if (k1 && byId.has(k1)) return byId.get(k1);
+      const k2 = String(nameHint || idOrName || '').trim();
+      if (k2) {
+        const found = byNormName.get(normStr(k2));
+        if (found) return found;
+      }
+      return undefined;
+    };
+
+    const matchedById = new Map<string, {
+      employeeId: string;
+      displayName: string;
+      camada: BprCamada;
+      amount: number;
+      sourceLayers: BprCamada[];
+      reason?: string;
+    }>();
+    const unmatchedLines: string[] = [];
+
+    const recordCandidate = (
+      cand: BprCandidateResult | undefined,
+      amount: number | null,
+      rawLayers: unknown,
+      reasonRaw: unknown,
+      sourceDesc: string
+    ) => {
+      if (!cand || !cand.isEligible || amount === null) {
+        unmatchedLines.push(sourceDesc);
+        return;
+      }
+      const reasonClean = String(reasonRaw ?? '').trim().slice(0, 120) || undefined;
+      matchedById.set(cand.employeeId, {
+        employeeId: cand.employeeId,
+        displayName: cand.corporateName || cand.name,
+        camada: cand.camada,
+        amount,
+        sourceLayers: parseLayers(rawLayers, cand.camada),
+        ...(reasonClean ? { reason: reasonClean } : {}),
+      });
+    };
+
+    if (cleanInput.startsWith('{') || cleanInput.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(cleanInput) as unknown;
+        if (Array.isArray(parsed)) {
+          parsed.forEach((item, idx) => {
+            if (!item || typeof item !== 'object') {
+              unmatchedLines.push(`Item JSON #${idx + 1}`);
+              return;
+            }
+            const rec = item as Record<string, unknown>;
+            const idStr = String(rec.employeeId ?? rec.id ?? rec.employee_id ?? '');
+            const nameStr = String(rec.favorecido ?? rec.name ?? '');
+            const amt = parseMoney(rec.amount ?? rec.valor ?? rec.valor_fixado);
+            const cand = resolveCand(idStr, nameStr);
+            recordCandidate(
+              cand,
+              amt,
+              rec.sourceLayers ?? rec.camadas_origem,
+              rec.reason ?? rec.motivo,
+              nameStr || idStr || `Item JSON #${idx + 1}`
+            );
+          });
+        } else if (parsed && typeof parsed === 'object') {
+          Object.entries(parsed as Record<string, unknown>).forEach(([empId, val]) => {
+            const cand = resolveCand(empId);
+            if (val && typeof val === 'object') {
+              const rec = val as Record<string, unknown>;
+              recordCandidate(
+                cand,
+                parseMoney(rec.amount ?? rec.valor),
+                rec.sourceLayers ?? rec.camadas_origem,
+                rec.reason ?? rec.motivo,
+                empId
+              );
+            } else {
+              recordCandidate(cand, parseMoney(val), undefined, undefined, empId);
+            }
+          });
+        }
+        const matched = Array.from(matchedById.values());
+        const totalLockedAmount = round2(matched.reduce((s, m) => s + m.amount, 0));
+        return { matched, unmatchedLines, totalLockedAmount };
+      } catch {
+        // Fallback para tentativa como texto/CSV caso não seja JSON válido
+      }
+    }
+
+    const lines = cleanInput.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const splitDelimitedLine = (line: string, delim: string): string[] => {
+      const cells: string[] = [];
+      let cur = '';
+      let inQuotes = false;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (inQuotes && line[i + 1] === '"') {
+            cur += '"';
+            i += 1;
+          } else {
+            inQuotes = !inQuotes;
+          }
+        } else if (ch === delim && !inQuotes) {
+          cells.push(cur.trim());
+          cur = '';
+        } else {
+          cur += ch;
+        }
+      }
+      cells.push(cur.trim());
+      return cells;
+    };
+
+    lines.forEach((line, lineIdx) => {
+      const delim = line.includes(';') ? ';' : line.includes('\t') ? '\t' : ',';
+      const cols = splitDelimitedLine(line, delim);
+      const firstNorm = normStr(cols[0] || '');
+      const secondNorm = normStr(cols[1] || '');
+      if (
+        lineIdx === 0 &&
+        (firstNorm === 'employee_id' || firstNorm === 'id' || firstNorm === 'favorecido' || firstNorm === 'nome' || secondNorm === 'favorecido')
+      ) {
+        return; // Ignora cabeçalho CSV
+      }
+
+      if (cols.length >= 5 && parseMoney(cols[4]) !== null) {
+        // Formato completo exportado: employee_id;favorecido;empresa;camada;valor_fixado;camadas_origem;motivo
+        const cand = resolveCand(cols[0], cols[1]);
+        recordCandidate(cand, parseMoney(cols[4]), cols[5], cols[6], line);
+      } else if (cols.length >= 2) {
+        // Formato compacto colado do Excel: Favorecido (ou ID) ; Valor ; [Origens] ; [Motivo]
+        const cand = resolveCand(cols[0], cols[0]);
+        recordCandidate(cand, parseMoney(cols[1]), cols[2], cols[3], line);
+      } else {
+        unmatchedLines.push(line);
+      }
+    });
+
+    const matched = Array.from(matchedById.values());
+    const totalLockedAmount = round2(matched.reduce((s, m) => s + m.amount, 0));
+    return { matched, unmatchedLines, totalLockedAmount };
+  }
 }
