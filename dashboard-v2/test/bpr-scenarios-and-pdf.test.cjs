@@ -4487,6 +4487,68 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.strictEqual(previewEt38.hasFundingOverflow, false);
 
   console.log('   ✅ Bloco 38 (Datas dd/mm/aaaa + Montante Específico E+T / Extra + Prévia Antes/Depois E+T) aprovado!');
+
+  // ------------------------------------------------------------------
+  // Bloco 39: Comparador E+T Proporcional vs Acréscimo Extra ao Total (compareSpecificAmountOrigins)
+  // ------------------------------------------------------------------
+  assert.strictEqual(
+    RealBprService.compareSpecificAmountOrigins(sixCands38, cfg33, {
+      mode: 'additional',
+      targetEmployeeIds: [],
+      totalAmount: 5000,
+    }),
+    null,
+    'Sem favorecidos selecionados o comparador deve retornar null'
+  );
+  assert.strictEqual(
+    RealBprService.compareSpecificAmountOrigins(sixCands38, cfg33, {
+      mode: 'additional',
+      targetEmployeeIds: ['33-opj1'],
+      totalAmount: 0,
+    }),
+    null,
+    'Com montante zero o comparador deve retornar null'
+  );
+
+  // Modo 1: Como Adicional (+ R$ 5.000 em 6 favorecidos do Operacional)
+  const cmpAdd39 = RealBprService.compareSpecificAmountOrigins(sixCands38, cfg33, {
+    mode: 'additional',
+    targetEmployeeIds: ['33-opj1', '33-opj2', '33-oclt1', '33-oclt2', '38-o5', '38-o6'],
+    totalAmount: 5000,
+    sourceLayers: ['E', 'T'],
+    reason: 'Comparativo E+T vs Extra',
+  });
+  assert.ok(cmpAdd39, 'Comparação adicional deve retornar objeto estruturado');
+  assert.strictEqual(cmpAdd39.appliedCount, 6);
+  assert.strictEqual(cmpAdd39.proportional.deltaTotalPool, 0, 'Proporcional E+T mantém orçamento base inalterado');
+  assert.strictEqual(cmpAdd39.proportional.layers.O.deltaAmount, 5000, 'Operacional recebe +5.000 reais');
+  assert.strictEqual(
+    Number((cmpAdd39.proportional.layers.E.deltaAmount + cmpAdd39.proportional.layers.T.deltaAmount).toFixed(2)),
+    -5000,
+    'E + T absorvem juntas exatamente -5.000'
+  );
+  assert.strictEqual(cmpAdd39.extraBonus.deltaTotalPool, 5000, 'Acréscimo Extra soma +5.000 ao montante total');
+  assert.strictEqual(cmpAdd39.extraBonus.layers.E.deltaAmount, 0, 'Acréscimo Extra mantém E intacto em R$');
+  assert.strictEqual(cmpAdd39.extraBonus.layers.T.deltaAmount, 0, 'Acréscimo Extra mantém T intacto em R$');
+  assert.strictEqual(cmpAdd39.extraBonus.layers.O.deltaAmount, 5000);
+
+  // Modo 2: Como Grupo Exclusivo (R$ 4.250 em 33-opj1 e 33-opj2)
+  const cleanCands39 = cands33Base.map(c => ({ ...c, performanceFactor: 1.0 }));
+  const cmpGrp39 = RealBprService.compareSpecificAmountOrigins(cleanCands39, cfg33, {
+    mode: 'exclusive_group',
+    targetEmployeeIds: ['33-opj1', '33-opj2'],
+    totalAmount: 4250,
+    sourceLayers: ['E', 'T'],
+  });
+  assert.ok(cmpGrp39, 'Comparação grupo exclusivo deve retornar objeto estruturado');
+  assert.strictEqual(cmpGrp39.proportional.deltaTotalPool, 0);
+  assert.strictEqual(cmpGrp39.proportional.layers.E.deltaAmount, -2250);
+  assert.strictEqual(cmpGrp39.proportional.layers.T.deltaAmount, -2000);
+  assert.strictEqual(cmpGrp39.extraBonus.deltaTotalPool, 4250);
+  assert.strictEqual(cmpGrp39.extraBonus.layers.E.deltaAmount, 0);
+  assert.strictEqual(cmpGrp39.extraBonus.layers.T.deltaAmount, 0);
+
+  console.log('   ✅ Bloco 39 (Comparador E+T vs Acréscimo Extra em Adicionais e Grupo Exclusivo) aprovado!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);

@@ -266,6 +266,37 @@ export interface BprLayerAdjustmentBadge {
   tone: 'positive' | 'negative' | 'neutral';
 }
 
+export interface BprOriginLayerSnapshot {
+  totalLayerAmount: number;
+  realDistributedAmount: number;
+  allocatedPercentage: number;
+  amountPerEligible: number;
+  deltaAmount: number;
+  deltaPctPp: number;
+}
+
+export interface BprSpecificAmountOriginComparison {
+  mode: 'additional' | 'exclusive_group';
+  requestedAmount: number;
+  appliedCount: number;
+  perPersonAmount: number;
+  sourceLayers: BprCamada[];
+  baselineTotalDistributed: number;
+  baselineTotalPool: number;
+  proportional: {
+    totalPoolAmount: number;
+    totalDistributedAmount: number;
+    deltaTotalPool: number;
+    layers: Record<BprCamada, BprOriginLayerSnapshot>;
+  };
+  extraBonus: {
+    totalPoolAmount: number;
+    totalDistributedAmount: number;
+    deltaTotalPool: number;
+    layers: Record<BprCamada, BprOriginLayerSnapshot>;
+  };
+}
+
 export interface BprTargetMultipleLayerProjection {
   camada: BprCamada;
   label: string;

@@ -176,6 +176,7 @@ export function BprCockpitModal({
   const [specificAmountSearch, setSpecificAmountSearch] = useState<string>('');
   const [specificAmountEligibilityFilter, setSpecificAmountEligibilityFilter] = useState<'all' | 'eligible' | 'ineligible' | 'excluded'>('eligible');
   const [specificAmountCamadaFilter, setSpecificAmountCamadaFilter] = useState<string>('');
+  const [isSpecificAmountCompareOpen, setIsSpecificAmountCompareOpen] = useState(false);
 
   // Rastreabilidade de sincronização das preferências na nuvem (Supabase)
   const [prefSyncStatus, setPrefSyncStatus] = useState<BprPreferencesSyncStatus>('idle');
@@ -1654,6 +1655,27 @@ export function BprCockpitModal({
     return { parsedAmt, ...dist };
   }, [summary.candidates, specificAmountSelectedIds, specificAmountValueInput, specificAmountReasonInput, specificAmountMode]);
 
+  const specificAmountOriginComparison = useMemo(() => {
+    if (!isSpecificAmountHelperOpen || !isSpecificAmountCompareOpen) return null;
+    return BprService.compareSpecificAmountOrigins(summary.candidates, config, {
+      mode: specificAmountMode,
+      targetEmployeeIds: specificAmountSelectedIds,
+      totalAmount: specificAmountBuildPreview.parsedAmt,
+      sourceLayers: specificAmountSourceLayers,
+      reason: specificAmountReasonInput,
+    });
+  }, [
+    isSpecificAmountHelperOpen,
+    isSpecificAmountCompareOpen,
+    summary.candidates,
+    config,
+    specificAmountMode,
+    specificAmountSelectedIds,
+    specificAmountBuildPreview.parsedAmt,
+    specificAmountSourceLayers,
+    specificAmountReasonInput,
+  ]);
+
   const handleToggleSpecificAmountSourceLayer = (layer: BprCamada) => {
     setSpecificAmountOrigin('selected_layers');
     setSpecificAmountSourceLayers(prev => {
@@ -1664,7 +1686,13 @@ export function BprCockpitModal({
     });
   };
 
-  const handleApplySpecificAmountToCockpit = () => {
+  const handleApplySpecificAmountToCockpit = (
+    originOverride?: 'selected_layers' | 'extra_bonus' | 'total_pool'
+  ) => {
+    const resolvedOrigin = originOverride || specificAmountOrigin;
+    if (originOverride) {
+      setSpecificAmountOrigin(originOverride);
+    }
     const { parsedAmt, appliedIds, additionalAmountsPatch, additionalReasonsPatch } = specificAmountBuildPreview;
     if (parsedAmt <= 0 || specificAmountSelectedIds.length === 0) return;
 
@@ -1683,8 +1711,8 @@ export function BprCockpitModal({
         enabled: true,
         poolAmount: parsedAmt,
         distributionMode: 'equal',
-        fundingSource: specificAmountOrigin,
-        ...(specificAmountOrigin === 'selected_layers' ? { fundingSourceLayers: specificAmountSourceLayers } : {}),
+        fundingSource: resolvedOrigin,
+        ...(resolvedOrigin === 'selected_layers' ? { fundingSourceLayers: specificAmountSourceLayers } : {}),
         eligibilityPolicy: hasIneligibleOrExcluded ? 'include_all_as_exception' : 'follow_bpr_rules',
         applyPerformanceFactor: false,
         reducedFactorPct: 75,
@@ -1700,6 +1728,7 @@ export function BprCockpitModal({
         dedicatedGroups: [...(prev.dedicatedGroups || []), newGroup],
       }));
       setSpecificAmountSelectedIds([]);
+      setIsSpecificAmountCompareOpen(false);
       setIsSpecificAmountHelperOpen(false);
       return;
     }
@@ -1715,12 +1744,13 @@ export function BprCockpitModal({
         lockedValues: nextLocked,
         additionalAmounts: { ...(prev.additionalAmounts || {}), ...additionalAmountsPatch },
         additionalReasons: { ...(prev.additionalReasons || {}), ...additionalReasonsPatch },
-        additionalDeductionSource: specificAmountOrigin,
-        ...(specificAmountOrigin === 'selected_layers'
+        additionalDeductionSource: resolvedOrigin,
+        ...(resolvedOrigin === 'selected_layers'
           ? { additionalDeductionLayers: specificAmountSourceLayers }
           : {}),
       };
     });
+    setIsSpecificAmountCompareOpen(false);
     setIsSpecificAmountHelperOpen(false);
   };
 
@@ -3762,6 +3792,132 @@ export function BprCockpitModal({
                           </div>
                         )}
 
+                      {/* Botão Comparador Lado a Lado: E+T Proporcional vs Acréscimo Extra */}
+                      <button
+                        type="button"
+                        disabled={
+                          specificAmountBuildPreview.parsedAmt <= 0 ||
+                          specificAmountSelectedIds.length === 0 ||
+                          (specificAmountMode === 'additional' && specificAmountBuildPreview.appliedIds.length === 0)
+                        }
+                        onClick={() => setIsSpecificAmountCompareOpen(prev => !prev)}
+                        className={`w-full min-h-[40px] px-3 py-1.5 rounded-xl border text-[11px] font-black transition-all cursor-pointer disabled:opacity-40 flex items-center justify-center gap-1.5 ${
+                          isSpecificAmountCompareOpen
+                            ? 'bg-sky-700 text-white border-sky-800 shadow-xs'
+                            : 'bg-sky-50 hover:bg-sky-100 text-sky-900 border-sky-300'
+                        }`}
+                      >
+                        <Scale size={14} className="shrink-0" />
+                        <span>
+                          {isSpecificAmountCompareOpen
+                            ? `Ocultar Comparação (${specificAmountSourceLayers.join('+')} vs Acréscimo Extra)`
+                            : `Comparar ${specificAmountSourceLayers.join('+')} vs Acréscimo Extra`}
+                        </span>
+                      </button>
+
+                      {isSpecificAmountCompareOpen && specificAmountOriginComparison && (
+                        <div className="bg-slate-50 border border-sky-200 rounded-xl p-2.5 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] font-bold text-sky-950">
+                            <span>Simulação Antes de Aplicar ({specificAmountOriginComparison.appliedCount} fav. · {formatCurrency(specificAmountOriginComparison.perPersonAmount)}/fav.)</span>
+                            <span className="font-mono text-slate-600">Base: {formatCurrency(specificAmountOriginComparison.baselineTotalPool)}</span>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {/* Opção 1: Retirar Proporcional de E+T */}
+                            <div className="bg-white border border-blue-200 rounded-xl p-2.5 space-y-2">
+                              <div className="border-b border-slate-100 pb-1.5">
+                                <span className="text-[10px] font-black uppercase text-blue-800 block">
+                                  Proporcional ({specificAmountOriginComparison.sourceLayers.join(' + ')})
+                                </span>
+                                <div className="flex items-baseline justify-between gap-1 font-mono mt-0.5">
+                                  <strong className="text-xs font-black text-slate-900">
+                                    {formatCurrency(specificAmountOriginComparison.proportional.totalPoolAmount)}
+                                  </strong>
+                                  <span className="text-[10px] font-bold text-slate-600">
+                                    Orçamento mantido
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="space-y-1 text-[10.5px] font-mono">
+                                {(['E', 'T', 'O'] as BprCamada[]).map(lk => {
+                                  const layerSnap = specificAmountOriginComparison.proportional.layers[lk];
+                                  return (
+                                    <div key={lk} className="flex items-center justify-between gap-1">
+                                      <span className="font-sans font-bold text-slate-700">
+                                        {lk} ({formatSplitPct(layerSnap.allocatedPercentage)})
+                                      </span>
+                                      <div className="text-right">
+                                        <span className="font-bold text-slate-900">{formatCurrency(layerSnap.realDistributedAmount)}</span>
+                                        {Math.abs(layerSnap.deltaAmount) >= 0.01 && (
+                                          <span className={`ml-1 text-[9.5px] font-black ${layerSnap.deltaAmount > 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
+                                            ({layerSnap.deltaAmount > 0 ? '+' : '-'}{formatCurrency(Math.abs(layerSnap.deltaAmount))})
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleApplySpecificAmountToCockpit('selected_layers')}
+                                className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[10.5px] font-black uppercase tracking-wider cursor-pointer transition-all"
+                              >
+                                Aplicar {specificAmountOriginComparison.sourceLayers.join(' + ')}
+                              </button>
+                            </div>
+
+                            {/* Opção 2: Acréscimo Extra ao Total */}
+                            <div className="bg-white border border-emerald-200 rounded-xl p-2.5 space-y-2">
+                              <div className="border-b border-slate-100 pb-1.5">
+                                <span className="text-[10px] font-black uppercase text-emerald-800 block">
+                                  Acréscimo Extra (+ Total)
+                                </span>
+                                <div className="flex items-baseline justify-between gap-1 font-mono mt-0.5">
+                                  <strong className="text-xs font-black text-emerald-800">
+                                    {formatCurrency(specificAmountOriginComparison.extraBonus.totalPoolAmount)}
+                                  </strong>
+                                  <span className="text-[10px] font-black text-emerald-700">
+                                    +{formatCurrency(specificAmountOriginComparison.extraBonus.deltaTotalPool)}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="space-y-1 text-[10.5px] font-mono">
+                                {(['E', 'T', 'O'] as BprCamada[]).map(lk => {
+                                  const layerSnap = specificAmountOriginComparison.extraBonus.layers[lk];
+                                  return (
+                                    <div key={lk} className="flex items-center justify-between gap-1">
+                                      <span className="font-sans font-bold text-slate-700">
+                                        {lk} ({formatSplitPct(layerSnap.allocatedPercentage)})
+                                      </span>
+                                      <div className="text-right">
+                                        <span className="font-bold text-slate-900">{formatCurrency(layerSnap.realDistributedAmount)}</span>
+                                        {Math.abs(layerSnap.deltaAmount) >= 0.01 && (
+                                          <span className={`ml-1 text-[9.5px] font-black ${layerSnap.deltaAmount > 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
+                                            ({layerSnap.deltaAmount > 0 ? '+' : '-'}{formatCurrency(Math.abs(layerSnap.deltaAmount))})
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleApplySpecificAmountToCockpit('extra_bonus')}
+                                className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-black uppercase tracking-wider cursor-pointer transition-all"
+                              >
+                                Aplicar Acréscimo Extra
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
@@ -3770,7 +3926,7 @@ export function BprCockpitModal({
                             specificAmountSelectedIds.length === 0 ||
                             (specificAmountMode === 'additional' && specificAmountBuildPreview.appliedIds.length === 0)
                           }
-                          onClick={handleApplySpecificAmountToCockpit}
+                          onClick={() => handleApplySpecificAmountToCockpit()}
                           className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-40 text-white text-xs font-black uppercase tracking-wider shadow-xs transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-1.5"
                         >
                           <Check size={14} />

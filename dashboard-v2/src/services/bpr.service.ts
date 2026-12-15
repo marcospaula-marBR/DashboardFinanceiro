@@ -13,6 +13,8 @@ import {
   BprLockedValue,
   BprLayerSummary,
   BprLayerAdjustmentBadge,
+  BprOriginLayerSnapshot,
+  BprSpecificAmountOriginComparison,
   BprLayerRelativeWeight,
   BprTargetMultipleLayerProjection,
   BprTargetMultipleSimulation,
@@ -37,6 +39,27 @@ const BPR_DELETED_SCENARIOS_KEY = 'marbrasil_bpr_deleted_scenario_ids_v1';
 const GLOBAL_CONFIG_NAME = '__SYSTEM_GLOBAL_CONFIG__';
 const BPR_CLOUD_TIMEOUT_MS = 6000;
 const BPR_SCENARIO_CLOUD_TIMEOUT_MS = 15000;
+
+type MonthlyCostWithLegacyGlosa = MonthlyCost & {
+  glosa?: number;
+  desconto_glosa?: number;
+};
+
+type EmployeeWithBprCompat = Employee & {
+  employment_type?: string;
+  status_end_date?: string;
+  avatar_url?: string;
+  metadata?: Record<string, unknown> & {
+    bpr_monthly_scores?: Record<string, number>;
+  };
+};
+
+type GlobalBprMetadataRecord = Record<string, unknown> & {
+  bpr_preferences_by_profile?: Record<string, BprSimulatorPreferences>;
+  bpr_scenarios?: BprSavedScenario[];
+  bpr_runs?: BprSavedScenario[];
+  bpr_deleted_scenario_ids?: string[];
+};
 
 const ALL_CAMADAS: BprCamada[] = ['E', 'T', 'O'];
 
@@ -633,9 +656,10 @@ export class BprService {
           periodCostsByEmployeeId.set(mc.employee_id, [mc]);
         }
 
+        const mcLegacy = mc as MonthlyCostWithLegacyGlosa;
         const glosaVal = Number(mc.valor_glosa_base || 0) +
           Number(mc.valor_glosa_bonus || 0) +
-          Number((mc as any).glosa || (mc as any).desconto_glosa || 0);
+          Number(mcLegacy.glosa || mcLegacy.desconto_glosa || 0);
         if (glosaVal > 0) {
           const prev = glosaByEmployeeId.get(mc.employee_id) || { hasGlosa: false, details: [] };
           prev.hasGlosa = true;
@@ -666,14 +690,15 @@ export class BprService {
         }
       }
 
-      const rawLink = String(emp.linkType || (emp as any).employment_type || '').trim();
+      const empCompat = emp as EmployeeWithBprCompat;
+      const rawLink = String(emp.linkType || empCompat.employment_type || '').trim();
       const rawLinkUpper = rawLink.toUpperCase();
       const isEstagio = rawLink.toLowerCase().includes('estag') ||
         rawLink.toLowerCase().includes('estág') ||
         (emp.job_role || '').toLowerCase().includes('estag') ||
         (emp.job_role || '').toLowerCase().includes('estág') ||
-        ((emp as any).employment_type || '').toLowerCase().includes('estag') ||
-        ((emp as any).employment_type || '').toLowerCase().includes('estág');
+        (empCompat.employment_type || '').toLowerCase().includes('estag') ||
+        (empCompat.employment_type || '').toLowerCase().includes('estág');
       const isPj = !isEstagio && isPjContractProfile(emp);
       const isClt = !isPj && !isEstagio;
       const normalizedLinkType = isEstagio ? 'Estagiário' : (rawLink || (isPj ? 'PJ' : 'CLT'));
@@ -701,7 +726,7 @@ export class BprService {
       const startDate = this.parseBprDate(startDateStr, false);
 
       // Data real de desligamento (ignora status_end_date se colaborador estiver em férias)
-      const realResignationDateStr = emp.resignation_date || (statusNorm === 'ferias' ? undefined : (emp as any).status_end_date);
+      const realResignationDateStr = emp.resignation_date || (statusNorm === 'ferias' ? undefined : empCompat.status_end_date);
       const realResignationDate = this.parseBprDate(realResignationDateStr, true);
 
       // Admissão antes ou no início do ciclo
@@ -734,7 +759,7 @@ export class BprService {
       const glosaDetails = glosaInfo.details.length > 0 ? glosaInfo.details.join(', ') : undefined;
 
       // 3. Avaliação de Metas e Desempenho Mensal
-      const rawScores = emp.bpr_monthly_scores || (emp.metadata as any)?.bpr_monthly_scores;
+      const rawScores = emp.bpr_monthly_scores || empCompat.metadata?.bpr_monthly_scores;
       const cyclePerf = this.calculateCyclePerformance(rawScores, config.cycle, config.year);
 
       // 4. Avaliação de Elegibilidade Padrão & Exceções
@@ -832,7 +857,7 @@ export class BprService {
         startDate: startDateStr,
         resignationDate: realResignationDateStr,
         realResignationDate: realResignationDateStr,
-        photoUrl: emp.photo_url || emp.avatar || (emp as any).avatar_url,
+        photoUrl: emp.photo_url || emp.avatar || empCompat.avatar_url,
         monthlyAverageScore: cyclePerf.hasRecordedScores ? cyclePerf.averageScore : undefined,
         performanceFactor: cyclePerf.performanceFactor,
         performanceFactorLabel: cyclePerf.factorLabel,
@@ -2981,7 +3006,7 @@ export class BprService {
         };
       }
 
-      const existingMetadata = (data.metadata || {}) as Record<string, any>;
+      const existingMetadata = (data.metadata || {}) as GlobalBprMetadataRecord;
       const existingPrefsMap = (existingMetadata.bpr_preferences_by_profile || {}) as Record<string, BprSimulatorPreferences>;
       const remotePref: BprSimulatorPreferences = { ...pref, source: 'supabase' };
 
@@ -3068,24 +3093,33 @@ export class BprService {
       // Migração suave de histórico anterior se houver
       const legacyRuns = localStorage.getItem(BPR_RUNS_STORAGE_KEY);
       if (legacyRuns) {
-        const parsed = JSON.parse(legacyRuns);
+        const parsed = JSON.parse(legacyRuns) as unknown;
         return (Array.isArray(parsed) ? parsed : [])
-          .filter((r: any) => r && r.id && !deletedSet.has(r.id))
-          .map((r: any) => ({
+          .filter((r): r is Partial<BprSavedRun> & { id: string } =>
+            Boolean(r && typeof r === 'object' && 'id' in r && typeof (r as { id?: unknown }).id === 'string' && !deletedSet.has((r as { id: string }).id))
+          )
+          .map((r): BprSavedScenario => ({
             id: r.id,
             name: r.name || 'Cenário Salvo',
             studyDate: r.createdAt ? r.createdAt.slice(0, 10) : new Date().toISOString().slice(0, 10),
             criteriaDescription: 'Critérios padrão do ciclo',
             createdAt: r.createdAt || new Date().toISOString(),
-            config: r.config,
+            config: r.config || this.getDefaultConfig('ciclo_1', new Date().getFullYear()),
             summary: {
-              ...r.summary,
+              ...(r.summary || {
+                totalPoolAmount: 0,
+                totalDistributedAmount: 0,
+                totalEligible: 0,
+                amountPerE: 0,
+                amountPerT: 0,
+                amountPerO: 0,
+              }),
               residualAmount: 0,
-              totalCandidates: r.summary.totalEligible || 0,
+              totalCandidates: r.summary?.totalEligible || 0,
               totalIneligible: 0,
-              layers: {}
+              layers: (r.summary?.layers || {}) as Record<BprCamada, BprLayerSummary>,
             },
-            candidatesSnapshot: []
+            candidatesSnapshot: [],
           }));
       }
     } catch { }
@@ -3136,7 +3170,7 @@ export class BprService {
         return { scenarios: optimisticLocal, syncStatus: 'local_fallback' };
       }
 
-      const existingMetadata = (data.metadata || {}) as Record<string, any>;
+      const existingMetadata = (data.metadata || {}) as GlobalBprMetadataRecord;
       const remoteRaw: BprSavedScenario[] =
         (Array.isArray(existingMetadata.bpr_scenarios) && existingMetadata.bpr_scenarios.length > 0
           ? existingMetadata.bpr_scenarios
@@ -3208,7 +3242,7 @@ export class BprService {
         return { scenarios: localScenarios, syncStatus: 'local_fallback' };
       }
 
-      const existingMetadata = (data.metadata || {}) as Record<string, any>;
+      const existingMetadata = (data.metadata || {}) as GlobalBprMetadataRecord;
       const remoteDeleted: string[] = Array.isArray(existingMetadata.bpr_deleted_scenario_ids)
         ? existingMetadata.bpr_deleted_scenario_ids
         : [];
@@ -3258,7 +3292,7 @@ export class BprService {
         return { scenarios: localRemaining, syncStatus: 'local_fallback' };
       }
 
-      const existingMetadata = (data.metadata || {}) as Record<string, any>;
+      const existingMetadata = (data.metadata || {}) as GlobalBprMetadataRecord;
       const remoteDeleted: string[] = Array.isArray(existingMetadata.bpr_deleted_scenario_ids)
         ? existingMetadata.bpr_deleted_scenario_ids
         : [];
@@ -3395,11 +3429,11 @@ export class BprService {
   /**
    * Aliases para compatibilidade com BprSavedRun
    */
-  static async saveBprRunAsync(run: any): Promise<void> {
+  static async saveBprRunAsync(run: BprSavedScenario): Promise<void> {
     await this.saveScenarioAsync(run);
   }
 
-  static loadSavedRuns(): any[] {
+  static loadSavedRuns(): BprSavedScenario[] {
     return this.loadSavedScenarios();
   }
 
@@ -3865,6 +3899,168 @@ export class BprService {
       ignoredIds,
       perPersonAmount: Number((baseCents / 100).toFixed(2)),
       totalAllocated: allocatedSum,
+    };
+  }
+
+  /**
+   * Compara lado a lado, sem efeitos colaterais no estado atual, o impacto de aplicar um
+   * Montante Específico via abatimento proporcional nas camadas selecionadas (ex.: E + T)
+   * versus lançá-lo como Acréscimo Extra ao Total (extra_bonus).
+   */
+  static compareSpecificAmountOrigins(
+    baseCandidates: BprCandidateResult[],
+    currentConfig: BprRuleConfig,
+    params: {
+      mode: 'additional' | 'exclusive_group';
+      targetEmployeeIds: string[];
+      totalAmount: number;
+      sourceLayers?: BprCamada[];
+      reason?: string;
+    }
+  ): BprSpecificAmountOriginComparison | null {
+    const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
+    const round1 = (n: number): number => Math.round((n + Number.EPSILON) * 10) / 10;
+
+    const cleanLayersRaw = (params.sourceLayers || ['E', 'T']).filter(
+      (k): k is BprCamada => k === 'E' || k === 'T' || k === 'O'
+    );
+    const sourceLayers: BprCamada[] = ALL_CAMADAS.filter(k =>
+      (cleanLayersRaw.length > 0 ? cleanLayersRaw : ['E', 'T']).includes(k)
+    );
+
+    const dist = this.buildSpecificAmountAdditionalDistribution(
+      baseCandidates,
+      params.targetEmployeeIds,
+      params.totalAmount,
+      {
+        reason: params.reason,
+        includeIneligible: params.mode === 'exclusive_group',
+      }
+    );
+
+    if (dist.appliedIds.length === 0 || dist.totalAllocated <= 0) {
+      return null;
+    }
+
+    const baseline = this.recalculateSnapshotWithNewConfig(baseCandidates, currentConfig);
+    let propConfig: BprRuleConfig;
+    let extraConfig: BprRuleConfig;
+
+    if (params.mode === 'exclusive_group') {
+      const excludedSet = new Set(currentConfig.manuallyExcludedEmployeeIds || []);
+      const hasIneligibleOrExcluded = dist.appliedIds.some(id => {
+        const cand = baseCandidates.find(c => c.employeeId === id);
+        return !cand?.isEligible || excludedSet.has(id);
+      });
+      const reasonClean = String(params.reason || '').trim();
+      const baseGroup: BprDedicatedGroup = {
+        id: 'bpr-grp-compare-preview',
+        name: reasonClean ? reasonClean.slice(0, 60) : 'Estudo Montante Específico',
+        criteriaDescription: reasonClean,
+        enabled: true,
+        poolAmount: dist.totalAllocated,
+        distributionMode: 'equal',
+        fundingSource: 'selected_layers',
+        fundingSourceLayers: sourceLayers,
+        eligibilityPolicy: hasIneligibleOrExcluded ? 'include_all_as_exception' : 'follow_bpr_rules',
+        applyPerformanceFactor: false,
+        reducedFactorPct: 75,
+        redistributePerformanceResidual: true,
+        members: dist.appliedIds.map(id => ({ employeeId: id, percentage: 0, amount: 0 })),
+      };
+      const nextExcluded = (currentConfig.manuallyExcludedEmployeeIds || []).filter(
+        id => !dist.appliedIds.includes(id)
+      );
+      const existingGroups = currentConfig.dedicatedGroups || [];
+      propConfig = {
+        ...currentConfig,
+        allowDedicatedGroups: true,
+        manuallyExcludedEmployeeIds: nextExcluded,
+        dedicatedGroups: [...existingGroups, baseGroup],
+      };
+      extraConfig = {
+        ...currentConfig,
+        allowDedicatedGroups: true,
+        manuallyExcludedEmployeeIds: nextExcluded,
+        dedicatedGroups: [
+          ...existingGroups,
+          { ...baseGroup, fundingSource: 'extra_bonus', fundingSourceLayers: undefined },
+        ],
+      };
+    } else {
+      const nextLocked = { ...(currentConfig.lockedValues || {}) };
+      dist.appliedIds.forEach(id => {
+        delete nextLocked[id];
+      });
+      const mergedAmounts = { ...(currentConfig.additionalAmounts || {}), ...dist.additionalAmountsPatch };
+      const mergedReasons = { ...(currentConfig.additionalReasons || {}), ...dist.additionalReasonsPatch };
+      propConfig = {
+        ...currentConfig,
+        lockedValues: nextLocked,
+        additionalAmounts: mergedAmounts,
+        additionalReasons: mergedReasons,
+        additionalDeductionSource: 'selected_layers',
+        additionalDeductionLayers: sourceLayers,
+      };
+      extraConfig = {
+        ...currentConfig,
+        lockedValues: nextLocked,
+        additionalAmounts: mergedAmounts,
+        additionalReasons: mergedReasons,
+        additionalDeductionSource: 'extra_bonus',
+      };
+    }
+
+    const propSummary = this.recalculateSnapshotWithNewConfig(baseCandidates, propConfig);
+    const extraSummary = this.recalculateSnapshotWithNewConfig(baseCandidates, extraConfig);
+
+    const buildSnapshots = (
+      summ: BprCalculationSummary
+    ): Record<BprCamada, BprOriginLayerSnapshot> => {
+      const out = {} as Record<BprCamada, BprOriginLayerSnapshot>;
+      ALL_CAMADAS.forEach(k => {
+        const baseL = baseline.layers[k];
+        const curL = summ.layers[k];
+        const baseReal = round2(baseL.realDistributedAmount ?? baseL.totalLayerAmount ?? 0);
+        const curReal = round2(curL.realDistributedAmount ?? curL.totalLayerAmount ?? 0);
+        const basePct = Number(baseL.allocatedPercentage || 0);
+        const curPct = Number(curL.allocatedPercentage || 0);
+        out[k] = {
+          totalLayerAmount: round2(curL.totalLayerAmount || 0),
+          realDistributedAmount: curReal,
+          allocatedPercentage: curPct,
+          amountPerEligible: round2(curL.amountPerEligible || 0),
+          deltaAmount: round2(curReal - baseReal),
+          deltaPctPp: round1(curPct - basePct),
+        };
+      });
+      return out;
+    };
+
+    const basePool = round2(baseline.totalPoolAmount || 0);
+    const propPool = round2(propSummary.totalPoolAmount || 0);
+    const extraPool = round2(extraSummary.totalPoolAmount || 0);
+
+    return {
+      mode: params.mode,
+      requestedAmount: dist.totalAllocated,
+      appliedCount: dist.appliedIds.length,
+      perPersonAmount: dist.perPersonAmount,
+      sourceLayers,
+      baselineTotalDistributed: round2(baseline.totalDistributedAmount || 0),
+      baselineTotalPool: basePool,
+      proportional: {
+        totalPoolAmount: propPool,
+        totalDistributedAmount: round2(propSummary.totalDistributedAmount || 0),
+        deltaTotalPool: round2(propPool - basePool),
+        layers: buildSnapshots(propSummary),
+      },
+      extraBonus: {
+        totalPoolAmount: extraPool,
+        totalDistributedAmount: round2(extraSummary.totalDistributedAmount || 0),
+        deltaTotalPool: round2(extraPool - basePool),
+        layers: buildSnapshots(extraSummary),
+      },
     };
   }
 }
