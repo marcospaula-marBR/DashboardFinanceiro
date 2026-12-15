@@ -92,6 +92,7 @@ const {
   buildBatchProfilesZipArchive,
   exportBatchProfilesZip,
   resolveEffectiveLoanSummary,
+  summarizeLoanInstallments,
 } = svc;
 
 console.log('=== TESTES UNITÁRIOS: PEOPLE PDF PJ (RAZÃO SOCIAL, SEM FOTO, RESPONSÁVEL LEGAL) ===\n');
@@ -1063,7 +1064,193 @@ const createMockJsPdfRecorder = () => {
   );
 
   console.log('✓ 13. Quadro de Empréstimos Corporativos em Ficha Individual, Lote HTML e PDF Vetorial validado');
-  console.log('\nTodos os 13 blocos de teste People Profile PDF passaram com sucesso!');
+
+  // 14. Extrato Resumido Opcional de Parcelas do Empréstimo (pagas, em atraso, pendentes e postergadas)
+  const emptySummary = summarizeLoanInstallments([], new Date('2026-12-15T12:00:00Z'));
+  assert.strictEqual(emptySummary.totalCount, 0);
+  assert.strictEqual(emptySummary.nextDueDate, null);
+
+  const sampleInstallments = [
+    {
+      id: 'inst-1',
+      contract_id: 'ctr-1',
+      employee_id: 'clt-prev-1',
+      due_date: '2026-10-10',
+      paid_date: '2026-10-10',
+      amount: 1000,
+      status: 'PAGO',
+      contract_installments: 4,
+    },
+    {
+      id: 'inst-2',
+      contract_id: 'ctr-1',
+      employee_id: 'clt-prev-1',
+      due_date: '2026-11-10',
+      amount: 1000,
+      status: 'PENDENTE',
+      contract_installments: 4,
+    },
+    {
+      id: 'inst-3',
+      contract_id: 'ctr-1',
+      employee_id: 'clt-prev-1',
+      due_date: '2027-01-10',
+      amount: 1000,
+      status: 'PENDENTE',
+      contract_installments: 4,
+    },
+    {
+      id: 'inst-4',
+      contract_id: 'ctr-1',
+      employee_id: 'clt-prev-1',
+      due_date: '2026-12-10',
+      amount: 1000,
+      status: 'POSTERGADO',
+      postponed_to: '2027-02-10',
+      contract_installments: 4,
+    },
+    // Duplicata intencional para validar deduplicação por id
+    {
+      id: 'inst-1',
+      contract_id: 'ctr-1',
+      employee_id: 'clt-prev-1',
+      due_date: '2026-10-10',
+      paid_date: '2026-10-10',
+      amount: 1000,
+      status: 'PAGO',
+      contract_installments: 4,
+    },
+  ];
+
+  const instSummary = summarizeLoanInstallments(sampleInstallments, new Date('2026-12-15T12:00:00Z'));
+  assert.strictEqual(instSummary.totalCount, 4, 'Deve deduplicar parcelas por id');
+  assert.strictEqual(instSummary.paidCount, 1);
+  assert.strictEqual(instSummary.paidAmount, 1000);
+  assert.strictEqual(instSummary.pendingCount, 2);
+  assert.strictEqual(instSummary.pendingAmount, 2000);
+  assert.strictEqual(instSummary.overdueCount, 1, 'Parcela de 2026-11-10 antes de 2026-12-15 deve contar Em Atraso');
+  assert.strictEqual(instSummary.postponedCount, 1);
+  assert.strictEqual(instSummary.nextDueDate, '2026-11-10');
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(instSummary.items.map((x) => [x.installmentLabel, x.statusLabel]))),
+    [
+      ['1/4', 'Pago'],
+      ['2/4', 'Em Atraso'],
+      ['3/4', 'Postergado'],
+      ['4/4', 'Pendente'],
+    ]
+  );
+
+  const singleWithInstallmentsHtml = buildSingleProfileFullPdfHtml({
+    profile: { ...samplePjMei, totalTaken: 4000, totalReceived: 1000, balance: 3000 },
+    history: [],
+    sortedCosts: [],
+    costTotals: null,
+    loanSummary: { totalTaken: 4000, totalReceived: 1000, balance: 3000 },
+    loanInstallments: sampleInstallments,
+    previousProfile: null,
+    isUnifiedExport: true,
+    remBrutoLabel: 'Valor Contrato',
+    options: {
+      includePersonal: true,
+      includeContractual: false,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: false,
+      includeTrajectory: false,
+      includeCostsHistory: false,
+      includeCostsChart: false,
+      includeLoans: true,
+      includeLoanInstallments: true,
+    },
+    companyLogoUrl: null,
+    generatedAt: new Date('2026-12-15T12:00:00Z'),
+  });
+  assert(singleWithInstallmentsHtml.includes('Extrato Resumido de Parcelas (4 Parcelas)'));
+  assert(singleWithInstallmentsHtml.includes('10/10/2026') && singleWithInstallmentsHtml.includes('Adi. 10/02/2027'));
+  assert(singleWithInstallmentsHtml.includes('Em Atraso') && singleWithInstallmentsHtml.includes('Pago'));
+  assert(!/violet|purple|#7c3aed|#8b5cf6/i.test(singleWithInstallmentsHtml), 'Extrato de parcelas sem cores violeta/roxo');
+
+  const singleWithoutInstallmentsHtml = buildSingleProfileFullPdfHtml({
+    profile: { ...samplePjMei, totalTaken: 4000, totalReceived: 1000, balance: 3000 },
+    history: [],
+    sortedCosts: [],
+    costTotals: null,
+    loanSummary: { totalTaken: 4000, totalReceived: 1000, balance: 3000 },
+    loanInstallments: sampleInstallments,
+    previousProfile: null,
+    isUnifiedExport: true,
+    remBrutoLabel: 'Valor Contrato',
+    options: {
+      includePersonal: true,
+      includeContractual: false,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: false,
+      includeTrajectory: false,
+      includeCostsHistory: false,
+      includeCostsChart: false,
+      includeLoans: true,
+      includeLoanInstallments: false,
+    },
+    companyLogoUrl: null,
+  });
+  assert(singleWithoutInstallmentsHtml.includes('Resumo do Empréstimo Corporativo (Posição Financeira)'));
+  assert(!singleWithoutInstallmentsHtml.includes('Extrato Resumido de Parcelas'));
+
+  const batchWithInstallmentsHtml = buildBatchProfilesFullPdfHtml({
+    employees: [samplePjWithPrev],
+    allEmployees: [prevWithLoan, samplePjWithPrev],
+    allMonthlyCosts: costsWithMilestones,
+    loanInstallmentsByEmployeeId: { 'clt-prev-1': sampleInstallments },
+    options: {
+      includePersonal: true,
+      includeContractual: false,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: false,
+      includeTrajectory: false,
+      includeCostsHistory: true,
+      includeCostsChart: false,
+      includeLoans: true,
+      includeLoanInstallments: true,
+    },
+    getCompanyLogoUrl: () => '',
+    generatedAt: new Date('2026-12-15T12:00:00Z'),
+  });
+  assert(
+    batchWithInstallmentsHtml.includes('Extrato Resumido de Parcelas (4 Parcelas)'),
+    'Lote HTML deve mesclar parcelas do vínculo anterior unificado'
+  );
+
+  const instVectorDoc = new rec.TrackedMockJsPdf({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  renderProfilesVectorPdf(instVectorDoc, rec.mockAutoTable, {
+    employees: [samplePjWithPrev],
+    allEmployees: [prevWithLoan, samplePjWithPrev],
+    allMonthlyCosts: costsWithMilestones,
+    loanInstallmentsByEmployeeId: { 'clt-prev-1': sampleInstallments },
+    options: {
+      includePersonal: true,
+      includeContractual: false,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: false,
+      includeTrajectory: false,
+      includeCostsHistory: true,
+      includeCostsChart: false,
+      includeLoans: true,
+      includeLoanInstallments: true,
+    },
+    getCompanyLogoUrl: () => '',
+    generatedAt: new Date('2026-12-15T12:00:00Z'),
+  });
+  assert(
+    instVectorDoc.texts.includes('EXTRATO RESUMIDO DE PARCELAS DO EMPRÉSTIMO'),
+    'PDF vetorial deve incluir tabela de extrato de parcelas quando habilitado'
+  );
+
+  console.log('✓ 14. Extrato resumido opcional de parcelas do empréstimo (individual, lote e vetorial) validado');
+  console.log('\nTodos os 14 blocos de teste People Profile PDF passaram com sucesso!');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

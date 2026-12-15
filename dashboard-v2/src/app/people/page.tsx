@@ -29,6 +29,7 @@ import { normalizeSearchText } from "@/lib/text-search";
 import { useDataMode } from "@/contexts/DataModeContext";
 import { VersionBadge } from "@/components/layout/VersionBadge";
 import { LoansService, formatCurrency } from "@/services/loans.service";
+import { PaymentsService, type EmployeeLoanInstallmentItem } from "@/services/payments.service";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Loader2, AlertCircle, Users, Eye, EyeOff, Search, Filter, X, 
@@ -139,6 +140,7 @@ export default function PeoplePage() {
   const [exportTargetBonds, setExportTargetBonds] = useState<EmploymentContract[]>([]);
   const [exportTargetPrevProfile, setExportTargetPrevProfile] = useState<Partial<Employee> | null>(null);
   const [exportTargetLoanSummary, setExportTargetLoanSummary] = useState<{ totalTaken: number; totalReceived: number; balance: number } | null>(null);
+  const [exportTargetLoanInstallments, setExportTargetLoanInstallments] = useState<EmployeeLoanInstallmentItem[]>([]);
   const [isDiannaBatchModalOpen, setIsDiannaBatchModalOpen] = useState(false);
   const [isClearCostHistoryModalOpen, setIsClearCostHistoryModalOpen] = useState(false);
   const [isCltImportModalOpen, setIsCltImportModalOpen] = useState(false);
@@ -1002,6 +1004,7 @@ export default function PeoplePage() {
     setExportTargetHistory([]);
     setExportTargetBonds([]);
     setExportTargetPrevProfile(null);
+    setExportTargetLoanInstallments([]);
     setExportTargetLoanSummary(
       ownTaken > 0 || ownReceived > 0 || ownBalance > 0
         ? { totalTaken: ownTaken, totalReceived: ownReceived, balance: ownBalance }
@@ -1052,6 +1055,14 @@ export default function PeoplePage() {
             ? { totalTaken: combinedTaken, totalReceived: combinedReceived, balance: combinedBalance }
             : null
         );
+        try {
+          const targetIds = prevId ? [emp.id, prevId] : [emp.id];
+          const instByEmp = await PaymentsService.getInstallmentsByEmployeesBatch(targetIds, isTestMode);
+          const flatInst = targetIds.flatMap(tid => instByEmp[tid] || []);
+          setExportTargetLoanInstallments(flatInst);
+        } catch {
+          setExportTargetLoanInstallments([]);
+        }
       }
       if (hist) setExportTargetHistory(hist);
       if (bds) setExportTargetBonds(bds);
@@ -3111,11 +3122,13 @@ export default function PeoplePage() {
             setExportTargetBonds([]);
             setExportTargetPrevProfile(null);
             setExportTargetLoanSummary(null);
+            setExportTargetLoanInstallments([]);
           }}
           profile={exportTargetEmp}
           history={exportTargetHistory}
           bonds={exportTargetBonds}
           loanSummary={exportTargetLoanSummary}
+          loanInstallments={exportTargetLoanInstallments}
           costs={
             exportTargetPrevProfile?.id && exportTargetPrevProfile.id !== exportTargetEmp.id
               ? [

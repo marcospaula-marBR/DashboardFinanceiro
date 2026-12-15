@@ -34,6 +34,45 @@ export interface ProfilePdfLoanSummary {
   balance: number;
 }
 
+export interface ProfilePdfLoanInstallment {
+  id: string;
+  contract_id: string;
+  employee_id?: string;
+  due_date: string;
+  paid_date?: string | null;
+  month_cycle?: string | null;
+  amount: number;
+  status: string;
+  postponed_to?: string | null;
+  contract_notes?: string | null;
+  contract_request_date?: string | null;
+  contract_amount?: number | null;
+  contract_installments?: number | null;
+}
+
+export interface SummarizedLoanInstallmentItem extends ProfilePdfLoanInstallment {
+  installmentNumber: number;
+  contractTotalInstallments: number;
+  installmentLabel: string;
+  isOverdue: boolean;
+  statusLabel: string;
+}
+
+export interface LoanInstallmentsStatementSummary {
+  totalCount: number;
+  paidCount: number;
+  paidAmount: number;
+  pendingCount: number;
+  pendingAmount: number;
+  overdueCount: number;
+  overdueAmount: number;
+  postponedCount: number;
+  postponedAmount: number;
+  nextDueDate: string | null;
+  nextDueAmount: number;
+  items: SummarizedLoanInstallmentItem[];
+}
+
 export interface ProfilePdfCostTotals {
   fixed: number;
   bonus: number;
@@ -109,6 +148,7 @@ export interface ProfileFullPdfOptions {
   includeCostsHistory: boolean;
   includeCostsChart: boolean;
   includeLoans?: boolean;
+  includeLoanInstallments?: boolean;
 }
 
 export interface ProfileFullPdfParams {
@@ -117,6 +157,7 @@ export interface ProfileFullPdfParams {
   sortedCosts: MonthlyCost[];
   costTotals: ProfilePdfCostTotals | null;
   loanSummary: ProfilePdfLoanSummary | null;
+  loanInstallments?: ProfilePdfLoanInstallment[];
   previousProfile?: Partial<Employee> | null;
   isUnifiedExport: boolean;
   previousTenureLabel?: string | null;
@@ -138,6 +179,7 @@ export interface BatchProfilePdfOptions {
   includeTrajectory?: boolean;
   includeCostsChart?: boolean;
   includeLoans?: boolean;
+  includeLoanInstallments?: boolean;
 }
 
 export interface BatchProfilesFullPdfParams {
@@ -147,6 +189,7 @@ export interface BatchProfilesFullPdfParams {
   getCompanyLogoUrl: (company?: string) => string;
   historyByEmployeeId?: Record<string, ProfilePdfHistoryItem[]>;
   loanSummaryByEmployeeId?: Record<string, ProfilePdfLoanSummary>;
+  loanInstallmentsByEmployeeId?: Record<string, ProfilePdfLoanInstallment[]>;
   allEmployees?: Partial<Employee>[];
   generatedAt?: Date;
 }
@@ -704,6 +747,192 @@ function buildLoanSummaryCardHtml(loan: ProfilePdfLoanSummary | null): string {
   `;
 }
 
+/**
+ * Resume e ordena cronologicamente parcelas de empréstimo por contrato para exibição executiva.
+ */
+export function summarizeLoanInstallments(
+  installments: ProfilePdfLoanInstallment[] | null | undefined,
+  referenceDate?: Date
+): LoanInstallmentsStatementSummary {
+  const safeList = Array.isArray(installments) ? installments : [];
+  const dedupedMap = new Map<string, ProfilePdfLoanInstallment>();
+  for (const item of safeList) {
+    if (!item) continue;
+    const key = item.id || `${item.contract_id || ''}|${item.due_date || ''}|${item.amount || 0}`;
+    if (!dedupedMap.has(key)) {
+      dedupedMap.set(key, item);
+    }
+  }
+
+  const sorted = Array.from(dedupedMap.values()).sort((a, b) => {
+    const cmpDate = String(a.due_date || '').localeCompare(String(b.due_date || ''));
+    if (cmpDate !== 0) return cmpDate;
+    const cmpContract = String(a.contract_id || '').localeCompare(String(b.contract_id || ''));
+    if (cmpContract !== 0) return cmpContract;
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+
+  const groupedByContract = new Map<string, ProfilePdfLoanInstallment[]>();
+  for (const item of sorted) {
+    const cKey = item.contract_id || '__default__';
+    const arr = groupedByContract.get(cKey) || [];
+    arr.push(item);
+    groupedByContract.set(cKey, arr);
+  }
+
+  const contractCounters = new Map<string, number>();
+  const ref = referenceDate || new Date();
+  const todayIso = `${ref.getFullYear()}-${String(ref.getMonth() + 1).padStart(2, '0')}-${String(ref.getDate()).padStart(2, '0')}`;
+
+  let paidCount = 0;
+  let paidAmount = 0;
+  let pendingCount = 0;
+  let pendingAmount = 0;
+  let overdueCount = 0;
+  let overdueAmount = 0;
+  let postponedCount = 0;
+  let postponedAmount = 0;
+  let nextDueDate: string | null = null;
+  let nextDueAmount = 0;
+
+  const items: SummarizedLoanInstallmentItem[] = sorted.map((item) => {
+    const cKey = item.contract_id || '__default__';
+    const nextNum = (contractCounters.get(cKey) || 0) + 1;
+    contractCounters.set(cKey, nextNum);
+
+    const groupLen = groupedByContract.get(cKey)?.length || 1;
+    const declaredTotal = Number(item.contract_installments || 0);
+    const totalInContract = declaredTotal >= groupLen ? declaredTotal : groupLen;
+    const installmentLabel = `${nextNum}/${totalInContract}`;
+
+    const rawAmount = Number(item.amount || 0);
+    const amount = Number.isFinite(rawAmount) ? rawAmount : 0;
+    const st = String(item.status || 'PENDENTE').trim().toUpperCase();
+    const dueIso = String(item.due_date || '').slice(0, 10);
+    const isOverdue = st === 'PENDENTE' && Boolean(dueIso) && dueIso < todayIso;
+
+    let statusLabel = 'Pendente';
+    if (st === 'PAGO') {
+      statusLabel = 'Pago';
+      paidCount += 1;
+      paidAmount += amount;
+    } else if (st === 'POSTERGADO') {
+      statusLabel = 'Postergado';
+      postponedCount += 1;
+      postponedAmount += amount;
+    } else {
+      pendingCount += 1;
+      pendingAmount += amount;
+      if (isOverdue) {
+        statusLabel = 'Em Atraso';
+        overdueCount += 1;
+        overdueAmount += amount;
+      }
+      if (!nextDueDate && dueIso) {
+        nextDueDate = dueIso;
+        nextDueAmount = amount;
+      }
+    }
+
+    return {
+      ...item,
+      amount,
+      installmentNumber: nextNum,
+      contractTotalInstallments: totalInContract,
+      installmentLabel,
+      isOverdue,
+      statusLabel,
+    };
+  });
+
+  return {
+    totalCount: items.length,
+    paidCount,
+    paidAmount,
+    pendingCount,
+    pendingAmount,
+    overdueCount,
+    overdueAmount,
+    postponedCount,
+    postponedAmount,
+    nextDueDate,
+    nextDueAmount,
+    items,
+  };
+}
+
+function buildLoanInstallmentsStatementHtml(
+  installments: ProfilePdfLoanInstallment[] | null | undefined,
+  referenceDate?: Date
+): string {
+  const summary = summarizeLoanInstallments(installments, referenceDate);
+  if (summary.items.length === 0) return '';
+
+  const rowsHtml = summary.items
+    .map((item) => {
+      const badgeStyle =
+        item.statusLabel === 'Pago'
+          ? 'background: #dcfce7; color: #166534; border: 1px solid #86efac;'
+          : item.statusLabel === 'Em Atraso'
+            ? 'background: #ffe4e6; color: #be123c; border: 1px solid #fda4af;'
+            : item.statusLabel === 'Postergado'
+              ? 'background: #fef3c7; color: #92400e; border: 1px solid #fde68a;'
+              : 'background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd;';
+
+      const paidCol =
+        item.statusLabel === 'Pago'
+          ? formatDateBr(item.paid_date || item.due_date)
+          : item.statusLabel === 'Postergado' && item.postponed_to
+            ? `Adi. ${formatDateBr(item.postponed_to)}`
+            : '-';
+
+      return `
+        <tr>
+          <td><strong>${escapeHtml(item.installmentLabel)}</strong></td>
+          <td>${escapeHtml(formatDateBr(item.due_date))}</td>
+          <td>${escapeHtml(paidCol)}</td>
+          <td style="text-align: right; font-weight: 700;">${formatCurrencyBrl(item.amount)}</td>
+          <td style="text-align: center;">
+            <span style="display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 9px; font-weight: 800; text-transform: uppercase; ${badgeStyle}">
+              ${escapeHtml(item.statusLabel)}
+            </span>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  return `
+    <div style="margin-top: 10px; margin-bottom: 16px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; background: #ffffff; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
+      <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;">
+        <div style="font-size: 10.5px; font-weight: 800; text-transform: uppercase; color: #0f172a; letter-spacing: 0.4px;">
+          Extrato Resumido de Parcelas (${summary.totalCount} Parcela${summary.totalCount === 1 ? '' : 's'})
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 6px; font-size: 9.5px; font-weight: 700;">
+          <span style="background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; padding: 2px 8px; border-radius: 999px;">Pagas: ${summary.paidCount} (${formatCurrencyBrl(summary.paidAmount)})</span>
+          <span style="background: #fffbeb; color: #92400e; border: 1px solid #fde68a; padding: 2px 8px; border-radius: 999px;">Pendentes: ${summary.pendingCount} (${formatCurrencyBrl(summary.pendingAmount)})</span>
+          ${summary.overdueCount > 0 ? `<span style="background: #ffe4e6; color: #be123c; border: 1px solid #fda4af; padding: 2px 8px; border-radius: 999px;">Em Atraso: ${summary.overdueCount}</span>` : ''}
+          ${summary.nextDueDate ? `<span style="background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; padding: 2px 8px; border-radius: 999px;">Próx. Venc.: ${escapeHtml(formatDateBr(summary.nextDueDate))}</span>` : ''}
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Parcela</th>
+            <th>Vencimento</th>
+            <th>Data Pgto / Obs.</th>
+            <th style="text-align: right;">Valor Parcela</th>
+            <th style="text-align: center;">Situação</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
 export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): string {
   const { profile, sortedCosts, costTotals, includeCostsChart, history = [], companyLogoUrl, generatedAt } = params;
   const identity = resolveProfilePdfIdentity(profile);
@@ -933,6 +1162,7 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
     sortedCosts,
     costTotals,
     loanSummary,
+    loanInstallments = [],
     previousProfile,
     isUnifiedExport,
     previousTenureLabel,
@@ -1247,6 +1477,11 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
       ? resolveEffectiveLoanSummary(profile, loanSummary, previousProfile, isUnifiedExport)
       : null;
 
+  const effectiveInstallmentsHtml =
+    options.includeLoans !== false && options.includeLoanInstallments === true
+      ? buildLoanInstallmentsStatementHtml(loanInstallments, now)
+      : '';
+
   if (options.includeCostsHistory && sortedCosts.length > 0) {
     const avgMonthlyCost = costTotals && sortedCosts.length > 0 ? costTotals.realCost / sortedCosts.length : 0;
 
@@ -1300,7 +1535,8 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
             </div>
           </div>
           ${buildLoanSummaryCardHtml(effectiveLoan)}
-        ` : buildLoanSummaryCardHtml(effectiveLoan)}
+          ${effectiveInstallmentsHtml}
+        ` : `${buildLoanSummaryCardHtml(effectiveLoan)}${effectiveInstallmentsHtml}`}
 
         ${options.includeCostsChart && sortedCosts.length > 0 ? `
           <div style="margin-top: 15px; margin-bottom: 16px; background: #ffffff; border: 1px solid #cbd5e1; padding: 14px; border-radius: 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
@@ -1370,11 +1606,12 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
         </table>
       </div>
     `;
-  } else if (effectiveLoan) {
+  } else if (effectiveLoan || effectiveInstallmentsHtml) {
     html += `
       <div class="section">
         <div class="section-title">Empréstimos Corporativos (Posição Financeira)</div>
         ${buildLoanSummaryCardHtml(effectiveLoan)}
+        ${effectiveInstallmentsHtml}
       </div>
     `;
   }
@@ -1400,8 +1637,20 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
     getCompanyLogoUrl,
     historyByEmployeeId = {},
     loanSummaryByEmployeeId = {},
+    loanInstallmentsByEmployeeId = {},
     allEmployees = [],
+    generatedAt,
   } = params;
+  const now = generatedAt || new Date();
+
+  const mergeEmployeeInstallments = (profile: Partial<Employee>, previousProfile: Partial<Employee> | null) => {
+    const currentList = profile.id ? loanInstallmentsByEmployeeId[profile.id] || [] : [];
+    const prevList =
+      profile.is_unified_history !== false && previousProfile?.id && previousProfile.id !== profile.id
+        ? loanInstallmentsByEmployeeId[previousProfile.id] || []
+        : [];
+    return [...currentList, ...prevList];
+  };
 
   const employeeLookup = new Map<string, Partial<Employee>>();
   for (const emp of [...allEmployees, ...employees]) {
@@ -1700,6 +1949,11 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
           )
         : null;
 
+    const batchInstallmentsHtml =
+      options.includeLoans !== false && options.includeLoanInstallments === true
+        ? buildLoanInstallmentsStatementHtml(mergeEmployeeInstallments(profile, previousProfile), now)
+        : '';
+
     if (options.includeCostsHistory && costTotals) {
       const sortedCosts = [...empCosts].sort((a, b) => a.competencia.localeCompare(b.competencia));
       batchHtml += `
@@ -1716,6 +1970,7 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
             </div>
           </div>
           ${buildLoanSummaryCardHtml(effectiveLoan)}
+          ${batchInstallmentsHtml}
           ${options.includeCostsChart && sortedCosts.length > 0 ? `
             <div style="margin-top: 10px; margin-bottom: 12px; background: #ffffff; border: 1px solid #cbd5e1; padding: 10px; border-radius: 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
               <div style="font-size: 9.5px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 8px;">
@@ -1771,11 +2026,12 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
           </table>
         </div>
       `;
-    } else if (effectiveLoan) {
+    } else if (effectiveLoan || batchInstallmentsHtml) {
       batchHtml += `
         <div class="section">
           <div class="section-title">Empréstimos Corporativos (Posição Financeira)</div>
           ${buildLoanSummaryCardHtml(effectiveLoan)}
+          ${batchInstallmentsHtml}
         </div>
       `;
     }
@@ -2254,6 +2510,7 @@ export function renderProfilesVectorPdf(
     options,
     historyByEmployeeId = {},
     loanSummaryByEmployeeId = {},
+    loanInstallmentsByEmployeeId = {},
     allEmployees = [],
     generatedAt,
   } = params;
@@ -2542,6 +2799,41 @@ export function renderProfilesVectorPdf(
         ],
         ['Total Tomado', 'Total Pago', 'Saldo Devedor', 'Situação']
       );
+    }
+
+    if (options.includeLoans !== false && options.includeLoanInstallments === true) {
+      const currentInstallments = profile.id ? loanInstallmentsByEmployeeId[profile.id] || [] : [];
+      const prevInstallments =
+        profile.is_unified_history !== false && previousProfile?.id && previousProfile.id !== profile.id
+          ? loanInstallmentsByEmployeeId[previousProfile.id] || []
+          : [];
+      const instSummary = summarizeLoanInstallments([...currentInstallments, ...prevInstallments], now);
+
+      if (instSummary.items.length > 0) {
+        const instRows = instSummary.items.map((item) => [
+          item.installmentLabel,
+          formatDateBr(item.due_date),
+          item.statusLabel === 'Pago'
+            ? formatDateBr(item.paid_date || item.due_date)
+            : item.statusLabel === 'Postergado' && item.postponed_to
+              ? `Adi. ${formatDateBr(item.postponed_to)}`
+              : '-',
+          formatCurrencyBrl(item.amount),
+          item.statusLabel,
+        ]);
+        instRows.push([
+          `TOTAL (${instSummary.totalCount})`,
+          `Pagas: ${instSummary.paidCount}`,
+          formatCurrencyBrl(instSummary.paidAmount),
+          formatCurrencyBrl(instSummary.pendingAmount + instSummary.postponedAmount),
+          `Pend.: ${instSummary.pendingCount + instSummary.postponedCount}`,
+        ]);
+        pushSectionTable(
+          'EXTRATO RESUMIDO DE PARCELAS DO EMPRÉSTIMO',
+          instRows,
+          ['Parcela', 'Vencimento', 'Data Pgto', 'Valor', 'Situação']
+        );
+      }
     }
   });
 

@@ -20,6 +20,22 @@ export interface PaymentBatchRequest {
   postponed_date?: string;
 }
 
+export interface EmployeeLoanInstallmentItem {
+  id: string;
+  contract_id: string;
+  employee_id: string;
+  due_date: string;
+  paid_date?: string | null;
+  month_cycle?: string | null;
+  amount: number;
+  status: 'PENDENTE' | 'PAGO' | 'POSTERGADO' | string;
+  postponed_to?: string | null;
+  contract_notes?: string | null;
+  contract_request_date?: string | null;
+  contract_amount?: number | null;
+  contract_installments?: number | null;
+}
+
 function addMonths(dateStr: string, months: number): string {
   const [year, month, day] = dateStr.split('-').map(Number);
   const date = new Date(year, month - 1 + months, day, 12, 0, 0);
@@ -316,13 +332,13 @@ export class PaymentsService {
     // Prioriza o nome do funcionário dono do contrato (employee_loans), com fallback para o da parcela
     return filteredPayments.map(item => {
       const loanInfo = loanMap.get(item.contract_id);
-      const employeeName = loanInfo?.employeeName || (item as any).employee?.full_name || 'Desconhecido';
+      const itemWithEmployee = item as LoanPayment & { employee?: { full_name?: string } };
+      const employeeName = loanInfo?.employeeName || itemWithEmployee.employee?.full_name || 'Desconhecido';
       return {
         ...item,
         contracts: {
           employee_name: employeeName,
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          operation_number: (item as any).contract_id?.slice(0, 8) || '---'
+          operation_number: item.contract_id?.slice(0, 8) || '---'
         }
       };
     }) as LoanPayment[];
@@ -406,5 +422,102 @@ export class PaymentsService {
     });
 
     return stats;
+  }
+
+  /**
+   * Busca e agrupa todas as parcelas de empréstimos (pagas, pendentes e postergadas) para um conjunto de colaboradores.
+   */
+  static async getInstallmentsByEmployeesBatch(
+    employeeIds: string[],
+    isTestMode?: boolean
+  ): Promise<Record<string, EmployeeLoanInstallmentItem[]>> {
+    const uniqueIds = Array.from(new Set((employeeIds || []).filter(Boolean)));
+    if (uniqueIds.length === 0) return {};
+
+    const loansTable = isTestMode ? 'employee_loans_test' : 'employee_loans';
+    const paymentsTable = isTestMode ? 'loan_payments_test' : 'loan_payments';
+
+    const { data: contractsData, error: contractsErr } = await supabase
+      .from(loansTable)
+      .select('id, employee_id, amount, installments, request_date, notes')
+      .in('employee_id', uniqueIds);
+
+    if (contractsErr) {
+      if (isTestMode && contractsErr.code === '42P01') return {};
+      console.error('Erro ao buscar contratos de empréstimo em lote:', contractsErr);
+      throw new Error('Falha ao carregar contratos de empréstimo');
+    }
+
+    const contractMap = new Map<
+      string,
+      {
+        id: string;
+        employee_id: string;
+        amount?: number | null;
+        installments?: number | null;
+        request_date?: string | null;
+        notes?: string | null;
+      }
+    >();
+
+    for (const c of contractsData || []) {
+      if (c?.id) contractMap.set(c.id, c);
+    }
+
+    const contractIds = Array.from(contractMap.keys());
+    const [byEmpRes, byContractRes] = await Promise.all([
+      supabase.from(paymentsTable).select('*').in('employee_id', uniqueIds),
+      contractIds.length > 0
+        ? supabase.from(paymentsTable).select('*').in('contract_id', contractIds)
+        : Promise.resolve({ data: [] as LoanPayment[], error: null }),
+    ]);
+
+    if (byEmpRes.error) {
+      if (isTestMode && byEmpRes.error.code === '42P01') return {};
+      console.error('Erro ao buscar parcelas por colaborador:', byEmpRes.error);
+      throw new Error('Falha ao carregar parcelas de empréstimo');
+    }
+    if (byContractRes.error) {
+      if (isTestMode && byContractRes.error.code === '42P01') return {};
+      console.error('Erro ao buscar parcelas por contrato:', byContractRes.error);
+      throw new Error('Falha ao carregar parcelas de empréstimo');
+    }
+
+    const mergedById = new Map<string, LoanPayment>();
+    for (const row of [...(byEmpRes.data || []), ...(byContractRes.data || [])]) {
+      if (row?.id && !mergedById.has(row.id)) {
+        mergedById.set(row.id, row);
+      }
+    }
+
+    const grouped: Record<string, EmployeeLoanInstallmentItem[]> = {};
+    for (const payment of mergedById.values()) {
+      const contract = contractMap.get(payment.contract_id);
+      const ownerId = contract?.employee_id || payment.employee_id;
+      if (!ownerId || !uniqueIds.includes(ownerId)) continue;
+
+      if (!grouped[ownerId]) grouped[ownerId] = [];
+      grouped[ownerId].push({
+        id: payment.id,
+        contract_id: payment.contract_id,
+        employee_id: ownerId,
+        due_date: payment.due_date,
+        paid_date: payment.paid_date ?? null,
+        month_cycle: payment.month_cycle ?? null,
+        amount: Number(payment.amount || 0),
+        status: payment.status,
+        postponed_to: payment.postponed_to ?? null,
+        contract_notes: contract?.notes ?? null,
+        contract_request_date: contract?.request_date ?? null,
+        contract_amount: contract?.amount != null ? Number(contract.amount) : null,
+        contract_installments: contract?.installments != null ? Number(contract.installments) : null,
+      });
+    }
+
+    for (const key of Object.keys(grouped)) {
+      grouped[key].sort((a, b) => String(a.due_date || '').localeCompare(String(b.due_date || '')));
+    }
+
+    return grouped;
   }
 }

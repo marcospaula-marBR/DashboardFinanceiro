@@ -16,6 +16,7 @@ import {
 } from "@/services/people-history-milestones.service";
 import { EmploymentBondTimeline } from "./EmploymentBondTimeline";
 import { LoansService, formatCurrency } from "@/services/loans.service";
+import { PaymentsService, type EmployeeLoanInstallmentItem } from "@/services/payments.service";
 import { useDataMode } from "@/contexts/DataModeContext";
 import { isExternalEntity, formatCompanyTime, calculateCombinedCompanyTime, RELATIONSHIP_NATURE_LABELS } from "./PeopleBadges";
 import { ProfileExportModal } from "./ProfileExportModal";
@@ -131,6 +132,7 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
   const [costs, setCosts] = useState<MonthlyCost[]>([]);
   const [auditIssues, setAuditIssues] = useState<AuditIssue[]>([]);
   const [loanSummary, setLoanSummary] = useState<{ totalTaken: number; totalReceived: number; balance: number } | null>(null);
+  const [loanInstallments, setLoanInstallments] = useState<EmployeeLoanInstallmentItem[]>([]);
   const [bprYear, setBprYear] = useState<number>(new Date().getFullYear());
 
   // PJ Contract Additive & ZapSign state
@@ -465,8 +467,12 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
         } else {
           setLoanSummary(null);
         }
+        const targetIds = prevId ? [id, prevId] : [id];
+        const instByEmp = await PaymentsService.getInstallmentsByEmployeesBatch(targetIds, isTestMode);
+        setLoanInstallments(targetIds.flatMap(tid => instByEmp[tid] || []));
       } catch {
         setLoanSummary(null);
+        setLoanInstallments([]);
       }
 
       setIsEditMode(true);
@@ -560,8 +566,12 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
         } else {
           setLoanSummary(null);
         }
+        const targetIds = prevId ? [id, prevId] : [id];
+        const instByEmp = await PaymentsService.getInstallmentsByEmployeesBatch(targetIds, isTestMode);
+        setLoanInstallments(targetIds.flatMap(tid => instByEmp[tid] || []));
       } catch {
         setLoanSummary(null);
+        setLoanInstallments([]);
       }
     } catch (err: unknown) {
       const error = err as Error;
@@ -8233,6 +8243,7 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
         bonds={bonds}
         costs={costs}
         loanSummary={loanSummary}
+        loanInstallments={loanInstallments}
         previousProfile={previousEmployeeProfile}
         previousCosts={previousCosts}
         previousHistory={previousHistory}

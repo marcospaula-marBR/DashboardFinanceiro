@@ -9,8 +9,10 @@ import {
   getCostOrigemBadgeStyle,
   resolveProfilePdfIdentity,
   resolveEffectiveLoanSummary,
+  summarizeLoanInstallments,
   buildSingleProfileAuditPdfHtml,
   buildSingleProfileFullPdfHtml,
+  type ProfilePdfLoanInstallment,
 } from '@/services/people-profile-pdf.service';
 
 export { formatCostOrigem, getCostOrigemBadgeStyle };
@@ -38,6 +40,7 @@ export interface ProfileExportModalProps {
   bonds?: EmploymentContract[];
   costs?: MonthlyCost[];
   loanSummary?: { totalTaken: number; totalReceived: number; balance: number } | null;
+  loanInstallments?: ProfilePdfLoanInstallment[];
   previousProfile?: Partial<Employee> | null;
   previousCosts?: MonthlyCost[];
   previousHistory?: HistoryItem[];
@@ -53,6 +56,7 @@ export function ProfileExportModal({
   bonds = [],
   costs = [],
   loanSummary = null,
+  loanInstallments = [],
   previousProfile = null,
   previousCosts = [],
   previousHistory = [],
@@ -76,6 +80,7 @@ export function ProfileExportModal({
       setIncludeCostsHistory(true);
       setIncludeCostsChart(true);
       setIncludeLoans(false);
+      setIncludeLoanInstallments(false);
     }
   }, [initialOnlyCosts]);
 
@@ -116,6 +121,19 @@ export function ProfileExportModal({
   const [includeCostsHistory, setIncludeCostsHistory] = useState(true);
   const [includeCostsChart, setIncludeCostsChart] = useState(true);
   const [includeLoans, setIncludeLoans] = useState(!initialOnlyCosts);
+  const [includeLoanInstallments, setIncludeLoanInstallments] = useState(false);
+
+  const effectiveLoanInstallments = useMemo(() => {
+    if (!isUnifiedExport && previousProfile && profile.id) {
+      return loanInstallments.filter(item => !item.employee_id || item.employee_id === profile.id);
+    }
+    return loanInstallments;
+  }, [loanInstallments, isUnifiedExport, previousProfile, profile.id]);
+
+  const installmentsSummary = useMemo(
+    () => summarizeLoanInstallments(effectiveLoanInstallments),
+    [effectiveLoanInstallments]
+  );
 
   const previewEffectiveLoan = useMemo(
     () =>
@@ -466,6 +484,7 @@ export function ProfileExportModal({
         previousProfile && !isUnifiedExport && (profile.totalTaken !== undefined || profile.balance !== undefined)
           ? null
           : loanSummary,
+      loanInstallments: effectiveLoanInstallments,
       previousProfile,
       isUnifiedExport,
       previousTenureLabel: previousProfile
@@ -494,6 +513,7 @@ export function ProfileExportModal({
         includeCostsHistory,
         includeCostsChart,
         includeLoans,
+        includeLoanInstallments: includeLoans && includeLoanInstallments,
       },
       companyLogoUrl,
     });
@@ -872,6 +892,34 @@ export function ProfileExportModal({
                       : 'Sem empréstimo'}
                   </span>
                 </div>
+
+                {includeLoans && (
+                  <div
+                    onClick={() => setIncludeLoanInstallments(!includeLoanInstallments)}
+                    className={`ml-4 p-3 min-h-[44px] rounded-2xl border cursor-pointer transition-all flex flex-wrap items-center gap-2.5 ${
+                      includeLoanInstallments
+                        ? 'bg-amber-50/70 border-amber-300'
+                        : 'bg-slate-50 border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className={includeLoanInstallments ? 'text-amber-600' : 'text-slate-400'}>
+                      {includeLoanInstallments ? <CheckSquare size={16} /> : <Square size={16} />}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Calculator size={14} className="text-amber-600" />
+                      <span className="text-[11px] font-bold text-slate-800">
+                        Detalhar extrato de parcelas (pagas e pendentes com vencimentos)
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-slate-500 ml-auto font-bold">
+                      {installmentsSummary.totalCount > 0
+                        ? `${installmentsSummary.paidCount} pagas • ${installmentsSummary.pendingCount} pendentes${
+                            installmentsSummary.overdueCount > 0 ? ` (${installmentsSummary.overdueCount} atraso)` : ''
+                          }`
+                        : 'Sem parcelas cadastradas'}
+                    </span>
+                  </div>
+                )}
 
               </div>
             </>

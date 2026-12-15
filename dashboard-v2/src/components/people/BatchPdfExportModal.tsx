@@ -11,6 +11,7 @@ import autoTable from 'jspdf-autotable';
 import { Employee, EmploymentContract, MonthlyCost, getRemunerationLabel } from '@/types/loans';
 import { formatCurrency } from '@/services/loans.service';
 import { PeopleService } from '@/services/people.service';
+import { PaymentsService } from '@/services/payments.service';
 import {
   buildHeadcountGeneralCsv,
   buildHeadcountPrintHtml,
@@ -28,6 +29,7 @@ import {
   exportBatchProfilesZip,
   resolveProfilePdfIdentity,
   type ProfilePdfHistoryItem,
+  type ProfilePdfLoanInstallment,
   type VectorPdfDeps,
 } from '@/services/people-profile-pdf.service';
 import {
@@ -161,6 +163,7 @@ export function BatchPdfExportModal({
   const [includeCostsHistory, setIncludeCostsHistory] = useState(true);
   const [includeCostsChart, setIncludeCostsChart] = useState(true);
   const [includeLoans, setIncludeLoans] = useState(true);
+  const [includeLoanInstallments, setIncludeLoanInstallments] = useState(false);
 
   // Estados de processamento de PDF em lote (Modo Fichas Completas)
   const [isExportingFull, setIsExportingFull] = useState(false);
@@ -557,6 +560,7 @@ export function BatchPdfExportModal({
         includeCostsHistory,
         includeCostsChart,
         includeLoans,
+        includeLoanInstallments: includeLoans && includeLoanInstallments,
       },
       getCompanyLogoUrl,
     });
@@ -580,11 +584,33 @@ export function BatchPdfExportModal({
     }
   };
 
-  const getFullProfileParams = (historyByEmployeeId: Record<string, ProfilePdfHistoryItem[]>) => ({
+  const loadBatchLoanInstallmentsIfNeeded = async (
+    targets: Employee[]
+  ): Promise<Record<string, ProfilePdfLoanInstallment[]>> => {
+    if (!includeLoans || !includeLoanInstallments) return {};
+    try {
+      const ids = Array.from(
+        new Set(
+          targets.flatMap((e) => [e.id, e.linked_previous_employee_id].filter((id): id is string => Boolean(id)))
+        )
+      );
+      if (ids.length === 0) return {};
+      return await PaymentsService.getInstallmentsByEmployeesBatch(ids, isTestMode);
+    } catch (err) {
+      console.warn('Falha ao carregar extrato de parcelas em lote; gerando fichas sem detalhamento de parcelas.', err);
+      return {};
+    }
+  };
+
+  const getFullProfileParams = (
+    historyByEmployeeId: Record<string, ProfilePdfHistoryItem[]>,
+    loanInstallmentsByEmployeeId: Record<string, ProfilePdfLoanInstallment[]>
+  ) => ({
     employees: targetEmployees,
     allEmployees: allEmployeesForLinks || employees,
     allMonthlyCosts,
     historyByEmployeeId,
+    loanInstallmentsByEmployeeId,
     options: {
       includePersonal,
       includeContractual,
@@ -595,6 +621,7 @@ export function BatchPdfExportModal({
       includeCostsHistory,
       includeCostsChart,
       includeLoans,
+      includeLoanInstallments: includeLoans && includeLoanInstallments,
     },
     getCompanyLogoUrl,
   });
@@ -620,8 +647,13 @@ export function BatchPdfExportModal({
           printWindow.document.write('<html><body style="font-family:sans-serif;padding:24px;color:#0f172a;"><h3>Gerando fichas cadastrais em lote... Aguarde um instante.</h3></body></html>');
           printWindow.document.close();
 
-          const historyByEmployeeId = await loadBatchHistoryIfNeeded(targetEmployees);
-          const batchHtml = buildBatchProfilesFullPdfHtml(getFullProfileParams(historyByEmployeeId));
+          const [historyByEmployeeId, loanInstallmentsByEmployeeId] = await Promise.all([
+            loadBatchHistoryIfNeeded(targetEmployees),
+            loadBatchLoanInstallmentsIfNeeded(targetEmployees),
+          ]);
+          const batchHtml = buildBatchProfilesFullPdfHtml(
+            getFullProfileParams(historyByEmployeeId, loanInstallmentsByEmployeeId)
+          );
 
           printWindow.document.open();
           printWindow.document.write(batchHtml);
@@ -647,11 +679,17 @@ export function BatchPdfExportModal({
         setFullProgress({ current: 0, total: targetEmployees.length, currentName: 'Consolidando PDF único...' });
 
         try {
-          const historyByEmployeeId = await loadBatchHistoryIfNeeded(targetEmployees);
-          await exportBatchProfilesConsolidatedPdf(getFullProfileParams(historyByEmployeeId), {
-            jsPdfCtor: jsPDF as unknown as NonNullable<VectorPdfDeps['jsPdfCtor']>,
-            autoTableFn: autoTable as unknown as NonNullable<VectorPdfDeps['autoTableFn']>,
-          });
+          const [historyByEmployeeId, loanInstallmentsByEmployeeId] = await Promise.all([
+            loadBatchHistoryIfNeeded(targetEmployees),
+            loadBatchLoanInstallmentsIfNeeded(targetEmployees),
+          ]);
+          await exportBatchProfilesConsolidatedPdf(
+            getFullProfileParams(historyByEmployeeId, loanInstallmentsByEmployeeId),
+            {
+              jsPdfCtor: jsPDF as unknown as NonNullable<VectorPdfDeps['jsPdfCtor']>,
+              autoTableFn: autoTable as unknown as NonNullable<VectorPdfDeps['autoTableFn']>,
+            }
+          );
         } catch (err) {
           console.error('Erro ao gerar PDF único consolidado:', err);
           setFullExportError('Erro ao gerar o arquivo PDF único consolidado. Tente novamente.');
@@ -682,9 +720,12 @@ export function BatchPdfExportModal({
         setFullProgress({ current: 0, total: targetEmployees.length, currentName: 'Preparando arquivos individuais...' });
 
         try {
-          const historyByEmployeeId = await loadBatchHistoryIfNeeded(targetEmployees);
+          const [historyByEmployeeId, loanInstallmentsByEmployeeId] = await Promise.all([
+            loadBatchHistoryIfNeeded(targetEmployees),
+            loadBatchLoanInstallmentsIfNeeded(targetEmployees),
+          ]);
           await exportBatchProfilesIndividualPdfs(
-            getFullProfileParams(historyByEmployeeId),
+            getFullProfileParams(historyByEmployeeId, loanInstallmentsByEmployeeId),
             (progress) => setFullProgress({ current: progress.current, total: progress.total, currentName: progress.label }),
             {
               jsPdfCtor: jsPDF as unknown as NonNullable<VectorPdfDeps['jsPdfCtor']>,
@@ -711,9 +752,12 @@ export function BatchPdfExportModal({
         setFullProgress({ current: 0, total: targetEmployees.length, currentName: 'Preparando pacote ZIP com fichas individuais...' });
 
         try {
-          const historyByEmployeeId = await loadBatchHistoryIfNeeded(targetEmployees);
+          const [historyByEmployeeId, loanInstallmentsByEmployeeId] = await Promise.all([
+            loadBatchHistoryIfNeeded(targetEmployees),
+            loadBatchLoanInstallmentsIfNeeded(targetEmployees),
+          ]);
           await exportBatchProfilesZip(
-            getFullProfileParams(historyByEmployeeId),
+            getFullProfileParams(historyByEmployeeId, loanInstallmentsByEmployeeId),
             (progress) =>
               setFullProgress({
                 current: progress.current,
@@ -1499,6 +1543,22 @@ export function BatchPdfExportModal({
                     <label className="flex items-center gap-2 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 cursor-pointer font-bold text-slate-700">
                       <input type="checkbox" checked={includeLoans} onChange={e => setIncludeLoans(e.target.checked)} className="w-4 h-4 text-amber-500 rounded border-slate-300" />
                       <span>9. Empréstimos Corporativos</span>
+                    </label>
+                    <label
+                      className={`flex items-center gap-2 min-h-[40px] px-2.5 py-1.5 rounded-xl border font-bold transition-opacity ${
+                        includeLoans
+                          ? 'bg-white border-slate-200 text-slate-700 cursor-pointer'
+                          : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-60'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={includeLoans && includeLoanInstallments}
+                        disabled={!includeLoans}
+                        onChange={e => setIncludeLoanInstallments(e.target.checked)}
+                        className="w-4 h-4 text-amber-500 rounded border-slate-300"
+                      />
+                      <span>9b. Extrato de Parcelas (Empréstimos)</span>
                     </label>
                   </div>
 
