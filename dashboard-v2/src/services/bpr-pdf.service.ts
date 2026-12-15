@@ -10,6 +10,7 @@ import {
   BprCamadaFilterOption,
   BprLayerRelativeWeight,
   BprLayerSummary,
+  BprLayerAdjustmentBadge,
   BprDedicatedGroupSummary
 } from '@/types/bpr';
 
@@ -493,6 +494,131 @@ const escapeHtml = (str?: string) =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
+export const buildLayerAdjustmentBadgesForPdf = (
+  layer?: Partial<BprLayerSummary> | null
+): BprLayerAdjustmentBadge[] => {
+  if (!layer) return [];
+  const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
+  const badges: BprLayerAdjustmentBadge[] = [];
+
+  const floorLocksAdj = round2(Number(layer.rateioOverrideAdjustment || 0));
+  if (Math.abs(floorLocksAdj) >= 0.01) {
+    badges.push({
+      kind: 'floor_locks',
+      label: 'Piso/Trav.',
+      amount: floorLocksAdj,
+      tone: floorLocksAdj > 0 ? 'positive' : 'negative',
+    });
+  }
+
+  const dedGroups = round2(Number(layer.dedicatedGroupsDeductedFromLayer || 0));
+  if (dedGroups >= 0.01) {
+    badges.push({
+      kind: 'dedicated_groups',
+      label: 'Grupos',
+      amount: round2(-dedGroups),
+      tone: 'negative',
+    });
+  }
+
+  const additionalDed = round2(Number(layer.additionalDeductedFromLayer || 0));
+  if (additionalDed >= 0.01) {
+    badges.push({
+      kind: 'additionals',
+      label: 'Adicionais',
+      amount: round2(-additionalDed),
+      tone: 'negative',
+    });
+  }
+
+  const lockedCount = Math.max(0, Math.round(Number(layer.lockedCount || 0)));
+  if (lockedCount > 0) {
+    badges.push({
+      kind: 'locked_members',
+      label: lockedCount === 1 ? '1 fixado' : `${lockedCount} fixados`,
+      amount: round2(Number(layer.lockedTotalAmount || 0)),
+      count: lockedCount,
+      tone: 'neutral',
+    });
+  }
+
+  return badges;
+};
+
+export const formatLayerAdjustmentBadgesText = (
+  layer?: Partial<BprLayerSummary> | null
+): string => {
+  const badges = buildLayerAdjustmentBadgesForPdf(layer);
+  if (badges.length === 0) return '';
+  return badges
+    .map(b => {
+      const valStr =
+        b.kind === 'locked_members'
+          ? formatCurrency(b.amount)
+          : `${b.amount > 0 ? '+' : '-'}${formatCurrency(Math.abs(b.amount))}`;
+      return `${b.label}: ${valStr}`;
+    })
+    .join(' · ');
+};
+
+const renderLayerBadgePillsHtml = (
+  badges: BprLayerAdjustmentBadge[],
+  marginCss: string
+): string =>
+  badges
+    .map(b => {
+      const style =
+        b.tone === 'positive'
+          ? 'background: #ecfdf5; color: #065f46; border: 1px solid #6ee7b7;'
+          : b.tone === 'negative'
+            ? 'background: #fffbeb; color: #92400e; border: 1px solid #fcd34d;'
+            : 'background: #f8fafc; color: #334155; border: 1px solid #cbd5e1;';
+      const valStr =
+        b.kind === 'locked_members'
+          ? formatCurrency(b.amount)
+          : `${b.amount > 0 ? '+' : '-'}${formatCurrency(Math.abs(b.amount))}`;
+      const prefix = b.kind === 'locked_members' ? '&#128274; ' : '';
+      return `<span style="display: inline-block; padding: 1px 5px; border-radius: 4px; font-size: 8px; font-weight: 700; ${marginCss} ${style}">${prefix}${escapeHtml(b.label)}: <strong style="font-family: monospace;">${escapeHtml(valStr)}</strong></span>`;
+    })
+    .join('');
+
+export const formatLayerAdjustmentBadgesHtml = (
+  layer?: Partial<BprLayerSummary> | null
+): string => {
+  const badges = buildLayerAdjustmentBadgesForPdf(layer);
+  if (badges.length === 0) return '';
+  return `<div style="margin-top: 3px; line-height: 1.35;">${renderLayerBadgePillsHtml(badges, 'margin: 2px 3px 0 0;')}</div>`;
+};
+
+export const formatScenarioLayerAdjustmentsSummaryLine = (
+  layers?: Partial<Record<BprCamada, Partial<BprLayerSummary>>> | null
+): string => {
+  if (!layers) return '';
+  const parts = (['E', 'T', 'O'] as BprCamada[])
+    .map(k => {
+      const txt = formatLayerAdjustmentBadgesText(layers[k]);
+      return txt ? `${k}: ${txt}` : '';
+    })
+    .filter(Boolean);
+  return parts.length > 0 ? `Ajustes por camada — ${parts.join(' | ')}` : '';
+};
+
+export const formatScenarioLayerAdjustmentsHtml = (
+  layers?: Partial<Record<BprCamada, Partial<BprLayerSummary>>> | null
+): string => {
+  if (!layers) return '';
+  const rows = (['E', 'T', 'O'] as BprCamada[])
+    .map(k => {
+      const badges = buildLayerAdjustmentBadgesForPdf(layers[k]);
+      if (badges.length === 0) return '';
+      const inlineBadges = renderLayerBadgePillsHtml(badges, 'margin: 1px 3px 1px 0;');
+      return `<div style="margin-top: 2px;"><strong style="font-size: 8px; color: #475569; margin-right: 3px;">${k}:</strong>${inlineBadges}</div>`;
+    })
+    .filter(Boolean);
+  if (rows.length === 0) return '';
+  return `<div style="margin-top: 4px; padding-top: 3px; border-top: 1px dashed #cbd5e1; font-size: 8px;">${rows.join('')}</div>`;
+};
+
 const formatDatePtBr = (dateStr?: string) => {
   if (!dateStr) return '-';
   const clean = dateStr.split('T')[0];
@@ -960,8 +1086,11 @@ export class BprPdfService {
         const opSplitLine = key === 'O' && l.isOperationalSplit
           ? `\nPJ: ${formatCurrency(l.opPjAmount || 0)} (${l.opPjEligibleCount || 0} fav. · ${formatCurrency(l.opPjAmountPerEligible || 0)}/fav.)\nCLT: ${formatCurrency(l.opCltAmount || 0)} (${l.opCltEligibleCount || 0} fav. · ${formatCurrency(l.opCltAmountPerEligible || 0)}/fav.)`
           : '';
+        const adjBadgesText = formatLayerAdjustmentBadgesText(l);
         return [
-          (labelOverride || formatCamadaFullLabel(key)) + (key === 'O' && l.isOperationalSplit ? '\n(Dividido PJ / CLT)' : ''),
+          (labelOverride || formatCamadaFullLabel(key)) +
+            (key === 'O' && l.isOperationalSplit ? '\n(Dividido PJ / CLT)' : '') +
+            (adjBadgesText ? `\n${adjBadgesText}` : ''),
           formatSplitPctPtBr(realPct),
           formatCurrency(l.grossLayerAmount ?? l.totalLayerAmount),
           formatCurrency((l.dedicatedGroupsDeductedFromLayer || 0) + (l.additionalDeductedFromLayer || 0)),
@@ -1751,7 +1880,7 @@ export class BprPdfService {
                     : '';
                 return `
                   <tr>
-                    <td><strong>Estratégico (E)</strong></td>
+                    <td><strong>Estratégico (E)</strong>${formatLayerAdjustmentBadgesHtml(summary.layers.E)}</td>
                     <td style="text-align: center;">${formatSplitPctPtBr(rd.percentages.E)}</td>
                     <td class="amount-cell">${formatCurrency(summary.layers.E.grossLayerAmount ?? summary.layers.E.totalLayerAmount)}</td>
                     <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.E.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.E.additionalDeductedFromLayer || 0))}</td>
@@ -1761,7 +1890,7 @@ export class BprPdfService {
                     <td class="amount-cell" style="color: #0369a1;">${(summary.layers.E.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.E.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.E.bprMultipleOfMonthlyAvg)})` : '—'}</td>
                   </tr>
                   <tr>
-                    <td><strong>Tático (T)</strong></td>
+                    <td><strong>Tático (T)</strong>${formatLayerAdjustmentBadgesHtml(summary.layers.T)}</td>
                     <td style="text-align: center;">${formatSplitPctPtBr(rd.percentages.T)}</td>
                     <td class="amount-cell">${formatCurrency(summary.layers.T.grossLayerAmount ?? summary.layers.T.totalLayerAmount)}</td>
                     <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.T.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.T.additionalDeductedFromLayer || 0))}</td>
@@ -1771,7 +1900,7 @@ export class BprPdfService {
                     <td class="amount-cell" style="color: #0369a1;">${(summary.layers.T.eligibleWithHistoryCount || 0) > 0 ? `${formatPctPtBr(summary.layers.T.bprVsMonthlyAvgPct)} (${formatMultiplePtBr(summary.layers.T.bprMultipleOfMonthlyAvg)})` : '—'}</td>
                   </tr>
                   <tr>
-                    <td><strong>Operacional (O)${summary.layers.O.isOperationalSplit ? ' <span style="font-size: 8.5px; color: #047857;">(PJ / CLT)</span>' : ''}</strong></td>
+                    <td><strong>Operacional (O)${summary.layers.O.isOperationalSplit ? ' <span style="font-size: 8.5px; color: #047857;">(PJ / CLT)</span>' : ''}</strong>${formatLayerAdjustmentBadgesHtml(summary.layers.O)}</td>
                     <td style="text-align: center;">${formatSplitPctPtBr(rd.percentages.O)}</td>
                     <td class="amount-cell">${formatCurrency(summary.layers.O.grossLayerAmount ?? summary.layers.O.totalLayerAmount)}</td>
                     <td class="amount-cell" style="color: #b45309;">${formatCurrency((summary.layers.O.dedicatedGroupsDeductedFromLayer || 0) + (summary.layers.O.additionalDeductedFromLayer || 0))}</td>
@@ -2286,6 +2415,8 @@ export class BprPdfService {
       const titleParts = [baseTitle];
       if (s.criteriaDescription) titleParts.push(s.criteriaDescription);
       if (realSummaryLine) titleParts.push(realSummaryLine);
+      const layerAdjSummary = formatScenarioLayerAdjustmentsSummaryLine(s.summary?.layers);
+      if (layerAdjSummary) titleParts.push(layerAdjSummary);
       const titleCell = titleParts.join('\n');
 
       let poolCell = formatCurrency(s.summary.totalPoolAmount);
@@ -2676,6 +2807,7 @@ export class BprPdfService {
                       ${isRef && hasMultiScenarios ? `<span class="ref-badge">${s.isBaseline ? '★ Referência Oficial' : '★ Referência'}</span>` : ''}
                       ${s.criteriaDescription ? `<div style="font-size: 9px; color: #475569; margin-top: 3px; white-space: pre-wrap;">${escapeHtml(s.criteriaDescription)}</div>` : ''}
                       ${realSummaryLine ? `<div style="font-size: 9px; font-weight: 800; color: #0369a1; margin-top: 3px; white-space: pre-wrap;">${escapeHtml(realSummaryLine)}</div>` : ''}
+                      ${formatScenarioLayerAdjustmentsHtml(s.summary?.layers)}
                     </td>
                     <td style="${rowBg}">${formatDatePtBr(s.studyDate)}</td>
                     <td style="${rowBg}">${escapeHtml(resolveCycleSemesterLabel(s.config, 'short'))} / ${s.config.year}</td>

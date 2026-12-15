@@ -2993,6 +2993,8 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
       this.setTextColor = () => {};
       this.setFillColor = () => {};
       this.setDrawColor = () => {};
+      this.setLineWidth = () => {};
+      this.rect = () => {};
       this.roundedRect = () => {};
       this.line = () => {};
       this.getNumberOfPages = () => 1;
@@ -3441,6 +3443,8 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
       this.setTextColor = () => {};
       this.setFillColor = () => {};
       this.setDrawColor = () => {};
+      this.setLineWidth = () => {};
+      this.rect = () => {};
       this.roundedRect = () => {};
       this.line = () => {};
       this.getNumberOfPages = () => 1;
@@ -3666,6 +3670,8 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
       this.setTextColor = () => {};
       this.setFillColor = () => {};
       this.setDrawColor = () => {};
+      this.setLineWidth = () => {};
+      this.rect = () => {};
       this.roundedRect = () => {};
       this.line = () => {};
       this.getNumberOfPages = () => 1;
@@ -3888,6 +3894,8 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
       this.setTextColor = () => {};
       this.setFillColor = () => {};
       this.setDrawColor = () => {};
+      this.setLineWidth = () => {};
+      this.rect = () => {};
       this.roundedRect = () => {};
       this.line = () => {};
       this.getNumberOfPages = () => 1;
@@ -4221,6 +4229,157 @@ assert.strictEqual(mergedScenList[0].name, 'Remoto Novo');
   assert.strictEqual(singularLockBadges.find(b => b.kind === 'locked_members').label, '1 fixado', '1 único fixado deve usar singular "1 fixado"');
 
   console.log('   ✅ Bloco 36 (Badges visuais de impacto Piso/Travamentos, Grupos, Adicionais e Fixados E/T/O) aprovado!');
+
+  // ------------------------------------------------------------------
+  // Bloco 37: Badges resumidos de impacto por camada (E/T/O) nos PDFs e Impressões HTML Individuais e Comparativas
+  // ------------------------------------------------------------------
+  let openedHtml37 = '';
+  const capturedPdf37 = { autoTables: [] };
+  const pdfMod37 = (() => {
+    const fsMod = require('fs');
+    const pathMod = require('path');
+    const vmMod = require('vm');
+    const tsMod = require('typescript');
+    const src = fsMod.readFileSync(pathMod.resolve(__dirname, '../src/services/bpr-pdf.service.ts'), 'utf8');
+    const transpiled = tsMod.transpileModule(src, {
+      compilerOptions: { module: tsMod.ModuleKind.CommonJS, target: tsMod.ScriptTarget.ES2020, esModuleInterop: true },
+    }).outputText;
+    const mod = { exports: {} };
+    const captureAT = Object.assign((_doc, opts) => {
+      capturedPdf37.autoTables.push({ head: opts?.head || [], body: opts?.body || [], foot: opts?.foot || [] });
+    }, { __esModule: true, default: (_doc, opts) => {
+      capturedPdf37.autoTables.push({ head: opts?.head || [], body: opts?.body || [], foot: opts?.foot || [] });
+    } });
+    function MockJsPdf37() {
+      this.setFont = () => {};
+      this.setFontSize = () => {};
+      this.setTextColor = () => {};
+      this.setFillColor = () => {};
+      this.setDrawColor = () => {};
+      this.setLineWidth = () => {};
+      this.rect = () => {};
+      this.roundedRect = () => {};
+      this.line = () => {};
+      this.getNumberOfPages = () => 1;
+      this.setPage = () => {};
+      this.addPage = () => {};
+      this.splitTextToSize = (txt) => [String(txt)];
+      this.text = () => {};
+      this.save = () => {};
+      this.internal = { pageSize: { getWidth: () => 297, getHeight: () => 210 } };
+    }
+    const fakeWindow = {
+      open: () => ({
+        document: {
+          open: () => {},
+          write: (html) => { openedHtml37 += String(html); },
+          close: () => {},
+        },
+        focus: () => {},
+      }),
+    };
+    vmMod.runInNewContext(transpiled, {
+      module: mod,
+      exports: mod.exports,
+      window: fakeWindow,
+      alert: () => {},
+      require: (req) => (req === 'jspdf' ? { jsPDF: MockJsPdf37 } : req === 'jspdf-autotable' ? captureAT : require(req)),
+      console,
+      Intl,
+    });
+    return mod.exports;
+  })();
+
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pdfMod37.buildLayerAdjustmentBadgesForPdf(null))), []);
+  assert.strictEqual(pdfMod37.formatLayerAdjustmentBadgesText(summ33Base.layers.E), '');
+  assert.strictEqual(pdfMod37.formatLayerAdjustmentBadgesHtml(summ33Base.layers.E), '');
+  assert.strictEqual(pdfMod37.formatScenarioLayerAdjustmentsSummaryLine(summ33Base.layers), '');
+  assert.strictEqual(pdfMod37.formatScenarioLayerAdjustmentsHtml(summ33Base.layers), '');
+
+  const layersSample37 = {
+    E: { ...summSwitchedE35.layers.E, dedicatedGroupsDeductedFromLayer: 2250 },
+    T: { ...summ33Base.layers.T, additionalDeductedFromLayer: 500 },
+    O: { ...summSwitchedE35.layers.O },
+  };
+  const pdfTextE37 = pdfMod37.formatLayerAdjustmentBadgesText(layersSample37.E);
+  assert.ok(pdfTextE37.includes('Piso/Trav.: -R$') && pdfTextE37.includes('Grupos: -R$'), pdfTextE37);
+  const htmlO37 = pdfMod37.formatLayerAdjustmentBadgesHtml(layersSample37.O);
+  assert.ok(htmlO37.includes('&#128274; 4 fixados:') && htmlO37.includes('Piso/Trav.:'), htmlO37);
+  assert.ok(!/(purple|violet)/i.test(htmlO37), 'Badges HTML não devem usar cores roxas/violetas');
+
+  const compSummaryText37 = pdfMod37.formatScenarioLayerAdjustmentsSummaryLine(layersSample37);
+  assert.ok(
+    compSummaryText37.startsWith('Ajustes por camada — ') &&
+      compSummaryText37.includes('E: ') &&
+      compSummaryText37.includes('T: ') &&
+      compSummaryText37.includes('O: '),
+    compSummaryText37
+  );
+
+  // Saída real de exportBprPdf & openPrintableReport com badges no quadro de camadas
+  const summ37Indiv = {
+    ...summSwitchedE35,
+    layers: layersSample37,
+  };
+  capturedPdf37.autoTables.length = 0;
+  pdfMod37.BprPdfService.exportBprPdf(summ37Indiv, cfg33, {
+    scenarioName: 'Estudo Impacto Camadas 37',
+    studyDate: '2026-12-15',
+  });
+  const layerTbl37 = capturedPdf37.autoTables.find(
+    t => t.head[0] && t.head[0][0] === 'Camada / Perfil'
+  );
+  assert.ok(layerTbl37, 'PDF individual deve gerar tabela de resumo por camada');
+  const layerCol0Pdf37 = layerTbl37.body.map(r => normSpace(r[0])).join(' || ');
+  assert.ok(layerCol0Pdf37.includes('Piso/Trav.: -R$') && layerCol0Pdf37.includes('Grupos: -R$'), layerCol0Pdf37);
+  assert.ok(layerCol0Pdf37.includes('Adicionais: -R$'), layerCol0Pdf37);
+  assert.ok(layerCol0Pdf37.includes('4 fixados: R$'), layerCol0Pdf37);
+  assert.ok(!forbiddenTermsRegex33.test(layerCol0Pdf37), 'Badges no PDF não devem conter termos proibidos');
+
+  openedHtml37 = '';
+  pdfMod37.BprPdfService.openPrintableReport(summ37Indiv, cfg33, {
+    scenarioName: 'Impressão Impacto 37',
+    studyDate: '2026-12-15',
+  });
+  assert.ok(openedHtml37.includes('Piso/Trav.:') && openedHtml37.includes('Grupos:') && openedHtml37.includes('Adicionais:') && openedHtml37.includes('4 fixados:'), 'Impressão HTML individual deve exibir pílulas de ajuste por camada');
+  assert.ok(!forbiddenTermsRegex33.test(openedHtml37), 'Impressão HTML Bloco 37 não deve conter termos proibidos');
+
+  // Saída real de exportComparisonPdf & openPrintableComparison (base sem ajustes vs ajustado)
+  const sc37Base = {
+    id: 'sc-37-base',
+    name: 'Cenário Base 37',
+    studyDate: '2026-12-15',
+    criteriaDescription: 'Base limpa',
+    createdAt: '2026-12-15T10:00:00.000Z',
+    config: cfg33,
+    summary: { ...summ33Base, amountPerE: 4500, amountPerT: 4000, amountPerO: 750 },
+    candidatesSnapshot: summ33Base.candidates,
+    isBaseline: true,
+  };
+  const sc37Adj = {
+    id: 'sc-37-adj',
+    name: 'Cenário Com Piso e Grupos 37',
+    studyDate: '2026-12-15',
+    criteriaDescription: 'Com piso O + grupo + adicional',
+    createdAt: '2026-12-15T11:00:00.000Z',
+    config: { ...cfg33, lockedValues: switchedLocks35 },
+    summary: { ...summ37Indiv, amountPerE: 4000, amountPerT: 4000, amountPerO: 1000 },
+    candidatesSnapshot: summSwitchedE35.candidates,
+  };
+  const compRows37 = pdfMod37.BprPdfService.buildComparisonRows([sc37Base, sc37Adj]);
+
+  capturedPdf37.autoTables.length = 0;
+  pdfMod37.BprPdfService.exportComparisonPdf([sc37Base, sc37Adj], compRows37, undefined, 'sc-37-base');
+  const compCol0Base37 = normSpace(capturedPdf37.autoTables[0].body[0][0]);
+  const compCol0Adj37 = normSpace(capturedPdf37.autoTables[0].body[1][0]);
+  assert.ok(!compCol0Base37.includes('Ajustes por camada'), 'Cenário base sem ajustes não deve exibir linha de ajustes por camada');
+  assert.ok(compCol0Adj37.includes('Ajustes por camada —') && compCol0Adj37.includes('4 fixados:'), compCol0Adj37);
+
+  openedHtml37 = '';
+  pdfMod37.BprPdfService.openPrintableComparison([sc37Base, sc37Adj], compRows37, undefined, 'sc-37-base');
+  assert.ok(openedHtml37.includes('&#128274; 4 fixados:') && openedHtml37.includes('Grupos:'), 'Impressão comparativa HTML deve incluir pílulas de impacto do cenário ajustado');
+
+  console.log('   ✅ Bloco 37 (Badges de Impacto por Camada nos PDFs e Impressões Individuais & Comparativos) aprovado!');
   console.log('\n🎉 TODOS OS TESTES DO BPR E PEOPLE PASSARAM COM EXATIDÃO!');
 })().catch((err) => {
   console.error('❌ Falha no Bloco 25:', err);
