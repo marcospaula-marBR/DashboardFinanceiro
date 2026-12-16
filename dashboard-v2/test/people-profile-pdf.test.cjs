@@ -1466,7 +1466,165 @@ const createMockJsPdfRecorder = () => {
   assert.strictEqual(/purple|violet|indigo|#8b5cf6|#7c3aed/i.test(htmlRec), false);
 
   console.log('✓ 15. Filtro pré-admissão (zerados) e alternância Desembolso Empresa vs Recebido Colaborador validados');
-  console.log('\nTodos os 15 blocos de teste People Profile PDF passaram com sucesso!');
+
+  // ── Bloco 16: Seleção simultânea das duas bases ('both') com Desembolso Empresa na última coluna ──
+  const totalsBoth = computeProfileCostTotals(filteredAndrea, 'both', false);
+  assert.strictEqual(totalsBoth.employeeReceivedTotal, 5295.42);
+  assert.strictEqual(totalsBoth.companyDisbursementTotal, 5746.42);
+  assert.strictEqual(totalsBoth.realCost, 5746.42);
+
+  const vecBoth = new rec.TrackedMockJsPdf({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  renderProfilesVectorPdf(vecBoth, rec.mockAutoTable, {
+    employees: [sampleAndrea],
+    allMonthlyCosts: andreaCostsAll,
+    options: {
+      includePersonal: true,
+      includeContractual: true,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: false,
+      includeTrajectory: false,
+      includeCostsHistory: true,
+      includeCostsChart: false,
+      costBasis: 'both',
+    },
+    getCompanyLogoUrl: () => '',
+  });
+  const vecBothTable = vecBoth.tables.find(
+    (t) => t.head && t.head[0] && t.head[0].includes('Recebido Colab.') && t.head[0].includes('Desembolso Empresa')
+  );
+  assert.ok(vecBothTable, 'PDF vetorial em modo duplo deve exibir Recebido Colab. e Desembolso Empresa');
+  assert.strictEqual(
+    vecBothTable.head[0][vecBothTable.head[0].length - 1],
+    'Desembolso Empresa',
+    'Desembolso Empresa deve ocupar estritamente a última coluna do relatório'
+  );
+  assert.strictEqual(vecBothTable.body.length, 4, '3 competências válidas + linha TOTAL no modo duplo');
+  assert.deepStrictEqual(
+    Array.from(vecBothTable.body[2].slice(-3), (v) => String(v).replace(/\u00a0/g, ' ')),
+    ['R$ 223,68', 'R$ 2.757,75', 'R$ 3.208,75']
+  );
+  assert.deepStrictEqual(
+    Array.from(vecBothTable.body[3].slice(-2), (v) => String(v).replace(/\u00a0/g, ' ')),
+    ['R$ 5.295,42', 'R$ 5.746,42']
+  );
+
+  const htmlBoth = buildSingleProfileFullPdfHtml({
+    profile: sampleAndrea,
+    history: [],
+    sortedCosts: andreaCostsAll,
+    costTotals: null,
+    loanSummary: null,
+    isUnifiedExport: true,
+    remBrutoLabel: 'Salário Base',
+    options: {
+      includePersonal: true,
+      includeContractual: true,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: false,
+      includeTrajectory: false,
+      includeCostsHistory: true,
+      includeCostsChart: true,
+      costBasis: 'both',
+    },
+  });
+  assert.strictEqual(htmlBoth.includes('2022-01'), false);
+  assert.strictEqual(htmlBoth.includes('<th>FGTS</th>'), true);
+  assert.strictEqual(htmlBoth.includes('5.295,42'), true);
+  assert.strictEqual(htmlBoth.includes('5.746,42'), true);
+  assert.ok(
+    /<th[^>]*>FGTS<\/th>\s*<th[^>]*>Recebido Colab\.<\/th>\s*<th[^>]*>Desembolso Empresa<\/th>/.test(htmlBoth),
+    'HTML individual em modo duplo deve colocar Desembolso Empresa por último após Recebido Colab.'
+  );
+
+  const htmlBatchFullBoth = buildBatchProfilesFullPdfHtml({
+    employees: [sampleAndrea],
+    allMonthlyCosts: andreaCostsAll,
+    getCompanyLogoUrl: () => '',
+    options: {
+      includePersonal: true,
+      includeContractual: true,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: false,
+      includeTrajectory: false,
+      includeCostsHistory: true,
+      includeCostsChart: false,
+      costBasis: 'both',
+    },
+  });
+  assert.ok(
+    /<th[^>]*>FGTS<\/th>\s*<th[^>]*>Recebido Colab\.<\/th>\s*<th[^>]*>Desembolso Empresa<\/th>/.test(htmlBatchFullBoth),
+    'HTML em lote deve exibir Recebido Colab. e Desembolso Empresa na última coluna'
+  );
+  assert.strictEqual(htmlBatchFullBoth.includes('5.295,42'), true);
+  assert.strictEqual(htmlBatchFullBoth.includes('5.746,42'), true);
+
+  const htmlAuditBoth = buildBatchAuditPdfHtml({
+    employees: [sampleAndrea],
+    allMonthlyCosts: andreaCostsAll,
+    selectedYear: 'all',
+    costBasis: 'both',
+  });
+  assert.strictEqual(htmlAuditBoth.includes('5.295,42'), true);
+  assert.strictEqual(htmlAuditBoth.includes('5.746,42'), true);
+  assert.ok(
+    /<th[^>]*>Recebido Colab\.<\/th>[\s\S]*?<th[^>]*>Desembolso Empresa<\/th>\s*<\/tr>/.test(htmlAuditBoth),
+    'Relatório de auditoria em lote deve posicionar Desembolso Empresa na última coluna'
+  );
+
+  const csvBoth = buildBatchAuditCsv({
+    employees: [sampleAndrea],
+    allMonthlyCosts: andreaCostsAll,
+    selectedYear: 'all',
+    costBasis: 'both',
+  });
+  const csvBothHeaderLine =
+    csvBoth
+      .replace(/^\uFEFF/, '')
+      .split(/\r?\n/)
+      .find((line) => line.startsWith('Natureza;')) || '';
+  assert.strictEqual(
+    csvBothHeaderLine.includes(';Recebido pelo Colaborador;') &&
+      csvBothHeaderLine.endsWith(';Total Desembolso Empresa'),
+    true,
+    'Cabeçalho CSV de auditoria em modo duplo deve incluir Recebido pelo Colaborador e encerrar com Total Desembolso Empresa'
+  );
+  assert.strictEqual(csvBoth.includes('5295.42'), true);
+  assert.strictEqual(csvBoth.includes('5746.42'), true);
+  const csvBothTotalLine =
+    csvBoth
+      .split(/\r?\n/)
+      .find((line) => line.startsWith('"TOTAL GERAL CONSOLIDADO"')) || '';
+  assert.strictEqual(csvBothTotalLine.endsWith(';5746.42'), true);
+
+  const vecPjBoth = new rec.TrackedMockJsPdf({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  renderProfilesVectorPdf(vecPjBoth, rec.mockAutoTable, {
+    employees: [samplePjMei],
+    allMonthlyCosts: sampleCostsPj,
+    options: {
+      includePersonal: true,
+      includeContractual: true,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: true,
+      includeTrajectory: false,
+      includeCostsHistory: true,
+      includeCostsChart: false,
+      costBasis: 'both',
+    },
+    getCompanyLogoUrl: () => '',
+  });
+  assert.strictEqual(
+    vecPjBoth.texts.some((t) => /Colaborador/i.test(t)),
+    false,
+    'Blindagem PJ deve impedir termo Colaborador mesmo com costBasis=both'
+  );
+  assert.strictEqual(/purple|violet|indigo|#8b5cf6|#7c3aed/i.test(htmlBoth + htmlAuditBoth), false);
+
+  console.log('✓ 16. Modo duplo (Recebido Colaborador + Desembolso Empresa na última coluna) validado com sucesso');
+  console.log('\nTodos os 16 blocos de teste People Profile PDF passaram com sucesso!');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

@@ -165,7 +165,22 @@ export function BatchPdfExportModal({
   const [includeCostsChart, setIncludeCostsChart] = useState(true);
   const [includeLoans, setIncludeLoans] = useState(true);
   const [includeLoanInstallments, setIncludeLoanInstallments] = useState(false);
-  const [costBasis, setCostBasis] = useState<ProfileCostBasis>('company_disbursement');
+  const [includeCompanyDisbursement, setIncludeCompanyDisbursement] = useState(true);
+  const [includeEmployeeReceived, setIncludeEmployeeReceived] = useState(false);
+  const costBasis: ProfileCostBasis =
+    includeCompanyDisbursement && includeEmployeeReceived
+      ? 'both'
+      : includeEmployeeReceived
+        ? 'employee_received'
+        : 'company_disbursement';
+  const toggleCompanyDisbursement = () => {
+    if (includeCompanyDisbursement && !includeEmployeeReceived) return;
+    setIncludeCompanyDisbursement(!includeCompanyDisbursement);
+  };
+  const toggleEmployeeReceived = () => {
+    if (includeEmployeeReceived && !includeCompanyDisbursement) return;
+    setIncludeEmployeeReceived(!includeEmployeeReceived);
+  };
 
   // Estados de processamento de PDF em lote (Modo Fichas Completas)
   const [isExportingFull, setIsExportingFull] = useState(false);
@@ -1595,40 +1610,50 @@ export function BatchPdfExportModal({
                       Base de Cálculo dos Custos (CLT / Estágio)
                     </h3>
                     <span className="text-[10px] font-bold text-slate-500">
-                      Competências zeradas pré-admissão são ocultadas automaticamente
+                      Marque uma ou as duas opções — com ambas, Desembolso da Empresa é exibido na última coluna
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                     <button
                       type="button"
-                      onClick={() => setCostBasis('company_disbursement')}
-                      className={`text-left p-3 min-h-[44px] rounded-xl border transition-all cursor-pointer ${
-                        costBasis === 'company_disbursement'
+                      onClick={toggleCompanyDisbursement}
+                      className={`text-left p-3 min-h-[44px] rounded-xl border transition-all cursor-pointer flex items-start gap-2.5 ${
+                        includeCompanyDisbursement
                           ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-500/20'
                           : 'bg-slate-50 border-slate-200 hover:border-slate-300'
                       }`}
                     >
-                      <div className="font-black text-slate-900">
-                        Total de Desembolso da Empresa
-                      </div>
-                      <div className="text-[10px] text-slate-600 mt-0.5">
-                        Todos os custos (Proventos + FGTS + Retidos + Benefícios, abatendo VT 6%/Faltas)
+                      <span className={`mt-0.5 shrink-0 ${includeCompanyDisbursement ? 'text-emerald-600' : 'text-slate-400'}`}>
+                        {includeCompanyDisbursement ? <CheckSquare size={16} /> : <Square size={16} />}
+                      </span>
+                      <div>
+                        <div className="font-black text-slate-900">
+                          Total de Desembolso da Empresa
+                        </div>
+                        <div className="text-[10px] text-slate-600 mt-0.5">
+                          Todos os custos (Proventos + FGTS + Retidos + Benefícios, abatendo VT 6%/Faltas)
+                        </div>
                       </div>
                     </button>
                     <button
                       type="button"
-                      onClick={() => setCostBasis('employee_received')}
-                      className={`text-left p-3 min-h-[44px] rounded-xl border transition-all cursor-pointer ${
-                        costBasis === 'employee_received'
+                      onClick={toggleEmployeeReceived}
+                      className={`text-left p-3 min-h-[44px] rounded-xl border transition-all cursor-pointer flex items-start gap-2.5 ${
+                        includeEmployeeReceived
                           ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-500/20'
                           : 'bg-slate-50 border-slate-200 hover:border-slate-300'
                       }`}
                     >
-                      <div className="font-black text-slate-900">
-                        Somente Recebido pelo Colaborador
-                      </div>
-                      <div className="text-[10px] text-slate-600 mt-0.5">
-                        Líquido da folha + Adiantamento + Benefícios (sem INSS/IRRF/FGTS retidos)
+                      <span className={`mt-0.5 shrink-0 ${includeEmployeeReceived ? 'text-amber-600' : 'text-slate-400'}`}>
+                        {includeEmployeeReceived ? <CheckSquare size={16} /> : <Square size={16} />}
+                      </span>
+                      <div>
+                        <div className="font-black text-slate-900">
+                          Somente Recebido pelo Colaborador
+                        </div>
+                        <div className="text-[10px] text-slate-600 mt-0.5">
+                          Líquido da folha + Adiantamento + Benefícios (sem INSS/IRRF/FGTS retidos)
+                        </div>
                       </div>
                     </button>
                   </div>

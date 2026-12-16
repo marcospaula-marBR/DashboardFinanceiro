@@ -96,6 +96,8 @@ export interface ProfilePdfCostTotals {
   irrf: number;
   liquido: number;
   realCost: number;
+  employeeReceivedTotal?: number;
+  companyDisbursementTotal?: number;
 }
 
 export interface ProfilePdfLegalRepresentative {
@@ -129,7 +131,7 @@ export interface ProfilePdfIdentity {
   cnpjAddress: ProfilePdfCnpjAddress;
 }
 
-export type ProfileCostBasis = 'company_disbursement' | 'employee_received';
+export type ProfileCostBasis = 'company_disbursement' | 'employee_received' | 'both';
 
 export interface ProfileAuditPdfParams {
   profile: Partial<Employee>;
@@ -232,6 +234,8 @@ export interface BatchAuditSummaryItem {
   mediaReal: number;
   totalReal: number;
   diff: number;
+  mediaReceived?: number;
+  totalReceived?: number;
 }
 
 export interface BatchAuditPdfParams {
@@ -643,7 +647,9 @@ export function computeProfileCostTotals(
       const inss = Number(c.inss_empregado || 0);
       const irrf = Number(c.irrf_empregado || 0);
       const liquido = Number(c.valor_liquido || 0);
-      const realCost = resolveProfileCostAmount(c, costBasis, isPjProfile);
+      const receivedCost = resolveProfileCostAmount(c, 'employee_received', isPjProfile);
+      const disbursementCost = resolveProfileCostAmount(c, 'company_disbursement', isPjProfile);
+      const realCost = costBasis === 'employee_received' ? receivedCost : disbursementCost;
 
       acc.fixed = roundAuditCurrency(acc.fixed + fixed);
       acc.bonus = roundAuditCurrency(acc.bonus + bonus);
@@ -666,6 +672,8 @@ export function computeProfileCostTotals(
       acc.irrf = roundAuditCurrency(acc.irrf + irrf);
       acc.liquido = roundAuditCurrency(acc.liquido + liquido);
       acc.realCost = roundAuditCurrency(acc.realCost + realCost);
+      acc.employeeReceivedTotal = roundAuditCurrency((acc.employeeReceivedTotal || 0) + receivedCost);
+      acc.companyDisbursementTotal = roundAuditCurrency((acc.companyDisbursementTotal || 0) + disbursementCost);
       return acc;
     },
     {
@@ -690,6 +698,8 @@ export function computeProfileCostTotals(
       irrf: 0,
       liquido: 0,
       realCost: 0,
+      employeeReceivedTotal: 0,
+      companyDisbursementTotal: 0,
     }
   );
 }
@@ -698,27 +708,44 @@ function getCostBasisLabels(costBasis: ProfileCostBasis, isPJ: boolean) {
   if (isPJ) {
     return {
       columnLabel: 'Valor Real',
+      secondaryColumnLabel: '',
       criterionBadge: 'Critério: Valor Contratual Faturado',
       totalLabel: 'TOTAL ACUMULADO',
       avgLabel: 'Média por Competência',
       showFgtsColumn: false,
+      showDualColumns: false,
+    };
+  }
+  if (costBasis === 'both') {
+    return {
+      columnLabel: 'Desembolso Empresa',
+      secondaryColumnLabel: 'Recebido Colab.',
+      criterionBadge: 'Critério: Recebido pelo Colaborador + Total de Desembolso da Empresa',
+      totalLabel: 'TOTAL DESEMBOLSO EMPRESA',
+      avgLabel: 'Média / Comp. (Desembolso)',
+      showFgtsColumn: true,
+      showDualColumns: true,
     };
   }
   if (costBasis === 'employee_received') {
     return {
       columnLabel: 'Recebido Colab.',
+      secondaryColumnLabel: '',
       criterionBadge: 'Critério: Somente Recebido pelo Colaborador (Líquido + Adiant. + Benefícios)',
       totalLabel: 'TOTAL RECEBIDO COLABORADOR',
       avgLabel: 'Média / Comp. (Recebido)',
       showFgtsColumn: false,
+      showDualColumns: false,
     };
   }
   return {
     columnLabel: 'Desembolso Empresa',
+    secondaryColumnLabel: '',
     criterionBadge: 'Critério: Total de Desembolso da Empresa (Todos os Custos)',
     totalLabel: 'TOTAL DESEMBOLSO EMPRESA',
     avgLabel: 'Média / Comp. (Desembolso)',
     showFgtsColumn: true,
+    showDualColumns: false,
   };
 }
 
@@ -1263,6 +1290,7 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
           <div style="background: #ffffff; padding: 8px 10px; border-radius: 6px; border-left: 3px solid #b45309;">
             <span style="font-size: 9px; font-weight: 700; color: #92400e; text-transform: uppercase; display: block;">${escapeHtml(basisLabels.totalLabel)}</span>
             <span style="font-size: 13px; font-weight: 800; color: #b45309; display: block; margin-top: 2px;">${formatCurrencyBrl(totalReal)}</span>
+            ${basisLabels.showDualColumns && costTotals ? `<span style="font-size: 9.5px; font-weight: 700; color: #047857; display: block; margin-top: 2px;">Recebido Colab.: ${formatCurrencyBrl(costTotals.employeeReceivedTotal || 0)}</span>` : ''}
           </div>
           <div style="background: ${Math.abs(diffTotal) < 0.01 ? '#ecfdf5' : diffTotal > 0 ? '#fff1f2' : '#f0f9ff'}; padding: 8px 10px; border-radius: 6px; border-left: 3px solid ${Math.abs(diffTotal) < 0.01 ? '#10b981' : diffTotal > 0 ? '#f43f5e' : '#0284c7'};">
             <span style="font-size: 9px; font-weight: 700; color: ${Math.abs(diffTotal) < 0.01 ? '#047857' : diffTotal > 0 ? '#be123c' : '#0369a1'}; text-transform: uppercase; display: block;">Divergência Acumulada</span>
@@ -1294,16 +1322,19 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
             <th>Bônus/Comissão</th>
             <th>${identity.isPJ ? 'Conectiv./Reemb.' : basisLabels.showFgtsColumn ? 'Benef./Encargos' : 'Benefícios'}</th>
             <th>${identity.isPJ ? 'Glosas/Deduções' : 'Descontos'}</th>
-            <th style="text-align: right;">${escapeHtml(basisLabels.columnLabel)}</th>
+            ${basisLabels.showDualColumns ? '<th style="text-align: right;">Recebido Colab.</th>' : ''}
+            ${!basisLabels.showDualColumns ? `<th style="text-align: right;">${escapeHtml(basisLabels.columnLabel)}</th>` : ''}
             <th style="text-align: right;">Diferença</th>
             <th style="text-align: center;">Status</th>
             <th>Observação</th>
+            ${basisLabels.showDualColumns ? `<th style="text-align: right;">${escapeHtml(basisLabels.columnLabel)}</th>` : ''}
           </tr>
         </thead>
         <tbody>
           ${sortedCosts
             .map((c) => {
               const cReal = resolveProfileCostAmount(c, costBasis, identity.isPJ);
+              const cReceived = basisLabels.showDualColumns ? resolveProfileCostAmount(c, 'employee_received', false) : 0;
               const diff = cReal - prevContrato;
               const isMatch = Math.abs(diff) < 0.01;
               const badgeOrigem = getCostOrigemBadgeStyle(c.origem);
@@ -1330,7 +1361,8 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
                   <td>${formatCurrencyBrl(varTotal)}</td>
                   <td>${formatCurrencyBrl(benEnc)}</td>
                   <td>${formatCurrencyBrl(c.valor_descontos || 0)}</td>
-                  <td style="text-align: right; font-weight: 700; color: #b45309;">${formatCurrencyBrl(cReal)}</td>
+                  ${basisLabels.showDualColumns ? `<td style="text-align: right; font-weight: 700; color: #047857;">${formatCurrencyBrl(cReceived)}</td>` : ''}
+                  ${!basisLabels.showDualColumns ? `<td style="text-align: right; font-weight: 700; color: #b45309;">${formatCurrencyBrl(cReal)}</td>` : ''}
                   <td style="text-align: right; font-weight: 700; color: ${isMatch ? '#047857' : diff > 0 ? '#b91c1c' : '#0369a1'};">
                     ${diff > 0 ? '+' : ''}${formatCurrencyBrl(diff)}
                   </td>
@@ -1340,6 +1372,7 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
                     </span>
                   </td>
                   <td style="font-size: 10px; color: #64748b;">${escapeHtml(c.observacao || '-')}</td>
+                  ${basisLabels.showDualColumns ? `<td style="text-align: right; font-weight: 800; color: #b45309;">${formatCurrencyBrl(cReal)}</td>` : ''}
                 </tr>
               `;
             })
@@ -1354,12 +1387,14 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
               <td>${formatCurrencyBrl(costTotals.bonus + costTotals.comissao)}</td>
               <td>${formatCurrencyBrl(identity.isPJ ? costTotals.ajudaCusto : costTotals.beneficios + (basisLabels.showFgtsColumn ? costTotals.fgts : 0))}</td>
               <td>${formatCurrencyBrl(costTotals.descontos)}</td>
-              <td style="text-align: right; font-size: 12px; color: #b45309;">${formatCurrencyBrl(costTotals.realCost)}</td>
+              ${basisLabels.showDualColumns ? `<td style="text-align: right; font-size: 12px; color: #047857;">${formatCurrencyBrl(costTotals.employeeReceivedTotal || 0)}</td>` : ''}
+              ${!basisLabels.showDualColumns ? `<td style="text-align: right; font-size: 12px; color: #b45309;">${formatCurrencyBrl(costTotals.realCost)}</td>` : ''}
               <td style="text-align: right; font-size: 12px; color: ${Math.abs(diffTotal) < 0.01 ? '#047857' : diffTotal > 0 ? '#be123c' : '#0369a1'};">
                 ${diffTotal > 0 ? '+' : ''}${formatCurrencyBrl(diffTotal)}
               </td>
               <td style="text-align: center;">${Math.abs(diffTotal) < 0.01 ? '100% OK' : 'Divergente'}</td>
               <td>-</td>
+              ${basisLabels.showDualColumns ? `<td style="text-align: right; font-size: 12px; color: #b45309;">${formatCurrencyBrl(costTotals.realCost)}</td>` : ''}
             </tr>
           </tfoot>
         ` : ''}
@@ -1751,6 +1786,12 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
                 <span class="field-label" style="color: #047857;">${escapeHtml(basisLabels.avgLabel)}</span>
                 <span class="field-value" style="color: #047857; font-weight: 800;">${formatCurrencyBrl(avgMonthlyCost)}</span>
               </div>
+              ${basisLabels.showDualColumns ? `
+                <div style="background: #f0fdf4; padding: 8px 12px; border-radius: 6px; border-left: 4px solid #059669; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
+                  <span class="field-label" style="color: #065f46; font-weight: 800;">TOTAL RECEBIDO COLABORADOR</span>
+                  <span class="field-value" style="color: #047857; font-size: 14px; font-weight: 800;">${formatCurrencyBrl(costTotals.employeeReceivedTotal || 0)}</span>
+                </div>
+              ` : ''}
               <div style="background: #fef3c7; padding: 8px 12px; border-radius: 6px; border-left: 4px solid #b45309; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
                 <span class="field-label" style="color: #92400e; font-weight: 800;">${escapeHtml(basisLabels.totalLabel)}</span>
                 <span class="field-value" style="color: #b45309; font-size: 14px; font-weight: 800;">${formatCurrencyBrl(costTotals.realCost)}</span>
@@ -1781,6 +1822,7 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
               <th>Bônus</th>
               <th>Comissão</th>
               ${basisLabels.showFgtsColumn ? '<th>FGTS</th>' : ''}
+              ${basisLabels.showDualColumns ? `<th style="text-align: right;">${escapeHtml(basisLabels.secondaryColumnLabel)}</th>` : ''}
               <th style="text-align: right;">${escapeHtml(basisLabels.columnLabel)}</th>
             </tr>
           </thead>
@@ -1788,6 +1830,7 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
             ${sortedCosts
               .map((c) => {
                 const cReal = resolveProfileCostAmount(c, costBasis, isPJ);
+                const cReceived = basisLabels.showDualColumns ? resolveProfileCostAmount(c, 'employee_received', false) : 0;
                 const badgeOrigem = getCostOrigemBadgeStyle(c.origem);
                 const compYM = String(c.competencia || '').slice(0, 7);
                 const rowMilestone = milestoneMap[compYM];
@@ -1807,6 +1850,7 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
                     <td>${formatCurrencyBrl(c.valor_bonus || 0)}</td>
                     <td>${formatCurrencyBrl(c.valor_comissao || 0)}</td>
                     ${basisLabels.showFgtsColumn ? `<td>${formatCurrencyBrl(c.valor_fgts || 0)}</td>` : ''}
+                    ${basisLabels.showDualColumns ? `<td style="text-align: right; font-weight: 700; color: #047857;">${formatCurrencyBrl(cReceived)}</td>` : ''}
                     <td style="text-align: right; font-weight: 700; color: #b45309;">${formatCurrencyBrl(cReal)}</td>
                   </tr>
                 `;
@@ -1821,6 +1865,7 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
                 <td>${formatCurrencyBrl(costTotals.bonus)}</td>
                 <td>${formatCurrencyBrl(costTotals.comissao)}</td>
                 ${basisLabels.showFgtsColumn ? `<td>${formatCurrencyBrl(costTotals.fgts)}</td>` : ''}
+                ${basisLabels.showDualColumns ? `<td style="text-align: right; font-size: 13px; color: #047857;">${formatCurrencyBrl(costTotals.employeeReceivedTotal || 0)}</td>` : ''}
                 <td style="text-align: right; font-size: 13px; color: #b45309;">${formatCurrencyBrl(costTotals.realCost)}</td>
               </tr>
             </tfoot>
@@ -2174,6 +2219,7 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
               <div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total Comissões</span><span class="field-value">${formatCurrencyBrl(costTotals.comissao)}</span></div>
               ${basisLabels.showFgtsColumn ? `<div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total FGTS</span><span class="field-value">${formatCurrencyBrl(costTotals.fgts)}</span></div>` : ''}
               <div class="field" style="border-left: 3px solid #10b981;"><span class="field-label" style="color: #047857;">${escapeHtml(basisLabels.avgLabel)}</span><span class="field-value" style="color: #047857;">${formatCurrencyBrl(costTotals.realCost / (empCosts.length || 1))}</span></div>
+              ${basisLabels.showDualColumns ? `<div class="field" style="border-left: 4px solid #059669; background: #ecfdf5;"><span class="field-label" style="color: #065f46; font-weight:800;">TOTAL RECEBIDO COLABORADOR</span><span class="field-value" style="color: #047857;">${formatCurrencyBrl(costTotals.employeeReceivedTotal || 0)}</span></div>` : ''}
               <div class="field" style="border-left: 4px solid #b45309; background: #fef3c7;"><span class="field-label" style="color: #92400e; font-weight:800;">${escapeHtml(basisLabels.totalLabel)}</span><span class="field-value" style="color: #b45309;">${formatCurrencyBrl(costTotals.realCost)}</span></div>
             </div>
           </div>
@@ -2198,6 +2244,7 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
                 <th>Bônus</th>
                 <th>Comissão</th>
                 ${basisLabels.showFgtsColumn ? '<th>FGTS</th>' : ''}
+                ${basisLabels.showDualColumns ? `<th style="text-align: right;">${escapeHtml(basisLabels.secondaryColumnLabel)}</th>` : ''}
                 <th style="text-align: right;">${escapeHtml(basisLabels.columnLabel)}</th>
               </tr>
             </thead>
@@ -2205,6 +2252,7 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
               ${sortedCosts
                 .map((c) => {
                   const cReal = resolveProfileCostAmount(c, costBasis, isPJ);
+                  const cReceived = basisLabels.showDualColumns ? resolveProfileCostAmount(c, 'employee_received', false) : 0;
                   const badgeOrigem = getCostOrigemBadgeStyle(c.origem);
                   const compYM = String(c.competencia || '').slice(0, 7);
                   const rowMilestone = milestoneMap[compYM];
@@ -2224,12 +2272,24 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
                       <td>${formatCurrencyBrl(c.valor_bonus || 0)}</td>
                       <td>${formatCurrencyBrl(c.valor_comissao || 0)}</td>
                       ${basisLabels.showFgtsColumn ? `<td>${formatCurrencyBrl(c.valor_fgts || 0)}</td>` : ''}
+                      ${basisLabels.showDualColumns ? `<td style="text-align: right; font-weight: 700; color: #047857;">${formatCurrencyBrl(cReceived)}</td>` : ''}
                       <td style="text-align: right; font-weight: 700; color: #b45309;">${formatCurrencyBrl(cReal)}</td>
                     </tr>
                   `;
                 })
                 .join('')}
             </tbody>
+            <tfoot>
+              <tr style="background: #fffbeb; font-weight: 800; color: #92400e;">
+                <td colspan="3">TOTAL (${sortedCosts.length})</td>
+                <td>${formatCurrencyBrl(costTotals.fixed)}</td>
+                <td>${formatCurrencyBrl(costTotals.bonus)}</td>
+                <td>${formatCurrencyBrl(costTotals.comissao)}</td>
+                ${basisLabels.showFgtsColumn ? `<td>${formatCurrencyBrl(costTotals.fgts)}</td>` : ''}
+                ${basisLabels.showDualColumns ? `<td style="text-align: right; color: #047857;">${formatCurrencyBrl(costTotals.employeeReceivedTotal || 0)}</td>` : ''}
+                <td style="text-align: right; color: #b45309;">${formatCurrencyBrl(costTotals.realCost)}</td>
+              </tr>
+            </tfoot>
           </table>
         </div>
       `;
@@ -2275,6 +2335,7 @@ export interface ComputedBatchAuditSummaries {
   pjItems: BatchAuditSummaryItem[];
   totalPrevistoGeral: number;
   totalRealGeral: number;
+  totalReceivedGeral?: number;
   totalDiffGeral: number;
   totalCompetenciasCount: number;
 }
@@ -2291,6 +2352,7 @@ export function computeBatchAuditSummaries(
 
   let totalPrevistoGeral = 0;
   let totalRealGeral = 0;
+  let totalReceivedGeral = 0;
   let totalCompetenciasCount = 0;
 
   for (const emp of employees || []) {
@@ -2313,13 +2375,20 @@ export function computeBatchAuditSummaries(
       (acc, c) => acc + resolveProfileCostAmount(c, costBasis, identity.isPJ),
       0
     );
+    const totalReceivedRaw = empCosts.reduce(
+      (acc, c) => acc + resolveProfileCostAmount(c, 'employee_received', identity.isPJ),
+      0
+    );
     const totalReal = roundAuditCurrency(totalRealRaw);
+    const totalReceived = roundAuditCurrency(totalReceivedRaw);
     const mediaReal = empCosts.length > 0 ? roundAuditCurrency(totalReal / empCosts.length) : 0;
+    const mediaReceived = empCosts.length > 0 ? roundAuditCurrency(totalReceived / empCosts.length) : 0;
     const previstoAccum = roundAuditCurrency(previstoMensal * empCosts.length);
     const diff = roundAuditCurrency(totalReal - previstoAccum);
 
     totalPrevistoGeral += previstoAccum;
     totalRealGeral += totalReal;
+    totalReceivedGeral += totalReceived;
     totalCompetenciasCount += empCosts.length;
 
     const item: BatchAuditSummaryItem = {
@@ -2330,6 +2399,8 @@ export function computeBatchAuditSummaries(
       mediaReal,
       totalReal,
       diff,
+      mediaReceived,
+      totalReceived,
     };
 
     allItems.push(item);
@@ -2346,13 +2417,19 @@ export function computeBatchAuditSummaries(
     pjItems,
     totalPrevistoGeral: roundAuditCurrency(totalPrevistoGeral),
     totalRealGeral: roundAuditCurrency(totalRealGeral),
+    totalReceivedGeral: roundAuditCurrency(totalReceivedGeral),
     totalDiffGeral: roundAuditCurrency(totalRealGeral - totalPrevistoGeral),
     totalCompetenciasCount,
   };
 }
 
-function buildAuditInternalTableHtml(items: BatchAuditSummaryItem[]): string {
+function buildAuditInternalTableHtml(
+  items: BatchAuditSummaryItem[],
+  costBasis: ProfileCostBasis = 'company_disbursement'
+): string {
+  const isDual = costBasis === 'both';
   const sumReal = roundAuditCurrency(items.reduce((s, x) => s + x.totalReal, 0));
+  const sumReceived = roundAuditCurrency(items.reduce((s, x) => s + (x.totalReceived ?? x.totalReal), 0));
   const sumDiff = roundAuditCurrency(items.reduce((s, x) => s + x.diff, 0));
   const sumMonths = items.reduce((s, x) => s + x.costsCount, 0);
 
@@ -2368,8 +2445,9 @@ function buildAuditInternalTableHtml(items: BatchAuditSummaryItem[]): string {
           <th style="text-align: right;">Previsto / Mês</th>
           <th style="text-align: center;">Meses</th>
           <th style="text-align: right;">Média Real</th>
-          <th style="text-align: right;">Total Real</th>
+          ${isDual ? '<th style="text-align: right;">Recebido Colab.</th>' : '<th style="text-align: right;">Total Real</th>'}
           <th style="text-align: right;">Diferença</th>
+          ${isDual ? '<th style="text-align: right;">Desembolso Empresa</th>' : ''}
         </tr>
       </thead>
       <tbody>
@@ -2387,10 +2465,11 @@ function buildAuditInternalTableHtml(items: BatchAuditSummaryItem[]): string {
                 <td class="amount">${formatCurrencyBrl(item.previstoMensal)}</td>
                 <td style="text-align: center;">${item.costsCount}</td>
                 <td class="amount">${formatCurrencyBrl(item.mediaReal)}</td>
-                <td class="amount" style="color: #047857;">${formatCurrencyBrl(item.totalReal)}</td>
+                <td class="amount" style="color: #047857;">${formatCurrencyBrl(isDual ? (item.totalReceived ?? item.totalReal) : item.totalReal)}</td>
                 <td class="amount" style="color: ${item.diff > 0 ? '#b45309' : item.diff < 0 ? '#047857' : '#64748b'};">
                   ${item.diff > 0 ? '+' : ''}${formatCurrencyBrl(item.diff)}
                 </td>
+                ${isDual ? `<td class="amount" style="color: #b45309;">${formatCurrencyBrl(item.totalReal)}</td>` : ''}
               </tr>
             `;
           })
@@ -2401,10 +2480,11 @@ function buildAuditInternalTableHtml(items: BatchAuditSummaryItem[]): string {
           <td colspan="6" style="text-align: right;">TOTAL CLT / ESTÁGIO (${items.length}):</td>
           <td style="text-align: center;">${sumMonths}</td>
           <td class="amount">-</td>
-          <td class="amount" style="color: #047857;">${formatCurrencyBrl(sumReal)}</td>
+          <td class="amount" style="color: #047857;">${formatCurrencyBrl(isDual ? sumReceived : sumReal)}</td>
           <td class="amount" style="color: ${sumDiff > 0 ? '#b45309' : sumDiff < 0 ? '#047857' : '#334155'};">
             ${sumDiff > 0 ? '+' : ''}${formatCurrencyBrl(sumDiff)}
           </td>
+          ${isDual ? `<td class="amount" style="color: #b45309;">${formatCurrencyBrl(sumReal)}</td>` : ''}
         </tr>
       </tfoot>
     </table>
@@ -2487,9 +2567,11 @@ export function buildBatchAuditPdfHtml(params: BatchAuditPdfParams): string {
 
   const basisLabel = isOnlyPj
     ? 'Valor Contratual Faturado'
-    : costBasis === 'employee_received'
-      ? 'Somente Recebido pelo Colaborador'
-      : 'Total de Desembolso da Empresa';
+    : costBasis === 'both'
+      ? 'Recebido pelo Colaborador + Total de Desembolso da Empresa'
+      : costBasis === 'employee_received'
+        ? 'Somente Recebido pelo Colaborador'
+        : 'Total de Desembolso da Empresa';
 
   const docTitle = isOnlyPj
     ? 'Auditoria Consolidada de Contratos & Honorários (PJ / MEI)'
@@ -2508,14 +2590,14 @@ export function buildBatchAuditPdfHtml(params: BatchAuditPdfParams): string {
   } else if (isOnlyPj) {
     tablesHtml = buildAuditPjTableHtml(summary.pjItems);
   } else if (isOnlyInternal) {
-    tablesHtml = buildAuditInternalTableHtml(summary.internalItems);
+    tablesHtml = buildAuditInternalTableHtml(summary.internalItems, costBasis);
   } else if (isMixed) {
     tablesHtml = `
       <div class="section-banner banner-clt">
         <span>SEÇÃO 1 • QUADRO INTERNO (CLT &amp; ESTÁGIO)</span>
         <span>${summary.internalItems.length} Colaboradores</span>
       </div>
-      ${buildAuditInternalTableHtml(summary.internalItems)}
+      ${buildAuditInternalTableHtml(summary.internalItems, costBasis)}
 
       <div class="pj-booklet-break">
         <div class="header" style="border-bottom-color: #0f766e;">
@@ -2582,9 +2664,15 @@ export function buildBatchAuditPdfHtml(params: BatchAuditPdfParams): string {
 
   <div class="kpis">
     <div class="kpi-card">
-      <div class="kpi-label">${isOnlyPj ? 'Total Real Desembolsado (PJ)' : 'Total Real Desembolsado'}</div>
-      <div class="kpi-value" style="color: ${isOnlyPj ? '#0f766e' : '#047857'};">${formatCurrencyBrl(summary.totalRealGeral)}</div>
+      <div class="kpi-label">${isOnlyPj ? 'Total Real Desembolsado (PJ)' : 'Total Desembolso Empresa'}</div>
+      <div class="kpi-value" style="color: ${isOnlyPj ? '#0f766e' : '#b45309'};">${formatCurrencyBrl(summary.totalRealGeral)}</div>
     </div>
+    ${!isOnlyPj && costBasis === 'both' ? `
+      <div class="kpi-card">
+        <div class="kpi-label">Total Recebido (Colaboradores)</div>
+        <div class="kpi-value" style="color: #047857;">${formatCurrencyBrl(summary.totalReceivedGeral || 0)}</div>
+      </div>
+    ` : ''}
     <div class="kpi-card">
       <div class="kpi-label">Total Previsto Acumulado</div>
       <div class="kpi-value">${formatCurrencyBrl(summary.totalPrevistoGeral)}</div>
@@ -2629,11 +2717,14 @@ export function buildBatchAuditCsv(params: BatchAuditCsvParams): string {
     filteredCount += relevant.length;
   }
 
+  const isDualCsv = hasAnyClt && costBasis === 'both';
   const csvBasisLabel = !hasAnyClt
     ? 'Valor Contratual Faturado'
-    : costBasis === 'employee_received'
-      ? 'Somente Recebido pelo Colaborador'
-      : 'Total de Desembolso da Empresa';
+    : isDualCsv
+      ? 'Recebido pelo Colaborador + Total de Desembolso da Empresa'
+      : costBasis === 'employee_received'
+        ? 'Somente Recebido pelo Colaborador'
+        : 'Total de Desembolso da Empresa';
 
   let csv = '';
   csv += `"RELATÓRIO CONSOLIDADO DE AUDITORIA DE FATURAMENTO E CUSTOS"\n`;
@@ -2643,11 +2734,13 @@ export function buildBatchAuditCsv(params: BatchAuditCsvParams): string {
 
   const realColHeader = !hasAnyClt
     ? 'Valor Real Faturado'
-    : costBasis === 'employee_received'
+    : isDualCsv
       ? 'Recebido pelo Colaborador'
-      : 'Desembolso Empresa';
+      : costBasis === 'employee_received'
+        ? 'Recebido pelo Colaborador'
+        : 'Desembolso Empresa';
 
-  csv += `Natureza;Contratada / Colaborador;Tipo Doc;CPF / CNPJ;Responsável Legal pelo CNPJ;CPF Resp. Legal;Empresa;Regime;Cargo / Escopo;Competência;Fonte / Origem da Informação;Valor Previsto Contratual;Valor Fixo Real;Bônus;Comissão;Horas Extras;Benefícios;FGTS;13º & Férias;Glosas / Descontos;${realColHeader};Diferença (Real - Previsto);Status Auditoria;Observações\n`;
+  csv += `Natureza;Contratada / Colaborador;Tipo Doc;CPF / CNPJ;Responsável Legal pelo CNPJ;CPF Resp. Legal;Empresa;Regime;Cargo / Escopo;Competência;Fonte / Origem da Informação;Valor Previsto Contratual;Valor Fixo Real;Bônus;Comissão;Horas Extras;Benefícios;FGTS;13º & Férias;Glosas / Descontos;${realColHeader};Diferença (Real - Previsto);Status Auditoria;Observações${isDualCsv ? ';Total Desembolso Empresa' : ''}\n`;
 
   let totalGeralPrevisto = 0;
   let totalGeralFixo = 0;
@@ -2659,6 +2752,7 @@ export function buildBatchAuditCsv(params: BatchAuditCsvParams): string {
   let totalGeralDecFer = 0;
   let totalGeralDescontos = 0;
   let totalGeralReal = 0;
+  let totalGeralDisbursement = 0;
 
   for (const emp of employees || []) {
     const identity = resolveProfilePdfIdentity(emp);
@@ -2683,8 +2777,10 @@ export function buildBatchAuditCsv(params: BatchAuditCsvParams): string {
     const respCpf = identity.isPJ ? identity.legalRepresentative.cpf || '-' : '-';
 
     for (const cost of empCosts) {
-      const realCost = resolveProfileCostAmount(cost, costBasis, identity.isPJ);
-      const diff = realCost - previsto;
+      const disbursementCost = resolveProfileCostAmount(cost, 'company_disbursement', identity.isPJ);
+      const receivedCost = resolveProfileCostAmount(cost, 'employee_received', identity.isPJ);
+      const realCost = isDualCsv ? receivedCost : resolveProfileCostAmount(cost, costBasis, identity.isPJ);
+      const diff = (isDualCsv ? disbursementCost : realCost) - previsto;
       const statusAuditoria =
         Math.abs(diff) < 0.01 ? 'CONCILIADO' : diff > 0 ? 'ACIMA DO PREVISTO' : 'ABAIXO DO PREVISTO';
       const totalBen =
@@ -2704,12 +2800,14 @@ export function buildBatchAuditCsv(params: BatchAuditCsvParams): string {
       totalGeralDecFer += totalDecFer;
       totalGeralDescontos += Number(cost.valor_descontos || 0);
       totalGeralReal += realCost;
+      totalGeralDisbursement += disbursementCost;
 
-      csv += `${sanitize(naturezaLabel)};${sanitize(identity.headerTitle)};${sanitize(docType)};${sanitize(docVal)};${sanitize(respNome)};${sanitize(respCpf)};${sanitize(emp.company)};${sanitize(identity.regimeLabel)};${sanitize(emp.job_role)};${sanitize(String(cost.competencia || '').slice(0, 7))};${sanitize(formatCostOrigem(cost.origem))};${previsto.toFixed(2)};${Number(cost.valor_fixo || 0).toFixed(2)};${Number(cost.valor_bonus || 0).toFixed(2)};${Number(cost.valor_comissao || 0).toFixed(2)};${Number(cost.valor_hora_extra || 0).toFixed(2)};${totalBen.toFixed(2)};${Number(cost.valor_fgts || 0).toFixed(2)};${totalDecFer.toFixed(2)};${Number(cost.valor_descontos || 0).toFixed(2)};${realCost.toFixed(2)};${diff.toFixed(2)};${statusAuditoria};${sanitize(cost.observacao || '')}\n`;
+      csv += `${sanitize(naturezaLabel)};${sanitize(identity.headerTitle)};${sanitize(docType)};${sanitize(docVal)};${sanitize(respNome)};${sanitize(respCpf)};${sanitize(emp.company)};${sanitize(identity.regimeLabel)};${sanitize(emp.job_role)};${sanitize(String(cost.competencia || '').slice(0, 7))};${sanitize(formatCostOrigem(cost.origem))};${previsto.toFixed(2)};${Number(cost.valor_fixo || 0).toFixed(2)};${Number(cost.valor_bonus || 0).toFixed(2)};${Number(cost.valor_comissao || 0).toFixed(2)};${Number(cost.valor_hora_extra || 0).toFixed(2)};${totalBen.toFixed(2)};${Number(cost.valor_fgts || 0).toFixed(2)};${totalDecFer.toFixed(2)};${Number(cost.valor_descontos || 0).toFixed(2)};${realCost.toFixed(2)};${diff.toFixed(2)};${statusAuditoria};${sanitize(cost.observacao || '')}${isDualCsv ? `;${disbursementCost.toFixed(2)}` : ''}\n`;
     }
   }
 
-  csv += `\n"TOTAL GERAL CONSOLIDADO";"";"";"";"";"";"";"";"";"";"";${totalGeralPrevisto.toFixed(2)};${totalGeralFixo.toFixed(2)};${totalGeralBonus.toFixed(2)};${totalGeralComissao.toFixed(2)};${totalGeralExtras.toFixed(2)};${totalGeralBeneficios.toFixed(2)};${totalGeralFgts.toFixed(2)};${totalGeralDecFer.toFixed(2)};${totalGeralDescontos.toFixed(2)};${totalGeralReal.toFixed(2)};${(totalGeralReal - totalGeralPrevisto).toFixed(2)};"";""\n`;
+  const totalDiffValue = (isDualCsv ? totalGeralDisbursement : totalGeralReal) - totalGeralPrevisto;
+  csv += `\n"TOTAL GERAL CONSOLIDADO";"";"";"";"";"";"";"";"";"";"";${totalGeralPrevisto.toFixed(2)};${totalGeralFixo.toFixed(2)};${totalGeralBonus.toFixed(2)};${totalGeralComissao.toFixed(2)};${totalGeralExtras.toFixed(2)};${totalGeralBeneficios.toFixed(2)};${totalGeralFgts.toFixed(2)};${totalGeralDecFer.toFixed(2)};${totalGeralDescontos.toFixed(2)};${totalGeralReal.toFixed(2)};${totalDiffValue.toFixed(2)};"";""${isDualCsv ? `;${totalGeralDisbursement.toFixed(2)}` : ''}\n`;
 
   return csv;
 }
@@ -2970,14 +3068,19 @@ export function renderProfilesVectorPdf(
       let sumBonus = 0;
       let sumCom = 0;
       let sumFgts = 0;
+      let sumReceived = 0;
       let sumReal = 0;
 
       const costRows = sortedCosts.map((c) => {
         const cReal = resolveProfileCostAmount(c, costBasis, isPJ);
+        const cReceived = basisLabels.showDualColumns
+          ? resolveProfileCostAmount(c, 'employee_received', false)
+          : 0;
         sumFixed += Number(c.valor_fixo || 0);
         sumBonus += Number(c.valor_bonus || 0);
         sumCom += Number(c.valor_comissao || 0);
         sumFgts += Number(c.valor_fgts || 0);
+        sumReceived += cReceived;
         sumReal += cReal;
 
         const baseCols = [
@@ -2989,6 +3092,7 @@ export function renderProfilesVectorPdf(
           formatCurrencyBrl(c.valor_comissao || 0),
         ];
         if (basisLabels.showFgtsColumn) baseCols.push(formatCurrencyBrl(c.valor_fgts || 0));
+        if (basisLabels.showDualColumns) baseCols.push(formatCurrencyBrl(cReceived));
         baseCols.push(formatCurrencyBrl(cReal));
         return baseCols;
       });
@@ -3002,15 +3106,21 @@ export function renderProfilesVectorPdf(
         formatCurrencyBrl(sumCom),
       ];
       if (basisLabels.showFgtsColumn) totalRow.push(formatCurrencyBrl(sumFgts));
+      if (basisLabels.showDualColumns) totalRow.push(formatCurrencyBrl(sumReceived));
       totalRow.push(formatCurrencyBrl(sumReal));
       costRows.push(totalRow);
 
       const costHead = ['Comp.', 'Regime', 'Origem', 'Fixo', 'Bônus', 'Comissão'];
       if (basisLabels.showFgtsColumn) costHead.push('FGTS');
+      if (basisLabels.showDualColumns) costHead.push(basisLabels.secondaryColumnLabel);
       costHead.push(basisLabels.columnLabel);
 
       pushSectionTable(
-        `${options.includeTrajectory ? '7.' : '6.'} HISTÓRICO DE CUSTOS POR COMPETÊNCIA (${basisLabels.columnLabel.toUpperCase()})`,
+        `${options.includeTrajectory ? '7.' : '6.'} HISTÓRICO DE CUSTOS POR COMPETÊNCIA (${
+          basisLabels.showDualColumns
+            ? 'RECEBIDO COLAB. + DESEMBOLSO EMPRESA'
+            : basisLabels.columnLabel.toUpperCase()
+        })`,
         costRows,
         costHead
       );

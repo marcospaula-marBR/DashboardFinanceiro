@@ -70,7 +70,22 @@ export function ProfileExportModal({
   const [exportFormat, setExportFormat] = useState<'pdf' | 'csv'>('pdf');
   const [isUnifiedExport, setIsUnifiedExport] = useState(profile.is_unified_history !== false);
   const [reportMode, setReportMode] = useState<'audit' | 'full'>(initialOnlyCosts ? 'audit' : 'full');
-  const [costBasis, setCostBasis] = useState<ProfileCostBasis>('company_disbursement');
+  const [includeCompanyDisbursement, setIncludeCompanyDisbursement] = useState(true);
+  const [includeEmployeeReceived, setIncludeEmployeeReceived] = useState(false);
+  const costBasis: ProfileCostBasis =
+    includeCompanyDisbursement && includeEmployeeReceived
+      ? 'both'
+      : includeEmployeeReceived
+        ? 'employee_received'
+        : 'company_disbursement';
+  const toggleCompanyDisbursement = () => {
+    if (includeCompanyDisbursement && !includeEmployeeReceived) return;
+    setIncludeCompanyDisbursement(!includeCompanyDisbursement);
+  };
+  const toggleEmployeeReceived = () => {
+    if (includeEmployeeReceived && !includeCompanyDisbursement) return;
+    setIncludeEmployeeReceived(!includeEmployeeReceived);
+  };
 
   // Sincronizar modo quando initialOnlyCosts mudar
   useEffect(() => {
@@ -367,7 +382,8 @@ export function ProfileExportModal({
 
     if (includeCostsHistory && effectiveCosts.length > 0) {
       const isCsvPJ = identity.isPJ;
-      const showCsvFgts = !isCsvPJ && costBasis === 'company_disbursement';
+      const isDualCsv = !isCsvPJ && costBasis === 'both';
+      const showCsvFgts = !isCsvPJ && (costBasis === 'company_disbursement' || isDualCsv);
       const totalLabelCsv = isCsvPJ
         ? 'TOTAL REAL FATURADO'
         : costBasis === 'employee_received'
@@ -395,14 +411,27 @@ export function ProfileExportModal({
           csv += `13º Salário e Férias;${(costTotals.decimo + costTotals.ferias).toFixed(2).replace('.', ',')}\n`;
           csv += `Descontos Folha;${costTotals.descontos.toFixed(2).replace('.', ',')}\n`;
         }
-        csv += `${totalLabelCsv};${costTotals.realCost.toFixed(2).replace('.', ',')}\n\n`;
+        if (isDualCsv) {
+          csv += `TOTAL RECEBIDO COLABORADOR;${(costTotals.employeeReceivedTotal ?? costTotals.realCost).toFixed(2).replace('.', ',')}\n`;
+          csv += `TOTAL DESEMBOLSO EMPRESA;${(costTotals.companyDisbursementTotal ?? costTotals.realCost).toFixed(2).replace('.', ',')}\n\n`;
+        } else {
+          csv += `${totalLabelCsv};${costTotals.realCost.toFixed(2).replace('.', ',')}\n\n`;
+        }
       }
       csv += `DETALHAMENTO POR COMPETÊNCIA\n`;
-      csv += `Competência;Regime;Fonte / Origem;${isCsvPJ ? 'Valor Contrato' : 'Valor Contrato (Fixo)'};Bônus;Comissão${showCsvFgts ? ';FGTS' : ''};${colLabelCsv}\n`;
+      csv += isDualCsv
+        ? `Competência;Regime;Fonte / Origem;Valor Contrato (Fixo);Bônus;Comissão;FGTS;Recebido Colab.;Desembolso Empresa\n`
+        : `Competência;Regime;Fonte / Origem;${isCsvPJ ? 'Valor Contrato' : 'Valor Contrato (Fixo)'};Bônus;Comissão${showCsvFgts ? ';FGTS' : ''};${colLabelCsv}\n`;
       sortedCostsCSV.forEach(c => {
-        const cReal = resolveProfileCostAmount(c, costBasis, isCsvPJ);
         const origemLabel = formatCostOrigem(c.origem);
-        csv += `${sanitize(c.competencia.slice(0, 7))};${sanitize(c.vinculo_tipo)};${sanitize(origemLabel)};${(c.valor_fixo || 0).toFixed(2).replace('.', ',')};${(c.valor_bonus || 0).toFixed(2).replace('.', ',')};${(c.valor_comissao || 0).toFixed(2).replace('.', ',')}${showCsvFgts ? ';' + (c.valor_fgts || 0).toFixed(2).replace('.', ',') : ''};${cReal.toFixed(2).replace('.', ',')}\n`;
+        if (isDualCsv) {
+          const cReceived = resolveProfileCostAmount(c, 'employee_received', false);
+          const cDisbursement = resolveProfileCostAmount(c, 'company_disbursement', false);
+          csv += `${sanitize(c.competencia.slice(0, 7))};${sanitize(c.vinculo_tipo)};${sanitize(origemLabel)};${(c.valor_fixo || 0).toFixed(2).replace('.', ',')};${(c.valor_bonus || 0).toFixed(2).replace('.', ',')};${(c.valor_comissao || 0).toFixed(2).replace('.', ',')};${(c.valor_fgts || 0).toFixed(2).replace('.', ',')};${cReceived.toFixed(2).replace('.', ',')};${cDisbursement.toFixed(2).replace('.', ',')}\n`;
+        } else {
+          const cReal = resolveProfileCostAmount(c, costBasis, isCsvPJ);
+          csv += `${sanitize(c.competencia.slice(0, 7))};${sanitize(c.vinculo_tipo)};${sanitize(origemLabel)};${(c.valor_fixo || 0).toFixed(2).replace('.', ',')};${(c.valor_bonus || 0).toFixed(2).replace('.', ',')};${(c.valor_comissao || 0).toFixed(2).replace('.', ',')}${showCsvFgts ? ';' + (c.valor_fgts || 0).toFixed(2).replace('.', ',') : ''};${cReal.toFixed(2).replace('.', ',')}\n`;
+        }
       });
       csv += `\n`;
     }
@@ -654,49 +683,6 @@ export function ProfileExportModal({
             </div>
           )}
 
-          {!identity.isPJ && (reportMode === 'audit' || includeCostsHistory) && (
-            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-black uppercase tracking-wider text-slate-700">
-                  Base de Cálculo dos Custos (CLT / Estágio)
-                </span>
-                <span className="text-[10px] font-semibold text-slate-500">
-                  Meses zerados pré-admissão são removidos
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setCostBasis('company_disbursement')}
-                  className={`text-left p-2.5 min-h-[44px] rounded-xl border transition-all cursor-pointer ${
-                    costBasis === 'company_disbursement'
-                      ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-500/20'
-                      : 'bg-white border-slate-200 hover:border-slate-300'
-                  }`}
-                >
-                  <div className="font-black text-slate-900">Total de Desembolso da Empresa</div>
-                  <div className="text-[10px] text-slate-600 mt-0.5">
-                    Todos os custos (Proventos + FGTS + Retidos + Benefícios)
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCostBasis('employee_received')}
-                  className={`text-left p-2.5 min-h-[44px] rounded-xl border transition-all cursor-pointer ${
-                    costBasis === 'employee_received'
-                      ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-500/20'
-                      : 'bg-white border-slate-200 hover:border-slate-300'
-                  }`}
-                >
-                  <div className="font-black text-slate-900">Somente Recebido pelo Colaborador</div>
-                  <div className="text-[10px] text-slate-600 mt-0.5">
-                    Líquido + Adiantamento + Benefícios (sem INSS/IRRF/FGTS)
-                  </div>
-                </button>
-              </div>
-            </div>
-          )}
-
           {/* BANNER INTERATIVO DE UNIFICAÇÃO DE VÍNCULOS (CLT + PJ) */}
           {previousProfile && (
             <div className="p-4 bg-gradient-to-r from-emerald-50 via-teal-50/40 to-slate-50 border border-emerald-300 rounded-2xl shadow-xs">
@@ -730,49 +716,6 @@ export function ProfileExportModal({
                   />
                   <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600"></div>
                 </label>
-              </div>
-            </div>
-          )}
-
-          {!identity.isPJ && (reportMode === 'audit' || includeCostsHistory) && (
-            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-black uppercase tracking-wider text-slate-700">
-                  Base de Cálculo dos Custos (CLT / Estágio)
-                </span>
-                <span className="text-[10px] font-semibold text-slate-500">
-                  Meses zerados pré-admissão são removidos
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setCostBasis('company_disbursement')}
-                  className={`text-left p-2.5 min-h-[44px] rounded-xl border transition-all cursor-pointer ${
-                    costBasis === 'company_disbursement'
-                      ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-500/20'
-                      : 'bg-white border-slate-200 hover:border-slate-300'
-                  }`}
-                >
-                  <div className="font-black text-slate-900">Total de Desembolso da Empresa</div>
-                  <div className="text-[10px] text-slate-600 mt-0.5">
-                    Todos os custos (Proventos + FGTS + Retidos + Benefícios)
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCostBasis('employee_received')}
-                  className={`text-left p-2.5 min-h-[44px] rounded-xl border transition-all cursor-pointer ${
-                    costBasis === 'employee_received'
-                      ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-500/20'
-                      : 'bg-white border-slate-200 hover:border-slate-300'
-                  }`}
-                >
-                  <div className="font-black text-slate-900">Somente Recebido pelo Colaborador</div>
-                  <div className="text-[10px] text-slate-600 mt-0.5">
-                    Líquido + Adiantamento + Benefícios (sem INSS/IRRF/FGTS)
-                  </div>
-                </button>
               </div>
             </div>
           )}
@@ -1032,36 +975,46 @@ export function ProfileExportModal({
                   Base de Cálculo dos Custos (CLT / Estágio)
                 </span>
                 <span className="text-[10px] font-semibold text-slate-500">
-                  Meses zerados pré-admissão são removidos
+                  Marque uma ou as duas opções — com ambas, Desembolso da Empresa é exibido na última coluna
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                 <button
                   type="button"
-                  onClick={() => setCostBasis('company_disbursement')}
-                  className={`text-left p-2.5 min-h-[44px] rounded-xl border transition-all cursor-pointer ${
-                    costBasis === 'company_disbursement'
+                  onClick={toggleCompanyDisbursement}
+                  className={`text-left p-2.5 min-h-[44px] rounded-xl border transition-all cursor-pointer flex items-start gap-2.5 ${
+                    includeCompanyDisbursement
                       ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-500/20'
                       : 'bg-white border-slate-200 hover:border-slate-300'
                   }`}
                 >
-                  <div className="font-black text-slate-900">Total de Desembolso da Empresa</div>
-                  <div className="text-[10px] text-slate-600 mt-0.5">
-                    Todos os custos (Proventos + FGTS + Retidos + Benefícios)
+                  <span className={`mt-0.5 shrink-0 ${includeCompanyDisbursement ? 'text-emerald-600' : 'text-slate-400'}`}>
+                    {includeCompanyDisbursement ? <CheckSquare size={16} /> : <Square size={16} />}
+                  </span>
+                  <div>
+                    <div className="font-black text-slate-900">Total de Desembolso da Empresa</div>
+                    <div className="text-[10px] text-slate-600 mt-0.5">
+                      Todos os custos (Proventos + FGTS + Retidos + Benefícios)
+                    </div>
                   </div>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCostBasis('employee_received')}
-                  className={`text-left p-2.5 min-h-[44px] rounded-xl border transition-all cursor-pointer ${
-                    costBasis === 'employee_received'
+                  onClick={toggleEmployeeReceived}
+                  className={`text-left p-2.5 min-h-[44px] rounded-xl border transition-all cursor-pointer flex items-start gap-2.5 ${
+                    includeEmployeeReceived
                       ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-500/20'
                       : 'bg-white border-slate-200 hover:border-slate-300'
                   }`}
                 >
-                  <div className="font-black text-slate-900">Somente Recebido pelo Colaborador</div>
-                  <div className="text-[10px] text-slate-600 mt-0.5">
-                    Líquido + Adiantamento + Benefícios (sem INSS/IRRF/FGTS)
+                  <span className={`mt-0.5 shrink-0 ${includeEmployeeReceived ? 'text-amber-600' : 'text-slate-400'}`}>
+                    {includeEmployeeReceived ? <CheckSquare size={16} /> : <Square size={16} />}
+                  </span>
+                  <div>
+                    <div className="font-black text-slate-900">Somente Recebido pelo Colaborador</div>
+                    <div className="text-[10px] text-slate-600 mt-0.5">
+                      Líquido + Adiantamento + Benefícios (sem INSS/IRRF/FGTS)
+                    </div>
                   </div>
                 </button>
               </div>
