@@ -1,0 +1,443 @@
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const ts = require('typescript');
+
+function transpileAndRun(relPath, mocks = {}) {
+  const fullPath = path.resolve(__dirname, '..', relPath);
+  const source = fs.readFileSync(fullPath, 'utf8');
+  const transpiled = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      esModuleInterop: true,
+    },
+  });
+
+  const mod = { exports: {} };
+  const sandbox = {
+    module: mod,
+    exports: mod.exports,
+    require: (id) => {
+      if (Object.prototype.hasOwnProperty.call(mocks, id)) {
+        return mocks[id];
+      }
+      return require(id);
+    },
+    console,
+    Intl,
+    Date,
+    Math,
+    Number,
+    String,
+    Set,
+    Map,
+    Array,
+    Object,
+    Boolean,
+    RegExp,
+    parseInt,
+    parseFloat,
+    isNaN,
+  };
+  vm.runInNewContext(transpiled.outputText, sandbox, { filename: fullPath });
+  return mod.exports;
+}
+
+const textSearch = transpileAndRun('src/lib/text-search.ts');
+const loansTypes = transpileAndRun('src/types/loans.ts');
+const peopleHrSvc = transpileAndRun('src/services/people-hr.service.ts', {
+  '@/lib/supabase': { supabase: {} },
+  '@/types/loans': loansTypes,
+  './loans.service': { LoansService: {} },
+});
+const ingestionSvc = transpileAndRun('src/services/people-ingestion-parser.service.ts');
+const batchParserSvc = transpileAndRun('src/services/people-clt-batch-parser.service.ts', {
+  '@/services/people-ingestion-parser.service': ingestionSvc,
+});
+const nameSimSvc = transpileAndRun('src/utils/nameSimilarity.ts');
+const reconciliationSvc = transpileAndRun('src/services/people-clt-reconciliation.service.ts', {
+  '@/services/people-clt-batch-parser.service': batchParserSvc,
+  '@/services/people-hr.service': peopleHrSvc,
+  '@/utils/nameSimilarity': nameSimSvc,
+  '@/types/loans': loansTypes,
+});
+const verbasSvc = transpileAndRun('src/services/people-verbas-report.service.ts', {
+  '@/services/people-hr.service': peopleHrSvc,
+  '@/lib/text-search': textSearch,
+  '@/types/loans': loansTypes,
+});
+const robotSvc = transpileAndRun('src/services/people-clt-robot-auditor.service.ts', {
+  '@/services/people-clt-batch-parser.service': batchParserSvc,
+  '@/services/people-clt-reconciliation.service': reconciliationSvc,
+  '@/services/people-hr.service': peopleHrSvc,
+  '@/lib/text-search': textSearch,
+  '@/types/loans': loansTypes,
+});
+
+const {
+  extractVerbaValue,
+  buildVerbasReportData,
+  generateVerbasReportHtml,
+  generateVerbasReportCsv,
+} = verbasSvc;
+const {
+  parseFlexibleMoney,
+  parseFlexibleCompetencia,
+  parseTabularRowsToAuditEntries,
+  runBidirectionalCltAudit,
+  buildPendingDivergencesFromAuditReport,
+  generateRobotAuditReportHtml,
+  generateRobotAuditReportCsv,
+} = robotSvc;
+
+console.log('=== TESTES UNITÁRIOS: RELATÓRIOS POR VERBAS & ROBÔ AUDITOR BIDIRECIONAL ===\n');
+
+const employees = [
+  { id: 'e1', name: 'Flávio Pereira <script>alert(1)</script>', company: 'DZM', linkType: 'CLT', status: 'Ativo', document_id: '111.222.333-44', role: 'Oficial' },
+  { id: 'e2', name: 'Lorran Oliveira', company: 'MarBR', linkType: 'CLT', status: 'Ativo', document_id: '555.666.777-88', role: 'Auxiliar' },
+  { id: 'e3', name: 'Carlos Demitido', company: 'DZM', linkType: 'CLT', status: 'Inativo', document_id: '999.888.777-66', role: 'Operador' },
+  { id: 'pj1', name: 'Consultoria PJ LTDA', company: 'DZM', linkType: 'PJ', status: 'Ativo', document_id: '12.345.678/0001-90', role: 'Consultoria' },
+];
+
+const costs = [
+  {
+    id: 'c1',
+    employee_id: 'e1',
+    competencia: '2026-07-01',
+    vinculo_tipo: 'CLT',
+    valor_holerite: 2500,
+    valor_fixo: 2500,
+    valor_vt: 245,
+    valor_vr: 0,
+    valor_cesta: 320,
+    valor_bonus: 248.25,
+    valor_ajuda_custo: 203.48,
+    inss_empregado: 210,
+    desconto_vt: 150,
+    valor_descontos: 360,
+    valor_fgts: 200,
+    verbas_adicionais: { valor_nivel: 203.48 },
+  },
+  {
+    id: 'c2',
+    employee_id: 'e1',
+    competencia: '2026-08-01',
+    vinculo_tipo: 'CLT',
+    valor_holerite: 2500,
+    valor_fixo: 2500,
+    valor_vt: 300,
+    valor_cesta: 320,
+    valor_bonus: 150,
+    valor_ajuda_custo: 0,
+    valor_fgts: 200,
+  },
+  {
+    id: 'c3',
+    employee_id: 'e2',
+    competencia: '2026-07-01',
+    vinculo_tipo: 'CLT',
+    valor_holerite: 2211.68,
+    valor_fixo: 2211.68,
+    inss_empregado: 174.73,
+    valor_pensao_alimenticia: 509.24,
+    desconto_vt: 132.70,
+    desconto_adiantamento: 884.67,
+    valor_adiantamento: 884.67,
+    valor_descontos: 1701.34,
+    valor_fgts: 176.93,
+    valor_vt: 284,
+    valor_vr: 551,
+    valor_cesta: 315,
+  },
+  {
+    id: 'c4',
+    employee_id: 'e3',
+    competencia: '2026-07-01',
+    vinculo_tipo: 'CLT',
+    valor_vt: 198.50,
+    valor_cesta: 0,
+  },
+  {
+    id: 'c-pj',
+    employee_id: 'pj1',
+    competencia: '2026-07-01',
+    vinculo_tipo: 'PJ',
+    valor_fixo: 5000,
+  },
+];
+
+// 1 & 2. Verbas extraction + Matrix vs Analytical reports
+console.log('1/2. extractVerbaValue (Valor Nível, Bonificação, Blocos 1 e 2) + Matriz e Analítico...');
+assert.strictEqual(extractVerbaValue(costs[0], true, 'valorNivel'), 203.48);
+assert.strictEqual(extractVerbaValue(costs[0], true, 'bonus'), 248.25);
+assert.strictEqual(extractVerbaValue(costs[0], true, 'ajudaCustoExtra'), 0);
+assert.strictEqual(extractVerbaValue(costs[2], true, 'bloco1TerceirosFgts'), 860.90);
+assert.strictEqual(extractVerbaValue(costs[2], true, 'bloco2Abatimentos'), 132.70);
+assert.strictEqual(extractVerbaValue(costs[2], true, 'custoEmpresa'), 3405.91);
+assert.strictEqual(extractVerbaValue(costs[2], true, 'liquidoFolha'), 2545.01);
+
+const vtMatrix = buildVerbasReportData({
+  employees,
+  monthlyCosts: costs,
+  selectedVerbas: ['vt'],
+  layout: 'matrix',
+  empresaFilter: 'DZM',
+  vinculoFilter: 'CLT',
+  hideZeroRows: true,
+});
+assert.deepStrictEqual(JSON.parse(JSON.stringify(vtMatrix.competencias)), ['2026-07-01', '2026-08-01']);
+assert.strictEqual(vtMatrix.matrixRows.length, 2, 'e1 e e3 da DZM têm VT > 0; PJ excluído');
+assert.strictEqual(vtMatrix.matrixTotalsByComp['2026-07-01'], 443.50, '245 + 198.50 = 443.50');
+assert.strictEqual(vtMatrix.matrixGrandTotal, 743.50, '443.50 + 300 = 743.50');
+
+const nivelBonusAnalytical = buildVerbasReportData({
+  employees,
+  monthlyCosts: costs,
+  selectedVerbas: ['valorNivel', 'bonus'],
+  layout: 'analytical',
+  empresaFilter: 'ALL',
+  vinculoFilter: 'CLT',
+  hideZeroRows: true,
+});
+assert.strictEqual(nivelBonusAnalytical.analyticalTotalsByVerba.valorNivel, 203.48);
+assert.strictEqual(nivelBonusAnalytical.analyticalTotalsByVerba.bonus, 398.25);
+console.log('   OK!');
+
+// 3 & 4. Accent-insensitive search + Empty case + HTML (XSS + zero purple) + CSV BOM
+console.log('3/4. Filtros sem acento, caso vazio, HTML XSS-safe (zero roxo) e CSV BOM UTF-8...');
+const flavioSearch = buildVerbasReportData({
+  employees,
+  monthlyCosts: costs,
+  selectedVerbas: ['vt'],
+  layout: 'matrix',
+  searchQuery: 'flavio',
+});
+assert.strictEqual(flavioSearch.matrixRows.length, 1);
+
+const emptyRep = buildVerbasReportData({
+  employees: [],
+  monthlyCosts: [],
+  selectedVerbas: ['vt'],
+  layout: 'matrix',
+});
+assert.strictEqual(emptyRep.matrixRows.length, 0);
+assert.strictEqual(emptyRep.matrixGrandTotal, 0);
+
+const repHtml = generateVerbasReportHtml(vtMatrix);
+assert.strictEqual(repHtml.includes('<script>alert(1)</script>'), false, 'HTML deve escapar XSS');
+assert.strictEqual(/purple|violet|indigo|#8b5cf6|#7c3aed/i.test(repHtml), false, 'HTML não pode conter roxo/violeta');
+const repCsv = generateVerbasReportCsv(vtMatrix);
+assert.strictEqual(repCsv.startsWith('\uFEFF'), true);
+assert.strictEqual(repCsv.includes('443,50'), true);
+console.log('   OK!');
+
+// 5 & 6. Tabular parser (Matrix CSV/XLSX & Verba Columns) + flexible parsers
+console.log('5/6. parseTabularRowsToAuditEntries (Matriz Meses + Colunas Verba) e parsers monetário/data...');
+assert.strictEqual(parseFlexibleMoney('R$ 1.234,56'), 1234.56);
+assert.strictEqual(parseFlexibleMoney('320,00'), 320);
+assert.strictEqual(parseFlexibleMoney('—'), 0);
+assert.strictEqual(parseFlexibleCompetencia('mai/26'), '2026-05-01');
+assert.strictEqual(parseFlexibleCompetencia('07/2026'), '2026-07-01');
+assert.strictEqual(parseFlexibleCompetencia('2026-08'), '2026-08-01');
+
+const matrixSheet = [
+  ['RELATORIO VALE TRANSPORTE - DZM'],
+  ['Colaborador', 'jul/26', 'ago/26'],
+  ['Flavio Pereira', 'R$ 245,00', 'R$ 300,00'],
+  ['Desconhecido Teste', '100,00', '-'],
+  ['TOTAL GERAL', '345,00', '300,00'],
+];
+const parsedMatrix = parseTabularRowsToAuditEntries(matrixSheet, {
+  fileName: 'vt_dzm_matriz.xlsx',
+  fileHash: 'hash1',
+});
+assert.strictEqual(parsedMatrix.entries.length, 3, 'Ignora "-" e TOTAL GERAL');
+assert.strictEqual(parsedMatrix.entries[0].category, 'VT');
+assert.strictEqual(parsedMatrix.entries[0].empresa, 'DZM');
+assert.strictEqual(parsedMatrix.entries[0].amount, 245);
+
+const multiColSheet = [
+  ['Colaborador', 'Empresa', 'Competência', 'VT', 'VA / Cesta', 'Bonificação'],
+  ['Lorran Oliveira', 'MarBR', '2026-07-01', 284, 315, 0],
+];
+const parsedMulti = parseTabularRowsToAuditEntries(multiColSheet, {
+  fileName: 'consolidado.csv',
+  fileHash: 'hash2',
+});
+assert.strictEqual(parsedMulti.entries.length, 2, 'Emite VT e VA_CESTA > 0 para Lorran');
+assert.strictEqual(parsedMulti.entries[0].category, 'VT');
+assert.strictEqual(parsedMulti.entries[1].category, 'VA_CESTA');
+console.log('   OK!');
+
+// 7, 8, 9, 10. Bidirectional Robot Auditor: MATCHED, DIVERGENT, ONLY_IN_FILE, ONLY_IN_SYSTEM (Inativo), UNMATCHED, Scope Isolation
+console.log('7/8/9/10. runBidirectionalCltAudit (Bidirecional, Só no Sistema c/ Inativo, Isolamento de Escopo)...');
+const auditEntries = [
+  // DZM 07/2026 VT: e1 = 260 (DIVERGENT vs 245), e3 não veio (deve gerar ONLY_IN_SYSTEM Inativo!), e2 (MarBR) não deve gerar pois escopo VT é DZM 07/2026!
+  {
+    id: 'a1',
+    fileName: 'VT_DZM_07.csv',
+    pageNumber: 1,
+    layoutType: 'PLANILHA_TABULAR',
+    subSource: 'Planilha CSV',
+    empresa: 'DZM',
+    competencia: '2026-07-01',
+    category: 'VT',
+    employeeName: 'Flávio Pereira',
+    cpf: '111.222.333-44',
+    amount: 260,
+  },
+  // DZM 07/2026 VR: e1 tem 0 no sistema -> ONLY_IN_FILE
+  {
+    id: 'a2',
+    fileName: 'VR_DZM_07.csv',
+    pageNumber: 1,
+    layoutType: 'PLANILHA_TABULAR',
+    subSource: 'Planilha CSV',
+    empresa: 'DZM',
+    competencia: '2026-07-01',
+    category: 'VR',
+    employeeName: 'Flávio Pereira',
+    cpf: '111.222.333-44',
+    amount: 450,
+  },
+  // Sem cadastro -> UNMATCHED
+  {
+    id: 'a3',
+    fileName: 'VT_DZM_07.csv',
+    pageNumber: 1,
+    layoutType: 'PLANILHA_TABULAR',
+    subSource: 'Planilha CSV',
+    empresa: 'DZM',
+    competencia: '2026-07-01',
+    category: 'VT',
+    employeeName: 'Pessoa Sem Cadastro XYZ',
+    cpf: '',
+    amount: 150,
+  },
+  // MarBR 07/2026 VA_CESTA: Lorran 315 === 315 -> MATCHED
+  {
+    id: 'a4',
+    fileName: 'VA_MARBR_07.pdf',
+    pageNumber: 1,
+    layoutType: 'VT_VR_VA_MARBRASIL',
+    subSource: 'MarBR PDF',
+    empresa: 'MarBR',
+    competencia: '2026-07-01',
+    category: 'VA_CESTA',
+    employeeName: 'Lorran Oliveira',
+    cpf: '55566677788',
+    amount: 315,
+  },
+];
+
+const auditReport = runBidirectionalCltAudit({
+  entries: auditEntries,
+  employees,
+  existingCosts: costs,
+});
+
+assert.strictEqual(auditReport.summary.totalItems, 5, '4 itens do arquivo + 1 ONLY_IN_SYSTEM (e3 VT DZM 07/2026)');
+assert.strictEqual(auditReport.summary.matchedCount, 1);
+assert.strictEqual(auditReport.summary.divergentCount, 1);
+assert.strictEqual(auditReport.summary.onlyInFileCount, 1);
+assert.strictEqual(auditReport.summary.onlyInSystemCount, 1);
+assert.strictEqual(auditReport.summary.unmatchedCount, 1);
+assert.strictEqual(auditReport.summary.adherencePct, 20);
+
+const onlySys = auditReport.items.find((i) => i.status === 'ONLY_IN_SYSTEM');
+assert.strictEqual(onlySys.employeeId, 'e3');
+assert.strictEqual(onlySys.systemValue, 198.50);
+assert.strictEqual(onlySys.isInactiveEmployee, true, 'Deve sinalizar colaborador Inativo com lançamento no sistema');
+assert.strictEqual(
+  auditReport.items.some((i) => i.employeeId === 'e2' && i.category === 'VT'),
+  false,
+  'Isolamento de escopo: MarBR não pode disparar ONLY_IN_SYSTEM quando só enviou VT da DZM'
+);
+assert.strictEqual(auditReport.summary.totalFileAmount, 1175);
+assert.strictEqual(auditReport.summary.totalSystemAmount, 758.50, '245 (e1 VT) + 198.50 (e3 VT) + 315 (e2 VA)');
+assert.strictEqual(auditReport.summary.netDiffAmount, 416.50, '1175 - 758.50 = 416.50');
+console.log('   OK!');
+
+// 11. Folha SubFieldDiffs (Proventos batem, INSS e FGTS divergem) + Bridge PendingDivergences
+console.log('11. Sub-diferenças na Folha (Proventos OK, INSS/FGTS divergentes) e ponte PendingDivergenceItem...');
+const folhaAudit = runBidirectionalCltAudit({
+  entries: [
+    {
+      id: 'f1',
+      fileName: 'EXTRATOS_DZM.pdf',
+      pageNumber: 1,
+      layoutType: 'DOMINIO_EXTRATO',
+      subSource: 'Domínio DZM',
+      empresa: 'DZM',
+      competencia: '2026-07-01',
+      category: 'FOLHA',
+      employeeName: 'Flávio Pereira',
+      cpf: '11122233344',
+      amount: 2500,
+      payrollPayload: {
+        valor_fixo: 2500,
+        valor_holerite: 2500,
+        valor_hora_extra: 0,
+        valor_adicional_not: 0,
+        salario_familia: 0,
+        valor_ferias: 0,
+        valor_decimo_terceiro: 0,
+        valor_rescisao: 0,
+        valor_outros_recebidos: 0,
+        valor_descontos: 380,
+        inss_empregado: 230, // diverge vs 210
+        irrf_empregado: 0,
+        desconto_vt_6: 150,
+        desconto_beneficios_folha: 0,
+        valor_adiantamento: 0,
+        valor_faltas: 0,
+        dias_faltas: 0,
+        valor_consignado: 0,
+        valor_pensao_alimenticia: 0,
+        valor_fgts: 220, // diverge vs 200
+        valor_folha_liquido: 2120,
+        retidos_terceiros_total: 230,
+        retidos_terceiros_com_fgts: 450,
+        descontos_abatimento_custo: 150,
+        rubricas_proventos: [],
+        rubricas_descontos: [],
+      },
+    },
+  ],
+  employees,
+  existingCosts: costs,
+});
+const folhaItem = folhaAudit.items.find((i) => i.employeeId === 'e1' && i.category === 'FOLHA');
+assert.strictEqual(folhaItem.status, 'DIVERGENT', 'Deve sinalizar divergência quando INSS/FGTS divergem mesmo com Proventos iguais');
+assert.strictEqual(folhaItem.subFieldDiffs.length, 2);
+
+const pendingDivs = buildPendingDivergencesFromAuditReport(auditReport);
+assert.strictEqual(pendingDivs.length, 4, 'Todos os 4 itens não-MATCHED viram PendingDivergenceItem');
+console.log('   OK!');
+
+// 12. Audit Report HTML/CSV + Caso vazio
+console.log('12. Laudo HTML/CSV (XSS + zero roxo + BOM) e caso vazio...');
+const auditHtml = generateRobotAuditReportHtml(auditReport, {
+  fileNames: ['<script>x</script>VT.csv'],
+  onlyIssues: true,
+});
+assert.strictEqual(auditHtml.includes('<script>x</script>'), false);
+assert.strictEqual(auditHtml.includes('<script>alert(1)</script>'), false);
+assert.strictEqual(/purple|violet|indigo|#8b5cf6|#7c3aed/i.test(auditHtml), false);
+
+const auditCsv = generateRobotAuditReportCsv(auditReport, { onlyIssues: true });
+assert.strictEqual(auditCsv.startsWith('\uFEFF'), true);
+assert.strictEqual(auditCsv.includes('Só no Sistema'), true);
+
+const emptyAudit = runBidirectionalCltAudit({
+  entries: [],
+  employees,
+  existingCosts: costs,
+});
+assert.strictEqual(emptyAudit.summary.totalItems, 0);
+assert.strictEqual(emptyAudit.summary.adherencePct, 100);
+console.log('   OK!');
+
+console.log('\n✅ TODOS OS 12 CENÁRIOS DE RELATÓRIOS POR VERBAS & ROBÔ AUDITOR PASSARAM COM SUCESSO!');

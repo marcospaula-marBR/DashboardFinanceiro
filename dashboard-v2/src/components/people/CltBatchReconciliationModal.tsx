@@ -4,12 +4,14 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Archive,
+  ArrowRight,
   Check,
   CheckCircle2,
   Clock,
   Download,
   Edit3,
   FileCheck2,
+  FileSpreadsheet,
   FileText,
   GitCompare,
   History,
@@ -34,6 +36,14 @@ import type {
   CltParsedFileResult,
   CltPayrollPayload,
 } from "@/services/people-clt-batch-parser.service";
+import {
+  buildPendingDivergencesFromAuditReport,
+  generateRobotAuditReportCsv,
+  generateRobotAuditReportHtml,
+  runBidirectionalCltAudit,
+  type RobotAuditItemStatus,
+  type RobotAuditReport,
+} from "@/services/people-clt-robot-auditor.service";
 import {
   ALL_AUDIT_CATEGORIES,
   buildCltReconciliationPlan,
@@ -74,7 +84,7 @@ interface CltBatchReconciliationModalProps {
   onSuccess: () => void;
   employees: Employee[];
   monthlyCosts?: MonthlyCost[];
-  initialTab?: "reconcile" | "divergences" | "coverage";
+  initialTab?: "reconcile" | "robot_audit" | "divergences" | "coverage";
 }
 
 type StatusFilter = "ALL" | "CONFLICT" | "PENDING" | "NEW" | "UNMATCHED" | "MATCHED";
@@ -94,8 +104,26 @@ export function CltBatchReconciliationModal({
   monthlyCosts: propMonthlyCosts,
   initialTab = "reconcile",
 }: CltBatchReconciliationModalProps) {
-  const [activeTab, setActiveTab] = useState<"reconcile" | "divergences" | "coverage">(initialTab);
+  const [activeTab, setActiveTab] = useState<"reconcile" | "robot_audit" | "divergences" | "coverage">(initialTab);
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Aba: Robô Auditor Bidirecional (Arquivo × Sistema, Somente-Leitura)
+  const [robotFiles, setRobotFiles] = useState<File[]>([]);
+  const [robotDefaultCategory, setRobotDefaultCategory] = useState<CltAuditCategory | "AUTO">("AUTO");
+  const [robotDefaultComp, setRobotDefaultComp] = useState<string>("");
+  const [robotDefaultCompany, setRobotDefaultCompany] = useState<string>("");
+  const [robotIsParsing, setRobotIsParsing] = useState(false);
+  const [robotProgressText, setRobotProgressText] = useState("");
+  const [robotProgressPct, setRobotProgressPct] = useState(0);
+  const [robotError, setRobotError] = useState<string | null>(null);
+  const [robotParsedFiles, setRobotParsedFiles] = useState<CltParsedFileResult[]>([]);
+  const [robotReport, setRobotReport] = useState<RobotAuditReport | null>(null);
+  const [robotStatusFilter, setRobotStatusFilter] = useState<"ISSUES" | "ALL" | RobotAuditItemStatus>("ISSUES");
+  const [robotCategoryFilter, setRobotCategoryFilter] = useState<"ALL" | CltAuditCategory>("ALL");
+  const [robotCompanyFilter, setRobotCompanyFilter] = useState<string>("ALL");
+  const [robotSearch, setRobotSearch] = useState<string>("");
+  const [robotIsSavingDivs, setRobotIsSavingDivs] = useState(false);
+  const [robotLoadedCosts, setRobotLoadedCosts] = useState<MonthlyCost[]>([]);
 
   // Etapa 1: Upload Multi-PDF
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -452,6 +480,227 @@ export function CltBatchReconciliationModal({
       setParsingProgressText("");
       setParsingPercent(0);
     }
+  };
+
+  const hasTabularInRobotQueue = useMemo(
+    () =>
+      robotFiles.some((f) => {
+        const lower = f.name.toLowerCase();
+        return lower.endsWith(".csv") || lower.endsWith(".xlsx") || lower.endsWith(".xls");
+      }),
+    [robotFiles]
+  );
+
+  const robotFilteredItems = useMemo(() => {
+    if (!robotReport) return [];
+    const q = robotSearch.trim().toLowerCase();
+    return robotReport.items.filter((it) => {
+      if (robotStatusFilter === "ISSUES" && it.status === "MATCHED") return false;
+      if (
+        robotStatusFilter !== "ALL" &&
+        robotStatusFilter !== "ISSUES" &&
+        it.status !== robotStatusFilter
+      ) {
+        return false;
+      }
+      if (robotCategoryFilter !== "ALL" && it.category !== robotCategoryFilter) return false;
+      if (robotCompanyFilter !== "ALL" && it.company !== robotCompanyFilter) return false;
+      if (q) {
+        const hay = `${it.employeeName} ${it.cpf} ${it.categoryLabel} ${it.note || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [robotReport, robotStatusFilter, robotCategoryFilter, robotCompanyFilter, robotSearch]);
+
+  const handleAddRobotFiles = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const valid = Array.from(files).filter((f) => {
+      const n = f.name.toLowerCase();
+      return n.endsWith(".pdf") || n.endsWith(".csv") || n.endsWith(".xlsx") || n.endsWith(".xls");
+    });
+    setRobotFiles((prev) => {
+      const seen = new Set(prev.map((p) => `${p.name}::${p.size}`));
+      const next = [...prev];
+      for (const f of valid) {
+        const key = `${f.name}::${f.size}`;
+        if (!seen.has(key)) next.push(f);
+      }
+      return next;
+    });
+    setRobotError(null);
+  };
+
+  const handleRunRobotAudit = async () => {
+    if (robotFiles.length === 0) return;
+    setRobotIsParsing(true);
+    setRobotError(null);
+    setRobotProgressText("Iniciando leitura dos relatórios em modo somente-leitura...");
+    setRobotProgressPct(5);
+
+    try {
+      const filesRes: CltParsedFileResult[] = [];
+      for (let i = 0; i < robotFiles.length; i++) {
+        const f = robotFiles[i];
+        setRobotProgressText(`Auditando arquivo ${i + 1} de ${robotFiles.length}: ${f.name}...`);
+        setRobotProgressPct(Math.round(((i + 0.35) / robotFiles.length) * 100));
+
+        const formData = new FormData();
+        formData.append("type", "clt_multi_batch");
+        formData.append("files", f);
+        if (robotDefaultCategory !== "AUTO") formData.append("defaultCategory", robotDefaultCategory);
+        if (robotDefaultComp.trim()) {
+          const ym = robotDefaultComp.trim().slice(0, 7);
+          formData.append("defaultCompetencia", `${ym}-01`);
+        }
+        if (robotDefaultCompany.trim()) formData.append("defaultCompany", robotDefaultCompany.trim());
+
+        const res = await fetch("/api/people/parse-payroll-batch", {
+          method: "POST",
+          body: formData,
+        });
+
+        const rawText = await res.text();
+        let json: { error?: string; files?: CltParsedFileResult[] } = {};
+        try {
+          json = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          json = {};
+        }
+
+        if (!res.ok) {
+          if (res.status === 413) {
+            throw new Error(`O arquivo "${f.name}" excedeu o limite de upload (4,5 MB) da requisição.`);
+          }
+          throw new Error(json.error || `Falha ao ler "${f.name}" (HTTP ${res.status}).`);
+        }
+
+        if (Array.isArray(json.files)) {
+          filesRes.push(...json.files);
+        }
+        setRobotProgressPct(Math.round(((i + 1) / robotFiles.length) * 100));
+      }
+
+      const entries = filesRes.flatMap((f) => f.entries);
+      const warnings = filesRes.flatMap((f) => f.warnings);
+      const competencias = Array.from(new Set(filesRes.flatMap((f) => f.competencias))).sort();
+
+      if (entries.length === 0) {
+        throw new Error(
+          "Nenhum lançamento identificável foi encontrado. Para CSV/Excel, verifique se há coluna 'Colaborador/Nome' e competência válida."
+        );
+      }
+
+      setRobotProgressText("Cruzando Arquivo × Sistema bidirecionalmente...");
+      const costsArrays = await Promise.all(
+        competencias.map((comp) =>
+          PeopleHRService.getMonthlyCostsByCompetencia(comp).catch(() => [] as MonthlyCost[])
+        )
+      );
+      const loadedExisting = costsArrays.flat();
+      const report = runBidirectionalCltAudit({
+        entries,
+        warnings,
+        employees,
+        existingCosts: loadedExisting,
+      });
+
+      setRobotParsedFiles(filesRes);
+      setRobotLoadedCosts(loadedExisting);
+      setRobotReport(report);
+      setRobotStatusFilter(report.summary.issuesCount > 0 ? "ISSUES" : "ALL");
+      setRobotCategoryFilter("ALL");
+      setRobotCompanyFilter("ALL");
+      setRobotSearch("");
+      setActionToast(
+        `Robô Auditor concluiu ${report.summary.totalItems} apontamentos (${report.summary.adherencePct.toFixed(1)}% de aderência).`
+      );
+    } catch (err) {
+      setRobotError(err instanceof Error ? err.message : "Erro ao executar o Robô Auditor.");
+    } finally {
+      setRobotIsParsing(false);
+      setRobotProgressText("");
+      setRobotProgressPct(0);
+    }
+  };
+
+  const handlePrintRobotAuditReport = (onlyIssues: boolean) => {
+    if (!robotReport) return;
+    const html = generateRobotAuditReportHtml(robotReport, {
+      fileNames: robotFiles.map((f) => f.name),
+      onlyIssues,
+    });
+    const w = window.open("", "_blank");
+    if (!w) {
+      alert("Habilite popups no navegador para abrir o laudo de auditoria.");
+      return;
+    }
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+  };
+
+  const handleDownloadRobotAuditCsv = (onlyIssues: boolean) => {
+    if (!robotReport) return;
+    const csv = generateRobotAuditReportCsv(robotReport, { onlyIssues });
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `laudo_robo_auditor_clt_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleRegisterRobotDivergences = async () => {
+    if (!robotReport) return;
+    const divs = buildPendingDivergencesFromAuditReport(robotReport);
+    if (divs.length === 0) {
+      setActionToast("Nenhuma divergência pendente para registrar.");
+      return;
+    }
+    setRobotIsSavingDivs(true);
+    try {
+      await saveCltImportDivergences(
+        {
+          fileNames: robotFiles.map((f) => f.name),
+          competencias: robotReport.byCompetencia.map((c) => c.competencia),
+          batchNote: "Auditoria Bidirecional via Robô Auditor (Somente-Leitura)",
+        },
+        divs
+      );
+      await loadDivergences();
+      setActionToast(`${divs.length} divergência(s) registrada(s) no histórico para tratativas.`);
+      setActiveTab("divergences");
+    } catch (err) {
+      setRobotError(err instanceof Error ? err.message : "Erro ao salvar divergências.");
+    } finally {
+      setRobotIsSavingDivs(false);
+    }
+  };
+
+  const handleSendRobotToReconciliation = () => {
+    if (robotParsedFiles.length === 0) return;
+    const entries = robotParsedFiles.flatMap((f) => f.entries);
+    const warnings = robotParsedFiles.flatMap((f) => f.warnings);
+    const plan = buildCltReconciliationPlan({
+      entries,
+      employees,
+      existingCosts: robotLoadedCosts,
+      warnings,
+    });
+    setParsedFiles(robotParsedFiles);
+    setExistingCosts(robotLoadedCosts);
+    setAllWarnings(warnings);
+    setRows(plan.rows);
+    setCompFilter("ALL");
+    setEmpresaFilter("ALL");
+    setCategoryFilter("ALL");
+    setHideResolvedConflicts(false);
+    setStatusFilter(plan.stats.conflictCellsCount > 0 ? "CONFLICT" : "ALL");
+    setStep("audit");
+    setActiveTab("reconcile");
+    setActionToast("Arquivos transferidos para a Mesa de Conciliação!");
   };
 
   const handleRowCellUpdate = (
@@ -930,6 +1179,23 @@ export function CltBatchReconciliationModal({
               >
                 <FileCheck2 size={14} />
                 <span>Conciliar PDFs</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("robot_audit")}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                  activeTab === "robot_audit"
+                    ? "bg-white dark:bg-slate-700 text-sky-700 dark:text-sky-300 shadow-xs"
+                    : "text-slate-600 dark:text-slate-300"
+                }`}
+              >
+                <ShieldCheck size={14} />
+                <span>Robô Auditor</span>
+                {robotReport && robotReport.summary.issuesCount > 0 && (
+                  <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-rose-500 text-white font-black">
+                    {robotReport.summary.issuesCount}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
@@ -2055,6 +2321,568 @@ export function CltBatchReconciliationModal({
                       </div>
                     );
                   })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ─── ABA: ROBÔ AUDITOR BIDIRECIONAL (ARQUIVO × SISTEMA, SOMENTE-LEITURA) ─── */}
+          {activeTab === "robot_audit" && (
+            <div className="space-y-4">
+              <div className="p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 text-sky-900 dark:text-sky-200">
+                  <ShieldCheck size={16} className="text-sky-600 shrink-0" />
+                  <span>
+                    <strong>Modo Somente-Leitura:</strong> cruza PDFs (Domínio, VT, VR, VA/Flash, Nível &amp; Bônus) ou planilhas <strong>CSV / Excel</strong> nos dois sentidos (<em>Arquivo → Sistema</em> e <em>Sistema → Arquivo</em>) sem alterar nenhum dado no banco.
+                  </span>
+                </div>
+                {robotReport && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRobotReport(null);
+                      setRobotFiles([]);
+                      setRobotParsedFiles([]);
+                      setRobotError(null);
+                    }}
+                    className="px-3 py-1.5 rounded-xl border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 text-sky-800 dark:text-sky-200 font-bold text-[11px] cursor-pointer"
+                  >
+                    Nova Auditoria
+                  </button>
+                )}
+              </div>
+
+              {robotError && (
+                <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 text-xs font-bold text-rose-800 dark:text-rose-200 flex items-center gap-2">
+                  <AlertTriangle size={15} className="shrink-0" />
+                  <span>{robotError}</span>
+                </div>
+              )}
+
+              {!robotReport && (
+                <div className="max-w-3xl mx-auto space-y-4">
+                  <label
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      handleAddRobotFiles(e.dataTransfer.files);
+                    }}
+                    className="block border-2 border-dashed border-sky-300 dark:border-sky-800 rounded-2xl p-6 sm:p-8 text-center bg-slate-50 dark:bg-slate-800/40 hover:border-sky-500 transition-colors cursor-pointer"
+                  >
+                    <Upload className="mx-auto mb-2.5 text-sky-600" size={28} />
+                    <div className="text-sm font-black text-slate-800 dark:text-slate-100">
+                      Arraste ou selecione os arquivos para o Robô Auditor
+                    </div>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Aceita PDFs oficiais (Domínio, VT, VR, VA/Flash, Bonificação) e planilhas <strong>.XLSX, .XLS ou .CSV</strong>
+                    </p>
+                    <input
+                      type="file"
+                      multiple
+                      accept=".pdf,.xlsx,.xls,.csv"
+                      className="hidden"
+                      onChange={(e) => handleAddRobotFiles(e.target.files)}
+                    />
+                  </label>
+
+                  {robotFiles.length > 0 && (
+                    <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-black uppercase text-slate-600 dark:text-slate-300">
+                          {robotFiles.length} arquivo(s) selecionado(s)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setRobotFiles([])}
+                          className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                        >
+                          Limpar fila
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {robotFiles.map((f, idx) => (
+                          <div
+                            key={`${f.name}-${idx}`}
+                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <FileSpreadsheet size={14} className="text-sky-600 shrink-0" />
+                              <span className="truncate font-bold">{f.name}</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRobotFiles((prev) => prev.filter((_, pIdx) => pIdx !== idx))
+                              }
+                              className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                              aria-label="Remover arquivo"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+
+                      {hasTabularInRobotQueue && (
+                        <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div>
+                            <label className="text-[10px] font-black uppercase text-amber-800 dark:text-amber-300 block mb-1">
+                              Categoria Padrão (Planilha)
+                            </label>
+                            <select
+                              value={robotDefaultCategory}
+                              onChange={(e) =>
+                                setRobotDefaultCategory(e.target.value as CltAuditCategory | "AUTO")
+                              }
+                              className="w-full min-h-[38px] px-2 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-bold"
+                            >
+                              <option value="AUTO">Detectar Automático</option>
+                              <option value="VT">Vale Transporte (VT)</option>
+                              <option value="VR">Vale Refeição (VR)</option>
+                              <option value="VA_CESTA">VA / Cesta / Flash</option>
+                              <option value="BONIFICACAO">Bonificação</option>
+                              <option value="VALOR_NIVEL">Valor Nível</option>
+                              <option value="AJUDA_CUSTO">Ajuda de Custo</option>
+                              <option value="FOLHA">Folha (Proventos)</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-black uppercase text-amber-800 dark:text-amber-300 block mb-1">
+                              Competência Padrão (se sem mês)
+                            </label>
+                            <input
+                              type="month"
+                              value={robotDefaultComp}
+                              onChange={(e) => setRobotDefaultComp(e.target.value)}
+                              className="w-full min-h-[38px] px-2 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-bold"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-black uppercase text-amber-800 dark:text-amber-300 block mb-1">
+                              Empresa (Opcional)
+                            </label>
+                            <select
+                              value={robotDefaultCompany}
+                              onChange={(e) => setRobotDefaultCompany(e.target.value)}
+                              className="w-full min-h-[38px] px-2 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-bold"
+                            >
+                              <option value="">Detectar / Pelo Cadastro</option>
+                              <option value="DZM">DZM</option>
+                              <option value="MarBR">Mar Brasil (MarBR)</option>
+                              <option value="G2">G2</option>
+                            </select>
+                          </div>
+                        </div>
+                      )}
+
+                      {robotIsParsing && (
+                        <div className="space-y-1.5">
+                          <div className="flex justify-between text-[11px] font-bold text-sky-700 dark:text-sky-300">
+                            <span>{robotProgressText}</span>
+                            <span>{robotProgressPct}%</span>
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-sky-600 transition-all duration-300"
+                              style={{ width: `${robotProgressPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={robotIsParsing}
+                          onClick={handleRunRobotAudit}
+                          className="min-h-[44px] w-full sm:w-auto px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-black flex items-center justify-center gap-2 shadow-md cursor-pointer"
+                        >
+                          {robotIsParsing ? (
+                            <Loader2 size={16} className="animate-spin" />
+                          ) : (
+                            <ShieldCheck size={16} />
+                          )}
+                          <span>Executar Robô Auditor (Somente-Leitura)</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {robotReport && (
+                <div className="space-y-4">
+                  {/* KPIs de Conformidade */}
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
+                    <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800">
+                      <div className="text-[10px] font-black uppercase text-emerald-700 dark:text-emerald-300">Aderência</div>
+                      <div className="text-xl font-black text-emerald-800 dark:text-emerald-200 tabular-nums">
+                        {robotReport.summary.adherencePct.toFixed(1)}%
+                      </div>
+                      <div className="text-[10px] text-emerald-700/80 dark:text-emerald-400">
+                        {robotReport.summary.matchedCount} de {robotReport.summary.totalItems}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800">
+                      <div className="text-[10px] font-black uppercase text-amber-700 dark:text-amber-300">Divergentes</div>
+                      <div className="text-xl font-black text-amber-800 dark:text-amber-200 tabular-nums">
+                        {robotReport.summary.divergentCount}
+                      </div>
+                      <div className="text-[10px] text-amber-700/80">Valor diferente</div>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800">
+                      <div className="text-[10px] font-black uppercase text-rose-700 dark:text-rose-300">Só no Sistema</div>
+                      <div className="text-xl font-black text-rose-800 dark:text-rose-200 tabular-nums">
+                        {robotReport.summary.onlyInSystemCount}
+                      </div>
+                      <div className="text-[10px] text-rose-700/80">Ausente no arquivo</div>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/40 border border-sky-300 dark:border-sky-800">
+                      <div className="text-[10px] font-black uppercase text-sky-700 dark:text-sky-300">Só no Arquivo</div>
+                      <div className="text-xl font-black text-sky-800 dark:text-sky-200 tabular-nums">
+                        {robotReport.summary.onlyInFileCount}
+                      </div>
+                      <div className="text-[10px] text-sky-700/80">Faltando no banco</div>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                      <div className="text-[10px] font-black uppercase text-slate-500">Total Arquivo</div>
+                      <div className="text-sm sm:text-base font-black text-slate-900 dark:text-white tabular-nums mt-0.5">
+                        {formatCurrency(robotReport.summary.totalFileAmount)}
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        Sistema: {formatCurrency(robotReport.summary.totalSystemAmount)}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-800">
+                      <div className="text-[10px] font-black uppercase text-slate-400">Δ Líquido</div>
+                      <div className="text-sm sm:text-base font-black tabular-nums mt-0.5">
+                        {robotReport.summary.netDiffAmount > 0 ? "+" : ""}
+                        {formatCurrency(robotReport.summary.netDiffAmount)}
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        Não ident.: {robotReport.summary.unmatchedCount}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Ações Rápidas do Laudo & Pontes Opcionais */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handlePrintRobotAuditReport(true)}
+                        className="min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Printer size={14} /> Laudo Divergências (PDF)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handlePrintRobotAuditReport(false)}
+                        className="min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Printer size={14} /> Laudo Completo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadRobotAuditCsv(false)}
+                        className="min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Download size={14} /> CSV Auditoria
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {robotReport.summary.issuesCount > 0 && (
+                        <button
+                          type="button"
+                          disabled={robotIsSavingDivs}
+                          onClick={handleRegisterRobotDivergences}
+                          className="min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          {robotIsSavingDivs ? (
+                            <Loader2 size={14} className="animate-spin" />
+                          ) : (
+                            <History size={14} />
+                          )}
+                          <span>Registrar Pendências ({robotReport.summary.issuesCount})</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleSendRobotToReconciliation}
+                        className="min-h-[40px] sm:min-h-[34px] px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <span>Enviar p/ Conciliação</span>
+                        <ArrowRight size={14} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Filtros da Auditoria */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap gap-1">
+                      {(
+                        [
+                          { k: "ISSUES", label: `Divergências & Lacunas (${robotReport.summary.issuesCount})` },
+                          { k: "DIVERGENT", label: `Divergentes (${robotReport.summary.divergentCount})` },
+                          { k: "ONLY_IN_SYSTEM", label: `Só Sistema (${robotReport.summary.onlyInSystemCount})` },
+                          { k: "ONLY_IN_FILE", label: `Só Arquivo (${robotReport.summary.onlyInFileCount})` },
+                          { k: "MATCHED", label: `Conferidos (${robotReport.summary.matchedCount})` },
+                          { k: "ALL", label: `Todos (${robotReport.summary.totalItems})` },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.k}
+                          type="button"
+                          onClick={() => setRobotStatusFilter(tab.k)}
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer ${
+                            robotStatusFilter === tab.k
+                              ? "bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900"
+                              : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <select
+                      value={robotCategoryFilter}
+                      onChange={(e) => setRobotCategoryFilter(e.target.value as "ALL" | CltAuditCategory)}
+                      className="min-h-[34px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                    >
+                      <option value="ALL">Todas as Verbas</option>
+                      {robotReport.byCategory.map((c) => (
+                        <option key={c.category} value={c.category}>
+                          {c.categoryLabel} ({c.totalItems})
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      value={robotCompanyFilter}
+                      onChange={(e) => setRobotCompanyFilter(e.target.value)}
+                      className="min-h-[34px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                    >
+                      <option value="ALL">Todas Empresas</option>
+                      {Array.from(new Set(robotReport.items.map((it) => it.company).filter((c) => c && c !== "-")))
+                        .sort((a, b) => a.localeCompare(b, "pt-BR"))
+                        .map((comp) => (
+                          <option key={comp} value={comp}>
+                            {comp}
+                          </option>
+                        ))}
+                    </select>
+
+                    <div className="relative flex-1 min-w-[180px]">
+                      <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="text"
+                        value={robotSearch}
+                        onChange={(e) => setRobotSearch(e.target.value)}
+                        placeholder="Filtrar colaborador ou observação..."
+                        className="w-full min-h-[34px] pl-8 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Mobile Cards */}
+                  <div className="sm:hidden space-y-2">
+                    {robotFilteredItems.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-500 border border-dashed rounded-2xl">
+                        Nenhum apontamento encontrado neste filtro.
+                      </div>
+                    ) : (
+                      robotFilteredItems.map((it) => (
+                        <div
+                          key={it.id}
+                          className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                                  it.status === "MATCHED"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : it.status === "DIVERGENT"
+                                    ? "bg-amber-100 text-amber-800"
+                                    : it.status === "ONLY_IN_SYSTEM"
+                                    ? "bg-rose-100 text-rose-800"
+                                    : it.status === "ONLY_IN_FILE"
+                                    ? "bg-sky-100 text-sky-800"
+                                    : "bg-slate-200 text-slate-700"
+                                }`}
+                              >
+                                {it.status === "MATCHED"
+                                  ? "Conferido"
+                                  : it.status === "DIVERGENT"
+                                  ? "Divergente"
+                                  : it.status === "ONLY_IN_SYSTEM"
+                                  ? "Só no Sistema"
+                                  : it.status === "ONLY_IN_FILE"
+                                  ? "Só no Arquivo"
+                                  : "Não Identificado"}
+                              </span>
+                              <p className="text-xs font-black mt-1">
+                                {it.employeeName}
+                                {it.isInactiveEmployee && (
+                                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] uppercase">
+                                    Inativo
+                                  </span>
+                                )}
+                              </p>
+                              <p className="text-[10px] text-slate-500">
+                                {formatCompShort(it.competencia)} · {it.company} · {it.categoryLabel}
+                              </p>
+                            </div>
+                            <span
+                              className={`text-xs font-black tabular-nums ${
+                                Math.abs(it.diffAmount) <= 0.01
+                                  ? "text-emerald-700"
+                                  : "text-rose-700"
+                              }`}
+                            >
+                              {it.diffAmount > 0 ? "+" : ""}
+                              {formatCurrency(it.diffAmount)}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2 text-[11px] bg-slate-50 dark:bg-slate-800/60 p-2 rounded-xl">
+                            <div>
+                              <span className="text-slate-400 block text-[9px] font-bold uppercase">Arquivo</span>
+                              <strong className="tabular-nums">{formatCurrency(it.fileValue)}</strong>
+                            </div>
+                            <div>
+                              <span className="text-slate-400 block text-[9px] font-bold uppercase">Sistema</span>
+                              <strong className="tabular-nums">{formatCurrency(it.systemValue)}</strong>
+                            </div>
+                          </div>
+                          {(it.note || (it.subFieldDiffs && it.subFieldDiffs.length > 0)) && (
+                            <div className="text-[10px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 p-2 rounded-xl space-y-1">
+                              {it.note && <p className="font-semibold">{it.note}</p>}
+                              {it.subFieldDiffs?.map((sd) => (
+                                <p key={sd.field}>
+                                  • <strong>{sd.label}:</strong> Arq {formatCurrency(sd.fileValue)} × Sis {formatCurrency(sd.systemValue)}
+                                </p>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  {/* Desktop Table */}
+                  <div className="hidden sm:block rounded-2xl border border-slate-200 dark:border-slate-800 overflow-x-auto max-h-[380px]">
+                    <table className="w-full text-xs border-collapse">
+                      <thead className="sticky top-0 bg-slate-900 text-slate-100 z-10">
+                        <tr>
+                          <th className="px-3 py-2.5 text-left text-[10px] font-black uppercase">Status</th>
+                          <th className="px-2.5 py-2.5 text-left text-[10px] font-black uppercase">Comp.</th>
+                          <th className="px-2.5 py-2.5 text-left text-[10px] font-black uppercase">Empresa</th>
+                          <th className="px-3 py-2.5 text-left text-[10px] font-black uppercase">Colaborador</th>
+                          <th className="px-2.5 py-2.5 text-left text-[10px] font-black uppercase">Verba</th>
+                          <th className="px-3 py-2.5 text-right text-[10px] font-black uppercase">Arquivo</th>
+                          <th className="px-3 py-2.5 text-right text-[10px] font-black uppercase">Sistema</th>
+                          <th className="px-3 py-2.5 text-right text-[10px] font-black uppercase">Diferença (Δ)</th>
+                          <th className="px-3 py-2.5 text-left text-[10px] font-black uppercase">Diagnóstico</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {robotFilteredItems.length === 0 ? (
+                          <tr>
+                            <td colSpan={9} className="p-8 text-center text-slate-500">
+                              Nenhum apontamento encontrado neste filtro.
+                            </td>
+                          </tr>
+                        ) : (
+                          robotFilteredItems.map((it) => (
+                            <tr key={it.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 align-top">
+                              <td className="px-3 py-2 whitespace-nowrap">
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                                    it.status === "MATCHED"
+                                      ? "bg-emerald-100 text-emerald-800"
+                                      : it.status === "DIVERGENT"
+                                      ? "bg-amber-100 text-amber-800"
+                                      : it.status === "ONLY_IN_SYSTEM"
+                                      ? "bg-rose-100 text-rose-800"
+                                      : it.status === "ONLY_IN_FILE"
+                                      ? "bg-sky-100 text-sky-800"
+                                      : "bg-slate-200 text-slate-700"
+                                  }`}
+                                >
+                                  {it.status === "MATCHED"
+                                    ? "Conferido"
+                                    : it.status === "DIVERGENT"
+                                    ? "Divergente"
+                                    : it.status === "ONLY_IN_SYSTEM"
+                                    ? "Só Sistema"
+                                    : it.status === "ONLY_IN_FILE"
+                                    ? "Só Arquivo"
+                                    : "Não Ident."}
+                                </span>
+                              </td>
+                              <td className="px-2.5 py-2 font-mono text-[11px] whitespace-nowrap">
+                                {formatCompShort(it.competencia)}
+                              </td>
+                              <td className="px-2.5 py-2 whitespace-nowrap">{it.company}</td>
+                              <td className="px-3 py-2">
+                                <div className="font-bold">
+                                  {it.employeeName}
+                                  {it.isInactiveEmployee && (
+                                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black uppercase">
+                                      Inativo
+                                    </span>
+                                  )}
+                                </div>
+                                {it.cpf && <div className="text-[10px] text-slate-400 font-mono">{it.cpf}</div>}
+                              </td>
+                              <td className="px-2.5 py-2 whitespace-nowrap font-semibold">{it.categoryLabel}</td>
+                              <td className="px-3 py-2 text-right tabular-nums font-bold whitespace-nowrap">
+                                {formatCurrency(it.fileValue)}
+                              </td>
+                              <td className="px-3 py-2 text-right tabular-nums font-bold whitespace-nowrap">
+                                {formatCurrency(it.systemValue)}
+                              </td>
+                              <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">
+                                <span
+                                  className={`font-black ${
+                                    Math.abs(it.diffAmount) <= 0.01
+                                      ? "text-emerald-700"
+                                      : it.diffAmount > 0
+                                      ? "text-sky-700"
+                                      : "text-rose-700"
+                                  }`}
+                                >
+                                  {it.diffAmount > 0 ? "+" : ""}
+                                  {formatCurrency(it.diffAmount)}
+                                </span>
+                                {it.diffPct !== null && Math.abs(it.diffAmount) > 0.01 && (
+                                  <div className="text-[10px] text-slate-400">
+                                    {it.diffPct > 0 ? "+" : ""}
+                                    {it.diffPct.toFixed(1)}%
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 max-w-xs">
+                                <div>{it.note || it.sourceDetails || "—"}</div>
+                                {it.subFieldDiffs && it.subFieldDiffs.length > 0 && (
+                                  <div className="mt-1 p-1.5 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[10px] text-amber-900 dark:text-amber-200 space-y-0.5">
+                                    {it.subFieldDiffs.map((sd) => (
+                                      <div key={sd.field}>
+                                        <strong>{sd.label}:</strong> Arq {formatCurrency(sd.fileValue)} × Sis {formatCurrency(sd.systemValue)}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
             </div>

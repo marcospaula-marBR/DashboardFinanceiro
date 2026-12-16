@@ -19,6 +19,7 @@ import { BatchReplicateCostsModal } from "@/components/people/BatchReplicateCost
 import { BprCockpitModal } from "@/components/people/BprCockpitModal";
 import { CompetenciasCostsListModal } from "@/components/people/CompetenciasCostsListModal";
 import { ProfileExportModal } from "@/components/people/ProfileExportModal";
+import { VerbasReportBuilderModal } from "@/components/people/VerbasReportBuilderModal";
 import { PeopleHRService, calculateRowFinancials, resolveCltCostTotal } from "@/services/people-hr.service";
 import { buildCompactExecutiveContext } from "@/services/people-costs-analytics.service";
 import { PeopleService } from "@/services/people.service";
@@ -37,7 +38,7 @@ import {
   UserCog, Plus, HandCoins, Coins, Landmark, Target,
   ChevronLeft, LayoutGrid, List, HeartPulse, ShieldAlert, Award,
   ChevronDown, TrendingUp, DollarSign, Wallet, Zap, Wifi, BarChart3,
-  FileText, Printer, Database, Trash2, FileSpreadsheet, FolderDown, Building2, Copy, MapPin, Table, Clock, Phone, Check, CheckSquare, GitCompare
+  FileText, Printer, Database, Trash2, FileSpreadsheet, FolderDown, Building2, Copy, MapPin, Table, Clock, Phone, Check, CheckSquare, GitCompare, ShieldCheck
 } from "lucide-react";
 import { 
   isExternalEntity, 
@@ -146,6 +147,8 @@ export default function PeoplePage() {
   const [isClearCostHistoryModalOpen, setIsClearCostHistoryModalOpen] = useState(false);
   const [isCltImportModalOpen, setIsCltImportModalOpen] = useState(false);
   const [isCltBatchReconcileModalOpen, setIsCltBatchReconcileModalOpen] = useState(false);
+  const [cltBatchInitialTab, setCltBatchInitialTab] = useState<"reconcile" | "robot_audit">("reconcile");
+  const [isVerbasReportModalOpen, setIsVerbasReportModalOpen] = useState(false);
   const [isPjImportModalOpen, setIsPjImportModalOpen] = useState(false);
   const [isBatchReplicateModalOpen, setIsBatchReplicateModalOpen] = useState(false);
   const [isBprModalOpen, setIsBprModalOpen] = useState(false);
@@ -1905,10 +1908,42 @@ export default function PeoplePage() {
                           Arquivos PDF &amp; Extratos
                         </div>
 
+                        {/* Option: Robô Auditor Bidirecional (Arquivo × Sistema) */}
+                        <button
+                          onClick={() => {
+                            setIsImportMenuOpen(false);
+                            setCltBatchInitialTab("robot_audit");
+                            setIsCltBatchReconcileModalOpen(true);
+                          }}
+                          className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-800 bg-sky-50/70 hover:bg-sky-100/70 hover:text-sky-900 flex items-center gap-2.5 transition-colors border-b border-sky-100"
+                        >
+                          <ShieldCheck className="w-4 h-4 text-sky-600 shrink-0" />
+                          <div>
+                            <div className="font-extrabold">Robô Auditor (Arquivo × Sistema)</div>
+                            <div className="text-[10px] text-sky-700 font-semibold">Leitura PDF / CSV / Excel · Bidirecional Somente-Leitura</div>
+                          </div>
+                        </button>
+
+                        {/* Option: Relatório Configurável por Verbas / Benefícios */}
+                        <button
+                          onClick={() => {
+                            setIsImportMenuOpen(false);
+                            setIsVerbasReportModalOpen(true);
+                          }}
+                          className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-emerald-50/60 hover:text-emerald-900 flex items-center gap-2.5 transition-colors border-b border-slate-100"
+                        >
+                          <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <div>
+                            <div className="font-extrabold">Relatório por Verbas / Benefícios</div>
+                            <div className="text-[10px] text-slate-500 font-normal">Matriz ou Analítico (VT, VR, VA, Nível, Bônus, Folha)</div>
+                          </div>
+                        </button>
+
                         {/* Option: Conciliação CLT em Lote (Multi-PDF) */}
                         <button
                           onClick={() => {
                             setIsImportMenuOpen(false);
+                            setCltBatchInitialTab("reconcile");
                             setIsCltBatchReconcileModalOpen(true);
                           }}
                           className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-800 bg-emerald-50/70 hover:bg-emerald-100/70 hover:text-emerald-900 flex items-center gap-2.5 transition-colors border-b border-emerald-100"
@@ -3277,6 +3312,15 @@ export default function PeoplePage() {
         }}
         employees={scopedEmployees}
         monthlyCosts={scopedMonthlyCosts}
+        initialTab={cltBatchInitialTab}
+      />
+
+      <VerbasReportBuilderModal
+        isOpen={isVerbasReportModalOpen}
+        onClose={() => setIsVerbasReportModalOpen(false)}
+        employees={scopedEmployees}
+        monthlyCosts={scopedMonthlyCosts}
+        defaultVinculo={activeScope === 'juridico_pj' ? 'PJ' : 'CLT'}
       />
 
       <PjImportAuditModal

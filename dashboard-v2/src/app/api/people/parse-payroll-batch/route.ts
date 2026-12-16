@@ -1,14 +1,17 @@
 import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import { GoogleGenAI, Type, type Schema } from '@google/genai';
+import * as XLSX from 'xlsx';
 // @ts-expect-error pdf-parse internal module has no bundled types
 import pdfParse from 'pdf-parse/lib/pdf-parse.js';
 import {
   buildPdfPageLayout,
+  CltAuditCategory,
   CltParsedFileResult,
   parseCltPdfPages,
   PdfPageLayout,
 } from '@/services/people-clt-batch-parser.service';
+import { parseTabularRowsToAuditEntries } from '@/services/people-clt-robot-auditor.service';
 import {
   detectXmlDocumentType,
   normalizeDetectedCompany,
@@ -240,13 +243,72 @@ export async function POST(req: Request) {
         ].filter((item): item is File => item instanceof File);
 
         if (uploadedFiles.length === 0) {
-          return NextResponse.json({ error: 'Nenhum arquivo PDF enviado para conciliação CLT.' }, { status: 400 });
+          return NextResponse.json({ error: 'Nenhum arquivo enviado para auditoria/conciliação CLT.' }, { status: 400 });
         }
+
+        const defaultCategoryRaw = String(peekFormData.get('defaultCategory') || 'AUTO').trim();
+        const defaultCategory = (defaultCategoryRaw || 'AUTO') as CltAuditCategory | 'AUTO';
+        const defaultCompetencia = String(peekFormData.get('defaultCompetencia') || '').trim();
+        const defaultCompany = String(peekFormData.get('defaultCompany') || '').trim();
 
         const results: CltParsedFileResult[] = [];
         for (const f of uploadedFiles) {
           const fBuf = Buffer.from(await f.arrayBuffer());
           const fHash = crypto.createHash('sha256').update(fBuf).digest('hex');
+          const lowerName = String(f.name || '').toLowerCase();
+          const mime = String(f.type || '').toLowerCase();
+          const isCsv = lowerName.endsWith('.csv') || mime.includes('csv');
+          const isExcel =
+            lowerName.endsWith('.xlsx') ||
+            lowerName.endsWith('.xls') ||
+            mime.includes('spreadsheet') ||
+            mime.includes('excel');
+
+          if (isCsv || isExcel) {
+            let workbook: XLSX.WorkBook;
+            if (isCsv) {
+              const utf8 = fBuf.toString('utf8');
+              const csvText = utf8.includes('\uFFFD') ? fBuf.toString('latin1') : utf8;
+              workbook = XLSX.read(csvText, { type: 'string', raw: true });
+            } else {
+              workbook = XLSX.read(fBuf, { type: 'buffer', raw: true });
+            }
+
+            const combinedEntries: CltParsedFileResult['entries'] = [];
+            const combinedWarnings: CltParsedFileResult['warnings'] = [];
+            const combinedComps = new Set<string>();
+
+            for (const sheetName of workbook.SheetNames || []) {
+              const ws = workbook.Sheets[sheetName];
+              if (!ws) continue;
+              const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
+              const sheetParsed = parseTabularRowsToAuditEntries(rows, {
+                fileName: f.name || (isCsv ? 'planilha.csv' : 'planilha.xlsx'),
+                fileHash: fHash,
+                sheetName,
+                defaultCategory,
+                defaultCompetencia,
+                defaultCompany,
+              });
+              combinedEntries.push(...sheetParsed.entries);
+              combinedWarnings.push(...sheetParsed.warnings);
+              sheetParsed.competencias.forEach((c) => combinedComps.add(c));
+            }
+
+            results.push({
+              fileName: f.name || (isCsv ? 'planilha.csv' : 'planilha.xlsx'),
+              fileHash: fHash,
+              numPages: Math.max(1, workbook.SheetNames?.length || 1),
+              detectedLayouts: ['PLANILHA_TABULAR'],
+              competencias: Array.from(combinedComps).sort(),
+              entries: combinedEntries,
+              ignoredItems: [],
+              warnings: combinedWarnings,
+              pageChecks: [],
+            });
+            continue;
+          }
+
           const pages: PdfPageLayout[] = [];
           let pageIdx = 0;
 

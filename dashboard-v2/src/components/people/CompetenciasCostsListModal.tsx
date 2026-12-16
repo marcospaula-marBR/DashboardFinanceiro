@@ -4,7 +4,7 @@ import {
   X, Calendar, Filter, Search, Trash2, Edit3, Loader2, 
   CheckCircle2, AlertTriangle, ArrowUpDown, DollarSign, Wallet, 
   Users, ChevronRight, ChevronDown, FileSpreadsheet, RotateCcw, Building2, Briefcase, Download, Upload,
-  Printer, FileText, CheckSquare, Square, Check, SlidersHorizontal, Eye, Lock, Layers, Save, Coins, Receipt, Info, Sparkles, GitCompare
+  Printer, FileText, CheckSquare, Square, Check, SlidersHorizontal, Eye, Lock, Layers, Save, Coins, Receipt, Info, Sparkles, GitCompare, ShieldCheck
 } from 'lucide-react';
 import { Employee, MonthlyCost } from '@/types/loans';
 import { PeopleHRService, calculateRowFinancials, resolveCltCostTotal, RowFinancials } from '@/services/people-hr.service';
@@ -20,6 +20,7 @@ import { buildCompetenciasAnomalyMap } from '@/services/people-cost-anomaly.serv
 import { CltBatchReconciliationModal } from '@/components/people/CltBatchReconciliationModal';
 import { CostImportStagingModal } from '@/components/people/CostImportStagingModal';
 import { PeopleCostsCopilotModal } from '@/components/people/PeopleCostsCopilotModal';
+import { VerbasReportBuilderModal } from '@/components/people/VerbasReportBuilderModal';
 
 interface CompetenciasCostsListModalProps {
   isOpen: boolean;
@@ -92,6 +93,8 @@ export function CompetenciasCostsListModal({
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isCltMultiBatchModalOpen, setIsCltMultiBatchModalOpen] = useState(false);
+  const [cltBatchInitialTab, setCltBatchInitialTab] = useState<'reconcile' | 'robot_audit'>('reconcile');
+  const [isVerbasReportModalOpen, setIsVerbasReportModalOpen] = useState(false);
   const [isCopilotModalOpen, setIsCopilotModalOpen] = useState(false);
   const [includeThirdPartyAndFgts, setIncludeThirdPartyAndFgts] = useState(true);
 
@@ -1009,16 +1012,42 @@ export function CompetenciasCostsListModal({
               <span>Copiloto Custos</span>
             </button>
             {!isPjOnlyView && (
-              <button
-                type="button"
-                onClick={() => setIsCltMultiBatchModalOpen(true)}
-                className="px-3 py-1.5 min-h-[38px] text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-all flex items-center gap-1.5 shadow-sm active:scale-95"
-                title="Auditoria Multi-PDF CLT com comparação campo a campo e histórico de divergências"
-              >
-                <GitCompare size={14} className="text-emerald-400" />
-                <span>Auditoria Multi-PDF CLT</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCltBatchInitialTab('robot_audit');
+                    setIsCltMultiBatchModalOpen(true);
+                  }}
+                  className="px-3 py-1.5 min-h-[38px] text-xs font-bold text-white bg-sky-700 hover:bg-sky-800 rounded-xl transition-all flex items-center gap-1.5 shadow-sm active:scale-95"
+                  title="Robô Auditor Bidirecional (Arquivo × Sistema, Somente-Leitura) para PDF, CSV e Excel"
+                >
+                  <ShieldCheck size={14} className="text-sky-200" />
+                  <span>Robô Auditor</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCltBatchInitialTab('reconcile');
+                    setIsCltMultiBatchModalOpen(true);
+                  }}
+                  className="px-3 py-1.5 min-h-[38px] text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-all flex items-center gap-1.5 shadow-sm active:scale-95"
+                  title="Auditoria Multi-PDF CLT com comparação campo a campo e histórico de divergências"
+                >
+                  <GitCompare size={14} className="text-emerald-400" />
+                  <span>Auditoria Multi-PDF CLT</span>
+                </button>
+              </>
             )}
+            <button
+              type="button"
+              onClick={() => setIsVerbasReportModalOpen(true)}
+              className="px-3 py-1.5 min-h-[38px] text-xs font-bold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 rounded-xl transition-all flex items-center gap-1.5 shadow-2xs active:scale-95"
+              title="Gerar relatório configurável por verbas/benefícios (VT, VR, VA/Flash, Bônus, Nível, Folha)"
+            >
+              <FileSpreadsheet size={14} className="text-emerald-600 dark:text-emerald-400" />
+              <span>Relatório por Verba</span>
+            </button>
             <button
               type="button"
               onClick={() => setIsImportModalOpen(true)}
@@ -2754,7 +2783,7 @@ export function CompetenciasCostsListModal({
           />
         )}
 
-        {/* MODAL DE AUDITORIA & CONCILIAÇÃO CLT MULTI-PDF */}
+        {/* MODAL DE AUDITORIA & CONCILIAÇÃO CLT MULTI-PDF / ROBÔ AUDITOR */}
         {isCltMultiBatchModalOpen && (
           <CltBatchReconciliationModal
             isOpen={isCltMultiBatchModalOpen}
@@ -2766,6 +2795,30 @@ export function CompetenciasCostsListModal({
             }}
             employees={employees}
             monthlyCosts={localCosts}
+            initialTab={cltBatchInitialTab}
+          />
+        )}
+
+        {/* MODAL DE RELATÓRIOS CONFIGURÁVEIS POR VERBAS / BENEFÍCIOS */}
+        {isVerbasReportModalOpen && (
+          <VerbasReportBuilderModal
+            isOpen={isVerbasReportModalOpen}
+            onClose={() => setIsVerbasReportModalOpen(false)}
+            employees={employees}
+            monthlyCosts={activeCosts}
+            defaultCompany={selectedEmpresa !== 'all' ? selectedEmpresa : 'ALL'}
+            defaultVinculo={
+              selectedVinculo === 'CLT' || selectedVinculo === 'ESTAGIO' || selectedVinculo === 'PJ'
+                ? selectedVinculo
+                : 'CLT'
+            }
+            defaultCompetencias={
+              selectedCompetencia !== 'all'
+                ? [selectedCompetencia]
+                : selectedCompetencias.length > 0
+                ? selectedCompetencias
+                : []
+            }
           />
         )}
 

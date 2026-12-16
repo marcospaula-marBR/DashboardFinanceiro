@@ -22,6 +22,7 @@ export type CltLayoutType =
   | 'BONIFICACAO_NIVEIS'
   | 'VT_VR_VA_MARBRASIL'
   | 'VT_FLASH_DZM'
+  | 'PLANILHA_TABULAR'
   | 'UNKNOWN';
 
 export type CltBatchWarningType =
