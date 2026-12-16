@@ -1007,7 +1007,11 @@ export const PeopleHRService = {
           await supabase.from('people_monthly_costs').delete().in('id', duplicateIds);
         }
 
-        return data;
+        this.invalidateCostsCache(cleanPayload.competencia);
+        return {
+          ...data,
+          ...(data.verbas_adicionais || {}),
+        } as MonthlyCost;
       }
     }
 
@@ -1019,7 +1023,10 @@ export const PeopleHRService = {
       .single();
     if (error) throw error;
     this.invalidateCostsCache(cleanPayload.competencia);
-    return data;
+    return {
+      ...data,
+      ...(data.verbas_adicionais || {}),
+    } as MonthlyCost;
   },
 
   async saveMonthlyCostsBatch(batch: Partial<MonthlyCost>[]): Promise<void> {

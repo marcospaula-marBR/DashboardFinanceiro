@@ -91,6 +91,9 @@ const {
   buildPendingDivergencesFromAuditReport,
   generateRobotAuditReportHtml,
   generateRobotAuditReportCsv,
+  serializeRobotAuditSession,
+  deserializeRobotAuditSession,
+  buildSubDiffExecutiveExplanation,
 } = robotSvc;
 
 console.log('=== TESTES UNITÁRIOS: RELATÓRIOS POR VERBAS & ROBÔ AUDITOR BIDIRECIONAL ===\n');
@@ -681,7 +684,76 @@ assert.strictEqual(sanitizeAuditRecordId(null), null);
   assert.strictEqual(/purple|violet|indigo|#8b5cf6|#7c3aed/i.test(subDiffHtml), false);
   console.log('   OK!');
 
-  console.log('\n✅ TODOS OS 15 CENÁRIOS DE RELATÓRIOS POR VERBAS, ROBÔ AUDITOR E AUDITORIA PASSARAM COM SUCESSO!');
+  // 16. Persistência de sessão do Robô Auditor + explicação executiva para sub-rubricas divergentes (caso Andrea 11/2026)
+  console.log('16. Persistência de sessão Robô Auditor & Explicação Executiva (Banco x PDF)...');
+  assert.strictEqual(
+    serializeRobotAuditSession({ fileNames: [], parsedFiles: [], acknowledgedMap: {}, savedAt: '2026-12-16' }),
+    null,
+    'Sessão sem arquivos não deve ser serializada'
+  );
+  assert.strictEqual(deserializeRobotAuditSession('{corrompido'), null);
+  assert.strictEqual(deserializeRobotAuditSession('{"parsedFiles":[]}'), null);
+
+  const rawSession = serializeRobotAuditSession({
+    fileNames: ['EXTRATOS_DZM.pdf'],
+    parsedFiles: [
+      {
+        fileName: 'EXTRATOS_DZM.pdf',
+        fileHash: 'h-dzm-11',
+        competencias: ['2026-11-01'],
+        entries: [
+          {
+            id: 'e-andrea',
+            fileName: 'EXTRATOS_DZM.pdf',
+            pageNumber: 44,
+            layoutType: 'DOMINIO_EXTRATO',
+            subSource: 'DOMINIO_MENSAL',
+            empresa: 'DZM',
+            competencia: '2026-11-01',
+            category: 'FOLHA',
+            employeeName: 'ANDREA APARECIDA DE OLIVEIRA FERREIRA',
+            cpf: '26152321859',
+            amount: 2796.06,
+          },
+        ],
+        warnings: [],
+        ignoredItems: [],
+      },
+    ],
+    acknowledgedMap: { 'emp-1::2026-11::FOLHA': { decision: 'KEEP_CURRENT', note: 'Conferido' } },
+    savedAt: '2026-12-16T13:50:00Z',
+  });
+  assert.ok(rawSession);
+  const restoredSession = deserializeRobotAuditSession(rawSession);
+  assert.ok(restoredSession);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(restoredSession.fileNames)), ['EXTRATOS_DZM.pdf']);
+  assert.strictEqual(restoredSession.parsedFiles.length, 1);
+  assert.strictEqual(restoredSession.acknowledgedMap['emp-1::2026-11::FOLHA'].decision, 'KEEP_CURRENT');
+
+  const andreaExplain = buildSubDiffExecutiveExplanation({
+    fileValue: 2796.06,
+    systemValue: 2796.06,
+    diffAmount: 0,
+    subDiffsAbsTotal: 338.31,
+    subFieldDiffs: [
+      { field: 'inss_empregado', label: 'INSS Retido', fileValue: 227.32, systemValue: 0, diffAmount: 227.32 },
+      { field: 'desconto_vt_6', label: 'Desconto VT (6%)', fileValue: 110.99, systemValue: 0, diffAmount: 110.99 },
+    ],
+  });
+  assert.strictEqual(andreaExplain.isSubDiffOnly, true);
+  assert.strictEqual(andreaExplain.headline.includes('2 rubrica(s)'), true);
+  assert.strictEqual(andreaExplain.headline.includes('2.796,06'), true);
+
+  const mainDiffExplain = buildSubDiffExecutiveExplanation({
+    fileValue: 2500,
+    systemValue: 2200,
+    diffAmount: 300,
+  });
+  assert.strictEqual(mainDiffExplain.isSubDiffOnly, false);
+  assert.strictEqual(mainDiffExplain.badgeLabel, 'Diferença no valor principal');
+  console.log('   OK!');
+
+  console.log('\n✅ TODOS OS 16 CENÁRIOS DE RELATÓRIOS POR VERBAS, ROBÔ AUDITOR E AUDITORIA PASSARAM COM SUCESSO!');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

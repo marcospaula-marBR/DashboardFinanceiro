@@ -1240,3 +1240,97 @@ export function generateRobotAuditReportCsv(
   }
   return '\uFEFF' + lines.join('\r\n');
 }
+
+export const ROBOT_AUDIT_SESSION_STORAGE_KEY = 'clt_robot_audit_session_v1';
+
+export interface RobotAuditPersistedSession {
+  fileNames: string[];
+  parsedFiles: CltParsedFileResult[];
+  acknowledgedMap: Record<string, RobotAcknowledgedDecision>;
+  savedAt: string;
+}
+
+/**
+ * Serializa a sessão atual do Robô Auditor para armazenamento em sessionStorage sem perda dos arquivos parseados.
+ */
+export function serializeRobotAuditSession(session: RobotAuditPersistedSession): string | null {
+  if (!session || !Array.isArray(session.parsedFiles) || session.parsedFiles.length === 0) {
+    return null;
+  }
+  try {
+    return JSON.stringify({
+      fileNames: Array.isArray(session.fileNames) ? session.fileNames : [],
+      parsedFiles: session.parsedFiles,
+      acknowledgedMap: session.acknowledgedMap || {},
+      savedAt: session.savedAt || new Date().toISOString(),
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Restaura com segurança uma sessão salva do Robô Auditor, ignorando JSON corrompido ou payload inválido.
+ */
+export function deserializeRobotAuditSession(
+  raw: string | null | undefined
+): RobotAuditPersistedSession | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<RobotAuditPersistedSession> | null;
+    if (!parsed || !Array.isArray(parsed.parsedFiles) || parsed.parsedFiles.length === 0) {
+      return null;
+    }
+    return {
+      fileNames: Array.isArray(parsed.fileNames)
+        ? parsed.fileNames.filter((n): n is string => typeof n === 'string')
+        : parsed.parsedFiles.map((f) => f.fileName).filter(Boolean),
+      parsedFiles: parsed.parsedFiles,
+      acknowledgedMap:
+        parsed.acknowledgedMap && typeof parsed.acknowledgedMap === 'object'
+          ? parsed.acknowledgedMap
+          : {},
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export interface SubDiffExecutiveExplanation {
+  isSubDiffOnly: boolean;
+  badgeLabel: string;
+  headline: string;
+  actionHint: string;
+}
+
+/**
+ * Gera explicação executiva objetiva quando o valor principal (ex.: Proventos da Folha) já confere no banco
+ * e a divergência está nas sub-rubricas de descontos/encargos.
+ */
+export function buildSubDiffExecutiveExplanation(item: {
+  fileValue: number;
+  systemValue: number;
+  diffAmount: number;
+  subFieldDiffs?: RobotAuditSubDiff[];
+  subDiffsAbsTotal?: number;
+}): SubDiffExecutiveExplanation {
+  const subCount = item.subFieldDiffs?.length || 0;
+  if (Math.abs(item.diffAmount) <= 0.01 && subCount > 0) {
+    return {
+      isSubDiffOnly: true,
+      badgeLabel: 'Sub-rubricas divergentes',
+      headline: `Os Proventos já conferem no banco (${formatBrMoney(item.systemValue)}), mas ${subCount} rubrica(s) de descontos/FGTS estão zeradas ou diferentes no Banco Atual.`,
+      actionHint:
+        'Ao clicar em "Aplicar Arquivo no Banco Agora" (ou "Usar Novo"), os Proventos permanecem iguais e o sistema grava as sub-rubricas do PDF no banco.',
+    };
+  }
+
+  return {
+    isSubDiffOnly: false,
+    badgeLabel: Math.abs(item.diffAmount) <= 0.01 ? 'Conferido' : 'Diferença no valor principal',
+    headline: `Valor no Arquivo: ${formatBrMoney(item.fileValue)} · Valor Atual no Sistema: ${formatBrMoney(item.systemValue)} (${item.diffAmount >= 0 ? '+' : ''}${formatBrMoney(item.diffAmount)}).`,
+    actionHint:
+      'Escolha "Aplicar Arquivo no Banco Agora" para gravar o novo valor ou "Manter Atual" para preservar o banco e registrar pendência.',
+  };
+}

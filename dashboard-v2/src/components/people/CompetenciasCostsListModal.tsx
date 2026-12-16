@@ -2785,21 +2785,19 @@ export function CompetenciasCostsListModal({
           />
         )}
 
-        {/* MODAL DE AUDITORIA & CONCILIAÇÃO CLT MULTI-PDF / ROBÔ AUDITOR */}
-        {isCltMultiBatchModalOpen && (
-          <CltBatchReconciliationModal
-            isOpen={isCltMultiBatchModalOpen}
-            onClose={() => setIsCltMultiBatchModalOpen(false)}
-            onSuccess={() => {
-              onCostDeleted();
-              setSuccessToast("Conciliação CLT Multi-PDF aplicada com sucesso!");
-              setTimeout(() => setSuccessToast(null), 3500);
-            }}
-            employees={employees}
-            monthlyCosts={localCosts}
-            initialTab={cltBatchInitialTab}
-          />
-        )}
+        {/* MODAL DE AUDITORIA & CONCILIAÇÃO CLT MULTI-PDF / ROBÔ AUDITOR (mantido montado para preservar sessão) */}
+        <CltBatchReconciliationModal
+          isOpen={isCltMultiBatchModalOpen}
+          onClose={() => setIsCltMultiBatchModalOpen(false)}
+          onSuccess={() => {
+            onCostDeleted();
+            setSuccessToast("Conciliação CLT Multi-PDF aplicada com sucesso!");
+            setTimeout(() => setSuccessToast(null), 3500);
+          }}
+          employees={employees}
+          monthlyCosts={localCosts}
+          initialTab={cltBatchInitialTab}
+        />
 
         {/* MODAL DE RELATÓRIOS CONFIGURÁVEIS POR VERBAS / BENEFÍCIOS */}
         {isVerbasReportModalOpen && (

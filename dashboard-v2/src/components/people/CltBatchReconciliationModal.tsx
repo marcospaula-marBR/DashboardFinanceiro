@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertTriangle,
   Archive,
+  ArrowLeft,
   ArrowRight,
   Check,
   CheckCircle2,
@@ -51,9 +52,13 @@ import {
 } from "@/services/people-clt-payroll-exceptions.service";
 import {
   buildPendingDivergencesFromAuditReport,
+  buildSubDiffExecutiveExplanation,
+  deserializeRobotAuditSession,
   generateRobotAuditReportCsv,
   generateRobotAuditReportHtml,
+  ROBOT_AUDIT_SESSION_STORAGE_KEY,
   runBidirectionalCltAudit,
+  serializeRobotAuditSession,
   type RobotAcknowledgedDecision,
   type RobotAuditItem,
   type RobotAuditItemStatus,
@@ -147,6 +152,9 @@ export function CltBatchReconciliationModal({
   const [robotDetailLinkEmpId, setRobotDetailLinkEmpId] = useState<string>("");
   const [robotDetailBusy, setRobotDetailBusy] = useState<boolean>(false);
   const [robotDetailError, setRobotDetailError] = useState<string | null>(null);
+  const [robotFileNames, setRobotFileNames] = useState<string[]>([]);
+  const [isRobotReconcileOverlayOpen, setIsRobotReconcileOverlayOpen] = useState(false);
+  const [isRobotDivOverlayOpen, setIsRobotDivOverlayOpen] = useState(false);
   const prevIsOpenRef = useRef(false);
   const prevInitialTabRef = useRef(initialTab);
 
@@ -322,6 +330,81 @@ export function CltBatchReconciliationModal({
     return () => clearTimeout(t);
   }, [actionToast]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (robotParsedFiles.length === 0) return;
+    const effectiveNames =
+      robotFileNames.length > 0 ? robotFileNames : robotParsedFiles.map((f) => f.fileName);
+    const serialized = serializeRobotAuditSession({
+      fileNames: effectiveNames,
+      parsedFiles: robotParsedFiles,
+      acknowledgedMap: robotAcknowledgedMap,
+      savedAt: new Date().toISOString(),
+    });
+    if (serialized) {
+      try {
+        window.sessionStorage.setItem(ROBOT_AUDIT_SESSION_STORAGE_KEY, serialized);
+      } catch {
+        // Ignora limite de quota do sessionStorage mantendo estado em memória
+      }
+    }
+  }, [robotParsedFiles, robotAcknowledgedMap, robotFileNames]);
+
+  useEffect(() => {
+    if (!isOpen || typeof window === "undefined") return;
+    if (robotParsedFiles.length > 0 || robotIsParsing) return;
+    const restored = deserializeRobotAuditSession(
+      window.sessionStorage.getItem(ROBOT_AUDIT_SESSION_STORAGE_KEY)
+    );
+    if (!restored || restored.parsedFiles.length === 0) return;
+
+    let cancelled = false;
+    const hydrateRestoredAudit = async () => {
+      try {
+        const rules = await loadLearnedPayrollRubricaRules().catch(
+          () => ({}) as Record<string, LearnedPayrollRubricaRule>
+        );
+        if (cancelled) return;
+        setLearnedRubricaRules(rules);
+        const entries = restored.parsedFiles.flatMap((f) =>
+          f.entries.map((e) =>
+            e.payrollPayload
+              ? { ...e, payrollPayload: applyLearnedRulesToPayrollPayload(e.payrollPayload, rules) }
+              : e
+          )
+        );
+        const warnings = restored.parsedFiles.flatMap((f) => f.warnings);
+        const comps = Array.from(new Set(restored.parsedFiles.flatMap((f) => f.competencias))).sort();
+        const costsArrays = await Promise.all(
+          comps.map((comp) =>
+            PeopleHRService.getMonthlyCostsByCompetencia(comp).catch(() => [] as MonthlyCost[])
+          )
+        );
+        if (cancelled) return;
+        const loadedExisting = costsArrays.flat();
+        const report = runBidirectionalCltAudit({
+          entries,
+          warnings,
+          employees,
+          existingCosts: loadedExisting,
+          acknowledgedKeys: restored.acknowledgedMap,
+        });
+        setRobotParsedFiles(restored.parsedFiles);
+        setRobotFileNames(restored.fileNames);
+        setRobotAcknowledgedMap(restored.acknowledgedMap);
+        setRobotLoadedCosts(loadedExisting);
+        setRobotReport(report);
+        setRobotStatusFilter(report.summary.issuesCount > 0 ? "ISSUES" : "ALL");
+      } catch {
+        // Ignora falha silenciosa de hidratação da sessão
+      }
+    };
+    void hydrateRestoredAudit();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, robotParsedFiles.length, robotIsParsing, employees]);
+
   const stats = useMemo(() => computeReconciliationStats(rows), [rows]);
 
   const availableComps = useMemo(
@@ -412,8 +495,6 @@ export function CltBatchReconciliationModal({
     () => Array.from(new Set(flattenedDivergences.map((i) => i.competencia).filter(Boolean))).sort().reverse(),
     [flattenedDivergences]
   );
-
-  if (!isOpen) return null;
 
   const handleAddFiles = (fileList: FileList | null) => {
     if (!fileList) return;
@@ -665,6 +746,7 @@ export function CltBatchReconciliationModal({
       });
 
       setRobotParsedFiles(filesRes);
+      setRobotFileNames(robotFiles.map((f) => f.name));
       setRobotLoadedCosts(loadedExisting);
       setRobotReport(report);
       setRobotStatusFilter(report.summary.issuesCount > 0 ? "ISSUES" : "ALL");
@@ -685,8 +767,9 @@ export function CltBatchReconciliationModal({
 
   const handlePrintRobotAuditReport = (onlyIssues: boolean) => {
     if (!robotReport) return;
+    const activeNames = robotFileNames.length > 0 ? robotFileNames : robotFiles.map((f) => f.name);
     const html = generateRobotAuditReportHtml(robotReport, {
-      fileNames: robotFiles.map((f) => f.name),
+      fileNames: activeNames,
       onlyIssues,
     });
     const w = window.open("", "_blank");
@@ -718,11 +801,12 @@ export function CltBatchReconciliationModal({
       setActionToast("Nenhuma divergência pendente para registrar.");
       return;
     }
+    const activeNames = robotFileNames.length > 0 ? robotFileNames : robotFiles.map((f) => f.name);
     setRobotIsSavingDivs(true);
     try {
       await saveCltImportDivergences(
         {
-          fileNames: robotFiles.map((f) => f.name),
+          fileNames: activeNames,
           competencias: robotReport.byCompetencia.map((c) => c.competencia),
           batchNote: "Auditoria Bidirecional via Robô Auditor (Somente-Leitura)",
         },
@@ -730,7 +814,7 @@ export function CltBatchReconciliationModal({
       );
       await loadDivergences();
       setActionToast(`${divs.length} divergência(s) registrada(s) no histórico para tratativas.`);
-      setActiveTab("divergences");
+      setIsRobotDivOverlayOpen(true);
     } catch (err) {
       setRobotError(err instanceof Error ? err.message : "Erro ao salvar divergências.");
     } finally {
@@ -931,9 +1015,10 @@ export function CltBatchReconciliationModal({
           auditorNote: noteText || undefined,
           status: "PENDENTE",
         };
+        const activeNames = robotFileNames.length > 0 ? robotFileNames : robotFiles.map((f) => f.name);
         await saveCltImportDivergences(
           {
-            fileNames: robotFiles.map((f) => f.name),
+            fileNames: activeNames,
             competencias: [item.competencia],
             batchNote: `Tratativa unitária via Robô Auditor (${targetEmp?.name || item.employeeName} · ${item.categoryLabel})`,
           },
@@ -988,12 +1073,13 @@ export function CltBatchReconciliationModal({
     setHideResolvedConflicts(false);
     setStatusFilter(focus?.searchQuery ? "ALL" : plan.stats.conflictCellsCount > 0 ? "CONFLICT" : "ALL");
     setStep("audit");
-    setActiveTab("reconcile");
     setSelectedRobotItem(null);
+    setIsRobotDivOverlayOpen(false);
+    setIsRobotReconcileOverlayOpen(true);
     setActionToast(
       focus?.searchQuery
-        ? `Abrindo ${focus.searchQuery} na Mesa de Conciliação!`
-        : "Arquivos transferidos para a Mesa de Conciliação!"
+        ? `Abrindo ${focus.searchQuery} em janela sobreposta (Robô Auditor preservado).`
+        : "Conciliação aberta em nova janela (Robô Auditor preservado abaixo)."
     );
   };
 
@@ -1641,6 +1727,62 @@ export function CltBatchReconciliationModal({
     setStep("upload");
   };
 
+  const renderReconcileFooter = (inOverlay: boolean) => (
+    <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+      <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-3">
+        <span>
+          <strong className="text-emerald-700 dark:text-emerald-400">{stats.approvedCellsCount}</strong> células para gravar (preservando demais campos)
+        </span>
+        <span>•</span>
+        <span>
+          <strong className="text-amber-700 dark:text-amber-400">{stats.pendingDivergenceCount + stats.unmatchedRowsCount}</strong> divergências/pendências para tratativa
+        </span>
+      </div>
+      <div className="flex items-center gap-2 justify-end">
+        <button
+          type="button"
+          onClick={() => {
+            if (inOverlay) {
+              setIsRobotReconcileOverlayOpen(false);
+            } else {
+              resetWorkflow();
+            }
+          }}
+          className="min-h-[44px] px-4 py-2 rounded-2xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer"
+        >
+          {inOverlay ? (
+            <>
+              <ArrowLeft size={14} />
+              <span>Voltar ao Robô Auditor</span>
+            </>
+          ) : (
+            <span>Voltar / Trocar PDFs</span>
+          )}
+        </button>
+        <button
+          type="button"
+          disabled={isCommitting}
+          onClick={handleCommit}
+          className="min-h-[44px] px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-black flex items-center gap-2 shadow-sm cursor-pointer"
+        >
+          {isCommitting ? (
+            <>
+              <Loader2 size={16} className="animate-spin" />
+              <span>Homologando...</span>
+            </>
+          ) : (
+            <>
+              <ShieldCheck size={16} />
+              <span>Homologar &amp; Registrar Pendências</span>
+            </>
+          )}
+        </button>
+      </div>
+    </div>
+  );
+
+  if (!isOpen) return null;
+
   return (
     <div
       className={`fixed inset-0 z-[70] flex items-center justify-center ${
@@ -1674,7 +1816,11 @@ export function CltBatchReconciliationModal({
             <div className="flex bg-slate-200/70 dark:bg-slate-800 p-1 rounded-xl">
               <button
                 type="button"
-                onClick={() => setActiveTab("reconcile")}
+                onClick={() => {
+                  setIsRobotReconcileOverlayOpen(false);
+                  setIsRobotDivOverlayOpen(false);
+                  setActiveTab("reconcile");
+                }}
                 className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
                   activeTab === "reconcile"
                     ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs"
@@ -1686,7 +1832,11 @@ export function CltBatchReconciliationModal({
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab("robot_audit")}
+                onClick={() => {
+                  setIsRobotReconcileOverlayOpen(false);
+                  setIsRobotDivOverlayOpen(false);
+                  setActiveTab("robot_audit");
+                }}
                 className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
                   activeTab === "robot_audit"
                     ? "bg-white dark:bg-slate-700 text-sky-700 dark:text-sky-300 shadow-xs"
@@ -1703,7 +1853,11 @@ export function CltBatchReconciliationModal({
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab("divergences")}
+                onClick={() => {
+                  setIsRobotReconcileOverlayOpen(false);
+                  setIsRobotDivOverlayOpen(false);
+                  setActiveTab("divergences");
+                }}
                 className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
                   activeTab === "divergences"
                     ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs"
@@ -1720,7 +1874,11 @@ export function CltBatchReconciliationModal({
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab("coverage")}
+                onClick={() => {
+                  setIsRobotReconcileOverlayOpen(false);
+                  setIsRobotDivOverlayOpen(false);
+                  setActiveTab("coverage");
+                }}
                 className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
                   activeTab === "coverage"
                     ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs"
@@ -1782,11 +1940,46 @@ export function CltBatchReconciliationModal({
             </div>
           )}
 
-          {/* ─── ABA 1: CONCILIAÇÃO MULTI-PDF ─── */}
-          {activeTab === "reconcile" && (
-            <>
+          {/* ─── ABA 1: CONCILIAÇÃO MULTI-PDF (TAMBÉM ABERTA EM JANELA SOBREPOSTA AO ROBÔ AUDITOR) ─── */}
+          {(activeTab === "reconcile" || isRobotReconcileOverlayOpen) && (
+            <div
+              className={
+                isRobotReconcileOverlayOpen
+                  ? "fixed inset-0 z-[85] flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-sm"
+                  : ""
+              }
+            >
+              <div
+                className={
+                  isRobotReconcileOverlayOpen
+                    ? "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-6xl max-h-[94vh] flex flex-col shadow-2xl overflow-hidden"
+                    : ""
+                }
+              >
+                {isRobotReconcileOverlayOpen && (
+                  <div className="p-3 sm:p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                    <div>
+                      <h4 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                        <FileCheck2 size={16} className="text-emerald-600" />
+                        <span>Mesa de Conciliação CLT (sobreposta ao Robô Auditor)</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        Seu relatório do Robô Auditor permanece preservado abaixo sem precisar reenviar arquivos.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsRobotReconcileOverlayOpen(false)}
+                      className="min-h-[44px] px-4 py-2 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowLeft size={14} />
+                      <span>Voltar ao Robô Auditor (manter relatório)</span>
+                    </button>
+                  </div>
+                )}
+                <div className={isRobotReconcileOverlayOpen ? "flex-1 overflow-y-auto p-3 sm:p-5 space-y-4" : "space-y-4"}>
               {/* STEP 1: UPLOAD MULTI-PDF */}
-              {step === "upload" && (
+              {!isRobotReconcileOverlayOpen && step === "upload" && (
                 <div className="space-y-4 max-w-4xl mx-auto">
                   <div
                     onDragOver={(e) => e.preventDefault()}
@@ -2254,9 +2447,19 @@ export function CltBatchReconciliationModal({
                                         : "NOVO · PENDENTE"
                                       : "IGUAL";
 
+                                  const isFolhaWithSubDiff =
+                                    cell.category === "FOLHA" &&
+                                    Math.abs(cell.deltaAbs) <= 0.01 &&
+                                    (cell.payrollSubDiffs?.length || 0) > 0;
+                                  const subDiffTotal = (cell.payrollSubDiffs || []).reduce(
+                                    (s, d) => s + Math.abs(d.diffAmount),
+                                    0
+                                  );
                                   const actionCaption =
                                     cell.decision === "USE_NEW"
-                                      ? `Gravará ${formatCurrency(cell.effectiveNewValue)} no banco ao clicar em Homologar.`
+                                      ? isFolhaWithSubDiff
+                                        ? `Atualizará as sub-rubricas divergentes no banco (mantendo Proventos em ${formatCurrency(cell.effectiveNewValue)}) ao homologar.`
+                                        : `Gravará ${formatCurrency(cell.effectiveNewValue)} no banco ao clicar em Homologar.`
                                       : cell.decision === "ADD_COMPLEMENT"
                                         ? `Somará ${formatCurrency(cell.currentValue)} + ${formatCurrency(cell.proposedValue)} = ${formatCurrency(cell.effectiveNewValue)} ao homologar.`
                                         : cell.decision === "KEEP_CURRENT"
@@ -2321,32 +2524,43 @@ export function CltBatchReconciliationModal({
                                       {/* Comparação Atual x Relatório x Delta */}
                                       <div className="grid grid-cols-3 gap-1.5 text-[11px] bg-white dark:bg-slate-900 rounded-lg p-2 border border-slate-200/70 dark:border-slate-700">
                                         <div>
-                                          <div className="text-[9px] font-bold uppercase text-slate-400">Banco Atual</div>
+                                          <div className="text-[9px] font-bold uppercase text-slate-400">
+                                            {cell.category === "FOLHA" ? "Proventos (Banco)" : "Banco Atual"}
+                                          </div>
                                           <div className="font-bold text-slate-700 dark:text-slate-300 tabular-nums">
                                             {formatCurrency(cell.currentValue)}
                                           </div>
                                         </div>
                                         <div>
-                                          <div className="text-[9px] font-bold uppercase text-slate-400">Relatório PDF</div>
+                                          <div className="text-[9px] font-bold uppercase text-slate-400">
+                                            {cell.category === "FOLHA" ? "Proventos (PDF)" : "Relatório PDF"}
+                                          </div>
                                           <div className="font-black text-slate-900 dark:text-white tabular-nums">
                                             {formatCurrency(cell.proposedValue)}
                                           </div>
                                         </div>
                                         <div className="text-right">
                                           <div className="text-[9px] font-bold uppercase text-slate-400">Diferença</div>
-                                          <div
-                                            className={`font-black tabular-nums ${
-                                              Math.abs(cell.deltaAbs) <= 0.01
-                                                ? "text-slate-500"
-                                                : cell.deltaAbs > 0
-                                                  ? "text-sky-700 dark:text-sky-400"
-                                                  : "text-rose-600"
-                                            }`}
-                                          >
-                                            {cell.deltaAbs >= 0 ? "+" : ""}
-                                            {formatCurrency(cell.deltaAbs)}
-                                            {cell.deltaPct !== null ? ` (${cell.deltaPct > 0 ? "+" : ""}${cell.deltaPct.toFixed(1)}%)` : ""}
-                                          </div>
+                                          {isFolhaWithSubDiff ? (
+                                            <div className="font-black text-amber-700 dark:text-amber-300 tabular-nums">
+                                              <span>Sub-rubricas</span>
+                                              <div className="text-[10px]">Δ {formatCurrency(subDiffTotal)}</div>
+                                            </div>
+                                          ) : (
+                                            <div
+                                              className={`font-black tabular-nums ${
+                                                Math.abs(cell.deltaAbs) <= 0.01
+                                                  ? "text-slate-500"
+                                                  : cell.deltaAbs > 0
+                                                    ? "text-sky-700 dark:text-sky-400"
+                                                    : "text-rose-600"
+                                              }`}
+                                            >
+                                              {cell.deltaAbs >= 0 ? "+" : ""}
+                                              {formatCurrency(cell.deltaAbs)}
+                                              {cell.deltaPct !== null ? ` (${cell.deltaPct > 0 ? "+" : ""}${cell.deltaPct.toFixed(1)}%)` : ""}
+                                            </div>
+                                          )}
                                         </div>
                                       </div>
 
@@ -2383,18 +2597,36 @@ export function CltBatchReconciliationModal({
 
                                       {/* Divergências detectadas em sub-rubricas da Folha mesmo quando Proventos empatam */}
                                       {cell.payrollSubDiffs && cell.payrollSubDiffs.length > 0 && (
-                                        <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 space-y-1 text-[10px] text-amber-900 dark:text-amber-200">
-                                          <div className="font-black uppercase flex items-center gap-1">
+                                        <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 space-y-1.5 text-[10px] text-amber-950 dark:text-amber-100">
+                                          <div className="font-black uppercase flex items-center gap-1 text-amber-900 dark:text-amber-200">
                                             <AlertTriangle size={12} className="text-amber-600 shrink-0" />
                                             <span>
-                                              Sub-rubricas divergentes ({cell.payrollSubDiffs.length})
+                                              O que está divergindo (Banco Atual × PDF Novo)
                                             </span>
                                           </div>
+                                          <p className="text-[10px] text-amber-800 dark:text-amber-300 leading-snug">
+                                            {Math.abs(cell.deltaAbs) <= 0.01
+                                              ? `Os Proventos já conferem no banco (${formatCurrency(cell.currentValue)}), mas ${cell.payrollSubDiffs.length} rubrica(s) de descontos/encargos estão zeradas ou diferentes no Banco Atual:`
+                                              : `${cell.payrollSubDiffs.length} sub-rubrica(s) com diferença entre Banco Atual e PDF Novo:`}
+                                          </p>
+                                          <div className="grid grid-cols-12 gap-1 font-black text-[9px] uppercase text-amber-800/80 dark:text-amber-300/80 border-b border-amber-200 dark:border-amber-800 pb-0.5">
+                                            <span className="col-span-5">Rubrica</span>
+                                            <span className="col-span-2 text-right">Banco Atual</span>
+                                            <span className="col-span-2 text-right">PDF Novo</span>
+                                            <span className="col-span-3 text-right">Diferença</span>
+                                          </div>
                                           {cell.payrollSubDiffs.map((sd) => (
-                                            <div key={sd.field} className="flex items-center justify-between gap-2">
-                                              <span className="font-bold">{sd.label}</span>
-                                              <span className="tabular-nums">
-                                                Arq {formatCurrency(sd.fileValue)} × Sis {formatCurrency(sd.systemValue)}
+                                            <div key={sd.field} className="grid grid-cols-12 items-center gap-1">
+                                              <span className="col-span-5 font-bold truncate" title={sd.label}>{sd.label}</span>
+                                              <span className="col-span-2 text-right tabular-nums text-rose-700 dark:text-rose-300 font-semibold">
+                                                {formatCurrency(sd.systemValue)}
+                                              </span>
+                                              <span className="col-span-2 text-right tabular-nums font-black text-emerald-800 dark:text-emerald-300">
+                                                {formatCurrency(sd.fileValue)}
+                                              </span>
+                                              <span className="col-span-3 text-right tabular-nums font-black text-amber-900 dark:text-amber-200">
+                                                {sd.diffAmount > 0 ? "+" : ""}
+                                                {formatCurrency(sd.diffAmount)}
                                               </span>
                                             </div>
                                           ))}
@@ -2429,6 +2661,9 @@ export function CltBatchReconciliationModal({
 
                                         return (
                                           <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2 space-y-1.5 text-[10px]">
+                                            <div className="px-1.5 py-1 rounded bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-[9px] font-black uppercase text-sky-900 dark:text-sky-200">
+                                              Prévia do Novo PDF — Composição que será gravada no banco ao clicar em &quot;Usar Novo&quot;
+                                            </div>
                                             <div className="flex items-center justify-between font-bold text-slate-800 dark:text-slate-100 border-b border-slate-100 dark:border-slate-800 pb-1">
                                               <span>Proventos (Folha Mensal):</span>
                                               <span className="tabular-nums">{formatCurrency(p.valor_holerite)}</span>
@@ -2678,7 +2913,7 @@ export function CltBatchReconciliationModal({
                                               {cell.decision === "KEEP_CURRENT" && <Check size={12} />}
                                               <span>Manter Atual</span>
                                             </button>
-                                            {cell.currentValue > 0 && (
+                                            {cell.currentValue > 0 && cell.category !== "FOLHA" && (
                                               <button
                                                 type="button"
                                                 onClick={(e) => {
@@ -2794,8 +3029,15 @@ export function CltBatchReconciliationModal({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setActiveTab("divergences")}
-                          className="min-h-[44px] px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold flex items-center gap-2"
+                          onClick={() => {
+                            if (isRobotReconcileOverlayOpen) {
+                              setIsRobotReconcileOverlayOpen(false);
+                              setIsRobotDivOverlayOpen(true);
+                            } else {
+                              setActiveTab("divergences");
+                            }
+                          }}
+                          className="min-h-[44px] px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer"
                         >
                           <History size={15} />
                           <span>Abrir Aba de Tratativas</span>
@@ -2804,30 +3046,82 @@ export function CltBatchReconciliationModal({
                     </div>
                   )}
 
-                  <div className="flex justify-center gap-3 pt-2">
+                  <div className="flex flex-wrap justify-center gap-3 pt-2">
+                    {isRobotReconcileOverlayOpen ? (
+                      <button
+                        type="button"
+                        onClick={() => setIsRobotReconcileOverlayOpen(false)}
+                        className="min-h-[44px] px-5 py-2 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ArrowLeft size={14} />
+                        <span>Voltar ao Robô Auditor (manter relatório)</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={resetWorkflow}
+                        className="min-h-[44px] px-5 py-2 rounded-2xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                      >
+                        Iniciar Nova Conciliação
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={resetWorkflow}
-                      className="min-h-[44px] px-5 py-2 rounded-2xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200"
-                    >
-                      Iniciar Nova Conciliação
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onClose}
-                      className="min-h-[44px] px-5 py-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                      onClick={() => {
+                        setIsRobotReconcileOverlayOpen(false);
+                        onClose();
+                      }}
+                      className="min-h-[44px] px-5 py-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
                     >
                       Concluir e Fechar
                     </button>
                   </div>
                 </div>
               )}
-            </>
+                </div>
+                {isRobotReconcileOverlayOpen && step === "audit" && renderReconcileFooter(true)}
+              </div>
+            </div>
           )}
 
-          {/* ─── ABA 2: HISTÓRICO DE DIVERGÊNCIAS PENDENTES ─── */}
-          {activeTab === "divergences" && (
-            <div className="space-y-4">
+          {/* ─── ABA 2: HISTÓRICO DE DIVERGÊNCIAS PENDENTES (TAMBÉM ABERTA EM JANELA SOBREPOSTA) ─── */}
+          {(activeTab === "divergences" || isRobotDivOverlayOpen) && (
+            <div
+              className={
+                isRobotDivOverlayOpen
+                  ? "fixed inset-0 z-[85] flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-sm"
+                  : ""
+              }
+            >
+              <div
+                className={
+                  isRobotDivOverlayOpen
+                    ? "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-6xl max-h-[94vh] flex flex-col shadow-2xl overflow-hidden"
+                    : ""
+                }
+              >
+                {isRobotDivOverlayOpen && (
+                  <div className="p-3 sm:p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                    <div>
+                      <h4 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                        <History size={16} className="text-amber-600" />
+                        <span>Divergências Pendentes Registradas (sobrepostas ao Robô Auditor)</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        Seu relatório do Robô Auditor permanece preservado abaixo sem precisar reenviar arquivos.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsRobotDivOverlayOpen(false)}
+                      className="min-h-[44px] px-4 py-2 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowLeft size={14} />
+                      <span>Voltar ao Robô Auditor (manter relatório)</span>
+                    </button>
+                  </div>
+                )}
+                <div className={isRobotDivOverlayOpen ? "flex-1 overflow-y-auto p-3 sm:p-5 space-y-4" : "space-y-4"}>
               <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-2xl p-3">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 flex-1 min-w-[240px]">
                   <div className="relative">
@@ -2998,6 +3292,8 @@ export function CltBatchReconciliationModal({
                   })}
                 </div>
               )}
+                </div>
+              </div>
             </div>
           )}
 
@@ -3005,20 +3301,35 @@ export function CltBatchReconciliationModal({
           {activeTab === "robot_audit" && (
             <div className="space-y-4">
               <div className="p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 text-sky-900 dark:text-sky-200">
-                  <ShieldCheck size={16} className="text-sky-600 shrink-0" />
-                  <span>
-                    <strong>Modo Somente-Leitura:</strong> cruza PDFs (Domínio, VT, VR, VA/Flash, Nível &amp; Bônus) ou planilhas <strong>CSV / Excel</strong> nos dois sentidos (<em>Arquivo → Sistema</em> e <em>Sistema → Arquivo</em>) sem alterar nenhum dado no banco.
-                  </span>
+                <div className="flex flex-col gap-1 text-sky-900 dark:text-sky-200">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck size={16} className="text-sky-600 shrink-0" />
+                    <span>
+                      <strong>Modo Somente-Leitura:</strong> cruza PDFs (Domínio, VT, VR, VA/Flash, Nível &amp; Bônus) ou planilhas <strong>CSV / Excel</strong> nos dois sentidos (<em>Arquivo → Sistema</em> e <em>Sistema → Arquivo</em>) sem alterar nenhum dado no banco.
+                    </span>
+                  </div>
+                  {robotReport && (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
+                      <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
+                      Sessão preservada ({(robotFileNames.length > 0 ? robotFileNames : robotParsedFiles.map((f) => f.fileName)).length} arquivo(s)) — detalhar ou conciliar abre em janela sobreposta sem perder este relatório.
+                    </span>
+                  )}
                 </div>
                 {robotReport && (
                   <button
                     type="button"
                     onClick={() => {
+                      if (typeof window !== "undefined") {
+                        window.sessionStorage.removeItem(ROBOT_AUDIT_SESSION_STORAGE_KEY);
+                      }
                       setRobotReport(null);
                       setRobotFiles([]);
+                      setRobotFileNames([]);
                       setRobotParsedFiles([]);
                       setRobotError(null);
+                      setIsRobotReconcileOverlayOpen(false);
+                      setIsRobotDivOverlayOpen(false);
+                      setSelectedRobotItem(null);
                     }}
                     className="px-3 py-1.5 rounded-xl border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 text-sky-800 dark:text-sky-200 font-bold text-[11px] cursor-pointer"
                   >
@@ -3952,46 +4263,7 @@ export function CltBatchReconciliationModal({
         </div>
 
         {/* FOOTER FIXO NA ETAPA DE AUDITORIA */}
-        {activeTab === "reconcile" && step === "audit" && (
-          <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
-            <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-3">
-              <span>
-                <strong className="text-emerald-700 dark:text-emerald-400">{stats.approvedCellsCount}</strong> células para gravar (preservando demais campos)
-              </span>
-              <span>•</span>
-              <span>
-                <strong className="text-amber-700 dark:text-amber-400">{stats.pendingDivergenceCount + stats.unmatchedRowsCount}</strong> divergências/pendências para tratativa
-              </span>
-            </div>
-            <div className="flex items-center gap-2 justify-end">
-              <button
-                type="button"
-                onClick={resetWorkflow}
-                className="min-h-[44px] px-4 py-2 rounded-2xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200"
-              >
-                Voltar / Trocar PDFs
-              </button>
-              <button
-                type="button"
-                disabled={isCommitting}
-                onClick={handleCommit}
-                className="min-h-[44px] px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-black flex items-center gap-2 shadow-sm"
-              >
-                {isCommitting ? (
-                  <>
-                    <Loader2 size={16} className="animate-spin" />
-                    <span>Homologando...</span>
-                  </>
-                ) : (
-                  <>
-                    <ShieldCheck size={16} />
-                    <span>Homologar &amp; Registrar Pendências</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        )}
+        {activeTab === "reconcile" && !isRobotReconcileOverlayOpen && step === "audit" && renderReconcileFooter(false)}
       </div>
 
       {/* SUB-MODAL DETALHAMENTO & CONCILIAÇÃO DE APONTAMENTO DO ROBÔ AUDITOR */}
@@ -4009,7 +4281,8 @@ export function CltBatchReconciliationModal({
         const effectivePayload = latestPayload
           ? applyLearnedRulesToPayrollPayload(latestPayload, learnedRubricaRules)
           : undefined;
-        const hasSubDiffOnly = Math.abs(item.diffAmount) <= 0.01 && (item.subDiffsAbsTotal || 0) > 0.01;
+        const execInfo = buildSubDiffExecutiveExplanation(item);
+        const hasSubDiffOnly = execInfo.isSubDiffOnly;
         const parsedManualVal = parseFloat(robotDetailManualAmount.replace(",", "."));
         const isManualValid = Number.isFinite(parsedManualVal) && parsedManualVal >= 0;
 
@@ -4076,6 +4349,20 @@ export function CltBatchReconciliationModal({
                     {robotDetailError}
                   </div>
                 )}
+
+                <div
+                  className={`p-3 rounded-2xl border space-y-1 ${
+                    execInfo.isSubDiffOnly
+                      ? "bg-amber-50 dark:bg-amber-950/30 border-amber-300 text-amber-950 dark:text-amber-100"
+                      : "bg-sky-50 dark:bg-sky-950/30 border-sky-200 text-sky-950 dark:text-sky-100"
+                  }`}
+                >
+                  <div className="font-black text-[11px] flex items-center gap-1.5">
+                    <AlertTriangle size={14} className={execInfo.isSubDiffOnly ? "text-amber-600 shrink-0" : "text-sky-600 shrink-0"} />
+                    <span>{execInfo.headline}</span>
+                  </div>
+                  <p className="text-[11px] opacity-90">{execInfo.actionHint}</p>
+                </div>
 
                 {/* Resumo Principal Arquivo vs Sistema */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -4145,6 +4432,12 @@ export function CltBatchReconciliationModal({
                   <div className="rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
                     <div className="px-3 py-2 bg-slate-900 text-white text-[10px] font-black uppercase">
                       Conferência Campo a Campo da Folha (Proventos + Blocos 1, 2 e 3)
+                    </div>
+                    <div className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 text-[9px] font-black uppercase text-slate-600 dark:text-slate-300 grid grid-cols-12 gap-2 border-b border-slate-200 dark:border-slate-700">
+                      <span className="col-span-5">Rubrica da Folha</span>
+                      <span className="col-span-2 text-right">PDF Novo</span>
+                      <span className="col-span-2 text-right">Banco Atual</span>
+                      <span className="col-span-3 text-right">Diferença</span>
                     </div>
                     <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-56 overflow-y-auto">
                       {compareRows
@@ -4231,6 +4524,14 @@ export function CltBatchReconciliationModal({
 
               <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-col sm:flex-row flex-wrap gap-2 justify-between">
                 <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={robotDetailBusy}
+                    onClick={() => setSelectedRobotItem(null)}
+                    className="min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ArrowLeft size={14} /> Voltar ao Robô
+                  </button>
                   {resolvedEmpId && (
                     <button
                       type="button"
