@@ -1334,3 +1334,33 @@ export function buildSubDiffExecutiveExplanation(item: {
       'Escolha "Aplicar Arquivo no Banco Agora" para gravar o novo valor ou "Manter Atual" para preservar o banco e registrar pendência.',
   };
 }
+
+/**
+ * Retorna true apenas para apontamentos de Folha Mensal onde os Proventos já conferem no banco
+ * e apenas sub-rubricas de descontos/FGTS divergem, sem múltiplas fontes nem exceções não classificadas.
+ */
+export function isRobotSubRubricaOnlyItem(item: RobotAuditItem, tolerance = 0.01): boolean {
+  if (item.status !== 'DIVERGENT') return false;
+  if (item.category !== 'FOLHA') return false;
+  if (!item.employeeId) return false;
+  if (Math.abs(item.diffAmount) > tolerance) return false;
+  if (!item.subFieldDiffs || item.subFieldDiffs.length === 0) return false;
+  if (item.hasMultipleFileSources) return false;
+  const payrollEntry = [...item.entries].reverse().find((e) => Boolean(e.payrollPayload));
+  if (!payrollEntry?.payrollPayload) return false;
+  const hasUnclassified = (payrollEntry.payrollPayload.exception_rubricas || []).some(
+    (ex) => ex.block === 'UNCLASSIFIED'
+  );
+  if (hasUnclassified) return false;
+  return true;
+}
+
+/**
+ * Seleciona em lote todos os apontamentos elegíveis à atualização automática de sub-rubricas no banco.
+ */
+export function selectRobotSubRubricaOnlyItems(
+  items: RobotAuditItem[],
+  tolerance = 0.01
+): RobotAuditItem[] {
+  return items.filter((it) => isRobotSubRubricaOnlyItem(it, tolerance));
+}

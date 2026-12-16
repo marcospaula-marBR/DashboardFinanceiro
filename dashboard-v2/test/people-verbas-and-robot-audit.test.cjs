@@ -94,7 +94,14 @@ const {
   serializeRobotAuditSession,
   deserializeRobotAuditSession,
   buildSubDiffExecutiveExplanation,
+  isRobotSubRubricaOnlyItem,
+  selectRobotSubRubricaOnlyItems,
 } = robotSvc;
+const {
+  buildCltReconciliationPlan,
+  updateCellDecision,
+  buildNonDestructiveCommitAndDivergences,
+} = reconciliationSvc;
 
 console.log('=== TESTES UNITÁRIOS: RELATÓRIOS POR VERBAS & ROBÔ AUDITOR BIDIRECIONAL ===\n');
 
@@ -753,7 +760,189 @@ assert.strictEqual(sanitizeAuditRecordId(null), null);
   assert.strictEqual(mainDiffExplain.badgeLabel, 'Diferença no valor principal');
   console.log('   OK!');
 
-  console.log('\n✅ TODOS OS 16 CENÁRIOS DE RELATÓRIOS POR VERBAS, ROBÔ AUDITOR E AUDITORIA PASSARAM COM SUCESSO!');
+  // 17. Seleção e aplicação em lote 1-clique "Atualizar Sub-rubricas" (preserva VT/VR e exige Proventos OK)
+  console.log('17. Seletor selectRobotSubRubricaOnlyItems & aplicação não-destrutiva em lote...');
+  const basePayloadAndrea = {
+    valor_holerite: 2796.06,
+    valor_salario_base: 1849.81,
+    valor_he_noturno: 946.25,
+    valor_decimo_ferias_rescisao: 0,
+    valor_adiantamento: 739.92,
+    inss_empregado: 227.32,
+    irrf_empregado: 0,
+    desconto_vt_6: 110.99,
+    valor_faltas: 0,
+    valor_consignado: 0,
+    valor_pensao_alimenticia: 0,
+    desconto_beneficios_folha: 0,
+    desconto_afastamentos: 0,
+    desconto_estouro_anterior: 0,
+    outros_abatimentos_custo: 0,
+    outros_retidos_terceiros: 0,
+    circulacao_pago_mes: 0,
+    circulacao_ja_pago_anterior: 0,
+    valor_fgts: 223.68,
+    valor_descontos: 1078.23,
+    valor_folha_liquido: 1717.83,
+    retidos_terceiros_total: 227.32,
+    retidos_terceiros_com_fgts: 451.0,
+    descontos_abatimento_custo: 110.99,
+    custo_empresa_calculado: 2908.75,
+    exception_rubricas: [],
+  };
+  const batchEmployees = [
+    ...employees,
+    { id: 'e-andrea', name: 'ANDREA APARECIDA DE OLIVEIRA FERREIRA', company: 'DZM', linkType: 'CLT', status: 'Ativo', document_id: '261.523.218-59', role: 'Auxiliar' },
+    { id: 'e-unclass', name: 'CARLOS EXCECAO', company: 'DZM', linkType: 'CLT', status: 'Ativo', document_id: '333.444.555-66', role: 'Operador' },
+  ];
+  const batchExistingCosts = [
+    {
+      id: 'cost-andrea-11',
+      employee_id: 'e-andrea',
+      competencia: '2026-11-01',
+      vinculo_tipo: 'CLT',
+      valor_fixo: 2796.06,
+      valor_holerite: 2796.06,
+      valor_vt: 300,
+      valor_fgts: 223.68,
+      inss_empregado: 0,
+      verbas_adicionais: { valor_fgts: 223.68, inss_empregado: 0, desconto_vt: 0 },
+    },
+    {
+      id: 'cost-e1-11',
+      employee_id: 'e1',
+      competencia: '2026-11-01',
+      vinculo_tipo: 'CLT',
+      valor_fixo: 2500,
+      valor_holerite: 2500,
+      valor_vt: 180,
+      inss_empregado: 0,
+    },
+    {
+      id: 'cost-unclass-11',
+      employee_id: 'e-unclass',
+      competencia: '2026-11-01',
+      vinculo_tipo: 'CLT',
+      valor_fixo: 2796.06,
+      valor_holerite: 2796.06,
+      inss_empregado: 0,
+    },
+  ];
+  const batchReport = runBidirectionalCltAudit({
+    entries: [
+      {
+        id: 'ent-andrea-folha',
+        layoutType: 'DOMINIO_EXTRATO',
+        category: 'FOLHA',
+        subSource: 'DOMINIO_MENSAL',
+        fileName: 'EXTRATOS_DZM.pdf',
+        pageNumber: 44,
+        competencia: '2026-11-01',
+        empresa: 'DZM',
+        employeeName: 'ANDREA APARECIDA DE OLIVEIRA FERREIRA',
+        cpf: '26152321859',
+        amount: 2796.06,
+        isAdditive: false,
+        payrollPayload: basePayloadAndrea,
+      },
+      {
+        id: 'ent-e1-folha-diff',
+        layoutType: 'DOMINIO_EXTRATO',
+        category: 'FOLHA',
+        subSource: 'DOMINIO_MENSAL',
+        fileName: 'EXTRATOS_DZM.pdf',
+        pageNumber: 12,
+        competencia: '2026-11-01',
+        empresa: 'DZM',
+        employeeName: 'Flávio Pereira',
+        cpf: '11122233344',
+        amount: 3000,
+        isAdditive: false,
+        payrollPayload: { ...basePayloadAndrea, valor_holerite: 3000 },
+      },
+      {
+        id: 'ent-e1-vt-diff',
+        layoutType: 'VT_FLASH_DZM',
+        category: 'VT',
+        subSource: 'VT_FLASH',
+        fileName: 'VT_DZM.pdf',
+        pageNumber: 2,
+        competencia: '2026-11-01',
+        empresa: 'DZM',
+        employeeName: 'Flávio Pereira',
+        cpf: '11122233344',
+        amount: 240,
+        isAdditive: false,
+      },
+      {
+        id: 'ent-unclass-folha',
+        layoutType: 'DOMINIO_EXTRATO',
+        category: 'FOLHA',
+        subSource: 'DOMINIO_MENSAL',
+        fileName: 'EXTRATOS_DZM.pdf',
+        pageNumber: 50,
+        competencia: '2026-11-01',
+        empresa: 'DZM',
+        employeeName: 'CARLOS EXCECAO',
+        cpf: '33344455566',
+        amount: 2796.06,
+        isAdditive: false,
+        payrollPayload: {
+          ...basePayloadAndrea,
+          exception_rubricas: [
+            { codigo: '777', descricao: 'RUBRICA INEDITA TESTE', valor: 50, block: 'UNCLASSIFIED' },
+          ],
+        },
+      },
+    ],
+    warnings: [],
+    employees: batchEmployees,
+    existingCosts: batchExistingCosts,
+  });
+
+  const eligibleSub = selectRobotSubRubricaOnlyItems(batchReport.items);
+  assert.strictEqual(eligibleSub.length, 1, 'Somente Andrea 11/2026 deve ser elegível à atualização automática de sub-rubricas');
+  assert.strictEqual(eligibleSub[0].employeeId, 'e-andrea');
+  assert.strictEqual(
+    isRobotSubRubricaOnlyItem({ ...eligibleSub[0], hasMultipleFileSources: true }),
+    false,
+    'Múltiplas fontes no arquivo não devem ser auto-aplicadas'
+  );
+
+  // Simula aplicação não-destrutiva idêntica à handleApplyAllSubRubricasOnly
+  const batchPlan = buildCltReconciliationPlan({
+    entries: eligibleSub.flatMap((it) => it.entries),
+    employees: batchEmployees,
+    existingCosts: batchExistingCosts,
+    warnings: [],
+  });
+  const approvedBatchRows = batchPlan.rows.map((r) => updateCellDecision(r, 'FOLHA', { decision: 'USE_NEW' }));
+  const batchCommit = buildNonDestructiveCommitAndDivergences(approvedBatchRows, batchExistingCosts, []);
+  assert.strictEqual(batchCommit.commitPayloads.length, 1);
+  const committedAndrea = batchCommit.commitPayloads[0];
+  assert.strictEqual(committedAndrea.valor_holerite, 2796.06);
+  assert.strictEqual(committedAndrea.inss_empregado, 227.32);
+  assert.strictEqual(committedAndrea.verbas_adicionais.desconto_vt, 110.99);
+  assert.strictEqual(committedAndrea.valor_vt, 300, 'VT existente no banco deve permanecer preservado');
+
+  // Re-executa Robô Auditor após gravação: Andrea deve passar a MATCHED
+  const afterCommitReport = runBidirectionalCltAudit({
+    entries: eligibleSub.flatMap((it) => it.entries),
+    warnings: [],
+    employees: batchEmployees,
+    existingCosts: [
+      {
+        ...batchExistingCosts[0],
+        ...committedAndrea,
+      },
+    ],
+  });
+  const andreaAfter = afterCommitReport.items.find((it) => it.employeeId === 'e-andrea' && it.category === 'FOLHA');
+  assert.ok(andreaAfter);
+  assert.strictEqual(andreaAfter.status, 'MATCHED', 'Após aplicar sub-rubricas, apontamento deve ficar Conferido (MATCHED)');
+  console.log('   OK!');
+
+  console.log('\n✅ TODOS OS 17 CENÁRIOS DE RELATÓRIOS POR VERBAS, ROBÔ AUDITOR E AUDITORIA PASSARAM COM SUCESSO!');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

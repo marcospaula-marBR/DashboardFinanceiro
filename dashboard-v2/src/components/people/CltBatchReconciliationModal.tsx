@@ -58,6 +58,7 @@ import {
   generateRobotAuditReportHtml,
   ROBOT_AUDIT_SESSION_STORAGE_KEY,
   runBidirectionalCltAudit,
+  selectRobotSubRubricaOnlyItems,
   serializeRobotAuditSession,
   type RobotAcknowledgedDecision,
   type RobotAuditItem,
@@ -143,6 +144,7 @@ export function CltBatchReconciliationModal({
   const [robotCompanyFilter, setRobotCompanyFilter] = useState<string>("ALL");
   const [robotSearch, setRobotSearch] = useState<string>("");
   const [robotIsSavingDivs, setRobotIsSavingDivs] = useState(false);
+  const [robotIsApplyingSubRubricas, setRobotIsApplyingSubRubricas] = useState(false);
   const [robotLoadedCosts, setRobotLoadedCosts] = useState<MonthlyCost[]>([]);
   const [robotAcknowledgedMap, setRobotAcknowledgedMap] = useState<Record<string, RobotAcknowledgedDecision>>({});
   const [selectedRobotItem, setSelectedRobotItem] = useState<RobotAuditItem | null>(null);
@@ -821,6 +823,128 @@ export function CltBatchReconciliationModal({
       setRobotIsSavingDivs(false);
     }
   };
+
+  const handleApplyAllSubRubricasOnly = async () => {
+    if (!robotReport || robotSubRubricaOnlyItems.length === 0) return;
+
+    const count = robotSubRubricaOnlyItems.length;
+    const confirmed = window.confirm(
+      `Atualizar sub-rubricas de ${count} apontamento(s) de Folha Mensal?\n\n` +
+        "• Apenas registros em que os Proventos já conferem com o banco (divergência somente em INSS, VT 6%, FGTS, Faltas, etc.) serão atualizados.\n" +
+        "• VT, VR, VA/Flash, Valor Nível e Bonificação já gravados no banco permanecem 100% preservados.\n" +
+        "• Será gravado 1 snapshot de rollback por competência antes de aplicar."
+    );
+    if (!confirmed) return;
+
+    const activeNames = robotFileNames.length > 0 ? robotFileNames : robotFiles.map((f) => f.name);
+    setRobotIsApplyingSubRubricas(true);
+    setRobotError(null);
+    try {
+      const eligiblePairKeys = new Set(
+        robotSubRubricaOnlyItems.map((it) => `${it.employeeId}::${it.competencia}`)
+      );
+      const entries = robotSubRubricaOnlyItems.flatMap((it) =>
+        it.entries.map((e) =>
+          e.payrollPayload
+            ? { ...e, payrollPayload: applyLearnedRulesToPayrollPayload(e.payrollPayload, learnedRubricaRules) }
+            : e
+        )
+      );
+
+      const plan = buildCltReconciliationPlan({
+        entries,
+        employees,
+        existingCosts: robotLoadedCosts,
+        warnings: [],
+      });
+
+      const approvedRows = plan.rows
+        .filter((r) => Boolean(r.matchedEmployeeId) && eligiblePairKeys.has(`${r.matchedEmployeeId}::${r.competencia}`) && Boolean(r.cells.FOLHA))
+        .map((r) =>
+          updateCellDecision(r, "FOLHA", {
+            decision: "USE_NEW",
+            auditorNote: "Atualização em lote de sub-rubricas (Proventos conferidos) via Robô Auditor",
+          })
+        );
+
+      const { commitPayloads, touchedCompetencias } = buildNonDestructiveCommitAndDivergences(
+        approvedRows,
+        robotLoadedCosts,
+        []
+      );
+
+      if (commitPayloads.length === 0) {
+        setActionToast("Nenhuma alteração elegível gerada para os itens selecionados.");
+        return;
+      }
+
+      let snapshotCount = 0;
+      for (const comp of touchedCompetencias) {
+        const payloadsInComp = commitPayloads.filter((p) => p.competencia === comp);
+        const empIds = payloadsInComp.map((p) => String(p.employee_id || "")).filter(Boolean);
+        const empSet = new Set(empIds);
+        const prevRows = robotLoadedCosts.filter(
+          (c) => String(c.competencia || "").slice(0, 10) === comp && empSet.has(c.employee_id)
+        );
+        const totalAmt = payloadsInComp.reduce((s, p) => s + Number(p.valor_liquido || 0), 0);
+
+        const snapId = await createPreCommitImportSnapshot({
+          competencia: comp,
+          scope: "CLT_FOLHA",
+          engine: "deterministic_clt_robot_subrubricas",
+          fileName: activeNames.join(", ").slice(0, 140),
+          fileHash: null,
+          previousRows: prevRows,
+          committedEmployeeIds: empIds,
+          totalAmountCommitted: totalAmt,
+        });
+        if (snapId) snapshotCount += 1;
+      }
+
+      await PeopleHRService.saveMonthlyCostsBatch(commitPayloads);
+
+      const refreshedByComp = await Promise.all(
+        touchedCompetencias.map(async (comp) => ({
+          comp,
+          rows: await PeopleHRService.getMonthlyCostsByCompetencia(comp).catch(() => [] as MonthlyCost[]),
+        }))
+      );
+      const touchedSet = new Set(touchedCompetencias);
+      const refreshedFlat = refreshedByComp.flatMap((x) => x.rows);
+
+      const nextCosts = [
+        ...robotLoadedCosts.filter((c) => !touchedSet.has(String(c.competencia || "").slice(0, 10))),
+        ...refreshedFlat,
+      ];
+      setCoverageCosts((prev) => [
+        ...prev.filter((c) => !touchedSet.has(String(c.competencia || "").slice(0, 10))),
+        ...refreshedFlat,
+      ]);
+
+      const nextAckMap = { ...robotAcknowledgedMap };
+      for (const it of robotSubRubricaOnlyItems) {
+        if (!it.employeeId) continue;
+        const ackKey = `${it.employeeId}::${it.competencia.slice(0, 7)}::FOLHA`;
+        if (nextAckMap[ackKey]) delete nextAckMap[ackKey];
+      }
+      setRobotAcknowledgedMap(nextAckMap);
+
+      refreshRobotAuditState(nextCosts, nextAckMap);
+      setActionToast(
+        `${commitPayloads.length} registro(s) tiveram sub-rubricas atualizadas com sucesso (${snapshotCount} snapshot(s) de rollback).`
+      );
+      onSuccess();
+    } catch (err) {
+      setRobotError(err instanceof Error ? err.message : "Erro ao atualizar sub-rubricas em lote.");
+    } finally {
+      setRobotIsApplyingSubRubricas(false);
+    }
+  };
+
+  const robotSubRubricaOnlyItems = useMemo(
+    () => (robotReport ? selectRobotSubRubricaOnlyItems(robotReport.items) : []),
+    [robotReport]
+  );
 
   const refreshRobotAuditState = useCallback(
     (
@@ -3632,12 +3756,28 @@ export function CltBatchReconciliationModal({
                     </div>
 
                     <div className="flex flex-wrap gap-1.5">
+                      {robotSubRubricaOnlyItems.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={robotIsApplyingSubRubricas || robotIsSavingDivs}
+                          onClick={handleApplyAllSubRubricasOnly}
+                          title="Aplica no banco em 1 clique apenas as linhas de Folha onde Proventos já conferem e faltavam descontos/FGTS (preserva VT/VR/VA/Bônus e gera snapshot de rollback)"
+                          className="min-h-[44px] sm:min-h-[34px] px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          {robotIsApplyingSubRubricas ? (
+                            <Loader2 size={14} className="animate-spin" />
+                          ) : (
+                            <CheckCircle2 size={14} />
+                          )}
+                          <span>Atualizar Sub-rubricas ({robotSubRubricaOnlyItems.length})</span>
+                        </button>
+                      )}
                       {robotReport.summary.issuesCount > 0 && (
                         <button
                           type="button"
-                          disabled={robotIsSavingDivs}
+                          disabled={robotIsSavingDivs || robotIsApplyingSubRubricas}
                           onClick={handleRegisterRobotDivergences}
-                          className="min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                          className="min-h-[44px] sm:min-h-[34px] px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                         >
                           {robotIsSavingDivs ? (
                             <Loader2 size={14} className="animate-spin" />
