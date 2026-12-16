@@ -5,6 +5,17 @@ import type { MonthlyCost } from '@/types/loans';
 
 const AUDIT_TABLE_NAME = 'people_cost_import_snapshots';
 const DIVERGENCES_TABLE_NAME = 'people_clt_import_divergences';
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Ensures `audit_logs.record_id` only receives a valid UUID (or null),
+ * preventing Postgres `invalid input syntax for type uuid` on competence strings.
+ */
+export function sanitizeAuditRecordId(value?: string | null): string | null {
+  if (!value) return null;
+  const trimmed = String(value).trim();
+  return UUID_REGEX.test(trimmed) ? trimmed : null;
+}
 
 export interface CltDivergenceBatchRecord {
   id: string;
@@ -118,7 +129,7 @@ export async function createPreCommitImportSnapshot(
         {
           action: 'IMPORT_COMMIT',
           table_name: AUDIT_TABLE_NAME,
-          record_id: params.competencia,
+          record_id: null,
           old_data: {
             competencia: params.competencia,
             previousRows: params.previousRows,
@@ -262,7 +273,7 @@ export async function rollbackImportSnapshot(
     {
       action: 'IMPORT_ROLLBACK',
       table_name: AUDIT_TABLE_NAME,
-      record_id: snapshotId,
+      record_id: sanitizeAuditRecordId(snapshotId),
       new_data: {
         snapshotId,
         competencia,
@@ -296,7 +307,7 @@ export async function saveCltImportDivergences(
       {
         action: 'DIVERGENCE_BATCH',
         table_name: DIVERGENCES_TABLE_NAME,
-        record_id: batchMeta.competencias.join(',') || 'multi',
+        record_id: null,
         new_data: {
           fileNames: batchMeta.fileNames,
           competencias: batchMeta.competencias,

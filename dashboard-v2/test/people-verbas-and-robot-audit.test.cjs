@@ -37,6 +37,7 @@ function transpileAndRun(relPath, mocks = {}) {
     Object,
     Boolean,
     RegExp,
+    Promise,
     parseInt,
     parseFloat,
     isNaN,
@@ -440,4 +441,69 @@ assert.strictEqual(emptyAudit.summary.totalItems, 0);
 assert.strictEqual(emptyAudit.summary.adherencePct, 100);
 console.log('   OK!');
 
-console.log('\n✅ TODOS OS 12 CENÁRIOS DE RELATÓRIOS POR VERBAS & ROBÔ AUDITOR PASSARAM COM SUCESSO!');
+// 13. Regressão UUID em audit_logs.record_id (saveCltImportDivergences + createPreCommitImportSnapshot)
+console.log('13. Regressão UUID em audit_logs.record_id ao gravar divergências e snapshots CLT...');
+const insertedAuditPayloads = [];
+const mockSupabase = {
+  from: (table) => ({
+    insert: (rows) => {
+      insertedAuditPayloads.push({ table, rows });
+      return {
+        select: () => ({
+          single: async () => ({ data: { id: '11111111-2222-4333-8444-555555555555' }, error: null }),
+        }),
+      };
+    },
+  }),
+};
+const costAuditSvc = transpileAndRun('src/services/people-cost-import-audit.service.ts', {
+  '@/lib/supabase': { supabase: mockSupabase },
+  '@/services/people-hr.service': peopleHrSvc,
+  '@/services/people-clt-reconciliation.service': reconciliationSvc,
+  '@/types/loans': loansTypes,
+});
+
+const { sanitizeAuditRecordId, saveCltImportDivergences, createPreCommitImportSnapshot } = costAuditSvc;
+assert.strictEqual(sanitizeAuditRecordId('11111111-2222-4333-8444-555555555555'), '11111111-2222-4333-8444-555555555555');
+assert.strictEqual(sanitizeAuditRecordId('2026-12-01,2026-11-01'), null);
+assert.strictEqual(sanitizeAuditRecordId('multi'), null);
+assert.strictEqual(sanitizeAuditRecordId(''), null);
+assert.strictEqual(sanitizeAuditRecordId(null), null);
+
+(async () => {
+  const savedDivId = await saveCltImportDivergences(
+    {
+      fileNames: ['VT_DZM_07.csv'],
+      competencias: ['2026-12-01', '2026-11-01', '2026-05-01'],
+      batchNote: 'Teste regressão UUID',
+    },
+    pendingDivs
+  );
+  assert.strictEqual(savedDivId, '11111111-2222-4333-8444-555555555555');
+
+  const divInsert = insertedAuditPayloads.find((p) => p.rows[0].action === 'DIVERGENCE_BATCH');
+  assert.strictEqual(divInsert.rows[0].record_id, null, 'record_id deve ser null quando não houver UUID');
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(divInsert.rows[0].new_data.competencias)),
+    ['2026-12-01', '2026-11-01', '2026-05-01']
+  );
+
+  const snapId = await createPreCommitImportSnapshot({
+    competencia: '2026-07-01',
+    scope: 'CLT_BENEFICIOS',
+    engine: 'clt_multi_batch',
+    fileName: 'lote.pdf',
+    previousRows: [],
+    committedEmployeeIds: ['e1'],
+    totalAmountCommitted: 500,
+  });
+  assert.strictEqual(snapId, '11111111-2222-4333-8444-555555555555');
+  const snapInsert = insertedAuditPayloads.find((p) => p.rows[0].action === 'IMPORT_COMMIT');
+  assert.strictEqual(snapInsert.rows[0].record_id, null, 'record_id deve ser null em vez de data YYYY-MM-DD');
+  assert.strictEqual(snapInsert.rows[0].new_data.competencia, '2026-07-01');
+  console.log('   OK!');
+  console.log('\n✅ TODOS OS 13 CENÁRIOS DE RELATÓRIOS POR VERBAS, ROBÔ AUDITOR E AUDITORIA PASSARAM COM SUCESSO!');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
