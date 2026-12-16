@@ -1,4 +1,5 @@
 import type { Employee, MonthlyCost } from '@/types/loans';
+import { calculateRowFinancials } from '@/services/people-hr.service';
 import {
   buildZipArchiveBytes,
   deduplicateZipFilename,
@@ -128,12 +129,15 @@ export interface ProfilePdfIdentity {
   cnpjAddress: ProfilePdfCnpjAddress;
 }
 
+export type ProfileCostBasis = 'company_disbursement' | 'employee_received';
+
 export interface ProfileAuditPdfParams {
   profile: Partial<Employee>;
   sortedCosts: MonthlyCost[];
   costTotals: ProfilePdfCostTotals | null;
   includeCostsChart: boolean;
   history?: ProfilePdfHistoryItem[];
+  costBasis?: ProfileCostBasis;
   companyLogoUrl?: string | null;
   generatedAt?: Date;
 }
@@ -149,6 +153,7 @@ export interface ProfileFullPdfOptions {
   includeCostsChart: boolean;
   includeLoans?: boolean;
   includeLoanInstallments?: boolean;
+  costBasis?: ProfileCostBasis;
 }
 
 export interface ProfileFullPdfParams {
@@ -180,6 +185,7 @@ export interface BatchProfilePdfOptions {
   includeCostsChart?: boolean;
   includeLoans?: boolean;
   includeLoanInstallments?: boolean;
+  costBasis?: ProfileCostBasis;
 }
 
 export interface BatchProfilesFullPdfParams {
@@ -233,6 +239,7 @@ export interface BatchAuditPdfParams {
   allMonthlyCosts: MonthlyCost[];
   selectedYear: string;
   scopeLabel?: string;
+  costBasis?: ProfileCostBasis;
   generatedAt?: Date;
 }
 
@@ -241,6 +248,7 @@ export interface BatchAuditCsvParams {
   allMonthlyCosts: MonthlyCost[];
   selectedYear: string;
   scopeLabel?: string;
+  costBasis?: ProfileCostBasis;
   generatedAt?: Date;
 }
 
@@ -516,14 +524,214 @@ export function resolveProfilePdfIdentity(profile: Partial<Employee> | null | un
   };
 }
 
+export function isZeroedMonthlyCostRow(cost: Partial<MonthlyCost>): boolean {
+  const linkStr = String(cost.vinculo_tipo || '').toUpperCase();
+  const isCLT = linkStr !== 'MEI' && linkStr !== 'PJ';
+  const fin = calculateRowFinancials(cost, isCLT);
+  const fields = [
+    cost.valor_fixo,
+    cost.valor_holerite,
+    cost.valor_bonus,
+    cost.valor_comissao,
+    cost.valor_incentivos,
+    cost.valor_hora_extra,
+    cost.valor_adicional_not,
+    cost.valor_vr,
+    cost.valor_vt,
+    cost.valor_cesta,
+    cost.valor_ajuda_custo,
+    cost.valor_fgts,
+    cost.valor_decimo_terceiro,
+    cost.valor_ferias,
+    cost.valor_rescisao,
+    cost.valor_adiantamento,
+    cost.valor_descontos,
+    cost.valor_liquido,
+    cost.inss_empregado,
+    cost.irrf_empregado,
+    cost.valor_consignado,
+    cost.valor_pensao_alimenticia,
+    cost.valor_glosa_base,
+    cost.valor_glosa_bonus,
+    cost.valor_deducoes,
+    fin.custoEmpresaTotal,
+    fin.realTotal,
+  ];
+  return fields.every((v) => Math.abs(Number(v || 0)) < 0.01);
+}
+
+/**
+ * Remove competências inteiramente zeradas (ex.: registros pré-admissão vazios vindos de planilhas mensais)
+ * e ordena cronologicamente pela competência.
+ */
+export function filterRelevantProfileCosts(
+  costs: MonthlyCost[],
+  _profile?: Partial<Employee> | null,
+  _previousProfile?: Partial<Employee> | null,
+  _isUnified = true
+): MonthlyCost[] {
+  return (costs || [])
+    .filter((c) => !isZeroedMonthlyCostRow(c))
+    .sort((a, b) => String(a.competencia || '').localeCompare(String(b.competencia || '')));
+}
+
+/**
+ * Resolve o valor mensal conforme o critério escolhido pelo usuário:
+ * - 'company_disbursement': Total de desembolso da empresa (todos os custos, incluindo repasses e FGTS)
+ * - 'employee_received': Somente o valor líquido recebido pelo colaborador + adiantamento + benefícios
+ */
+export function resolveProfileCostAmount(
+  cost: Partial<MonthlyCost>,
+  costBasis: ProfileCostBasis = 'company_disbursement',
+  isPjProfile = false
+): number {
+  const linkStr = String(cost.vinculo_tipo || '').toUpperCase();
+  const isCLT = !isPjProfile && linkStr !== 'MEI' && linkStr !== 'PJ';
+  if (!isCLT) {
+    const finPj = calculateRowFinancials(cost, false);
+    const pjAmount = finPj.realTotal > 0 ? finPj.realTotal : Number(cost.valor_liquido || 0);
+    return roundAuditCurrency(pjAmount);
+  }
+
+  const fin = calculateRowFinancials(cost, true);
+  const hasStructuredPayroll =
+    Number(cost.valor_holerite || 0) > 0 ||
+    Number(cost.valor_descontos || 0) > 0 ||
+    fin.retidosTerceiros > 0 ||
+    fin.descontosAbatimentoCusto > 0 ||
+    fin.circulacaoPagoMes > 0;
+
+  if (hasStructuredPayroll) {
+    return roundAuditCurrency(
+      costBasis === 'employee_received' ? fin.realTotal : fin.custoEmpresaTotal
+    );
+  }
+
+  const legacyReceived = roundAuditCurrency(
+    Number(cost.valor_liquido || 0) + Number(cost.valor_adiantamento || 0)
+  );
+  if (costBasis === 'employee_received') {
+    return legacyReceived;
+  }
+  return roundAuditCurrency(legacyReceived + fin.fgts);
+}
+
+export function computeProfileCostTotals(
+  costs: MonthlyCost[],
+  costBasis: ProfileCostBasis = 'company_disbursement',
+  isPjProfile = false
+): ProfilePdfCostTotals | null {
+  if (!costs || costs.length === 0) return null;
+  return costs.reduce<ProfilePdfCostTotals>(
+    (acc, c) => {
+      const fixed = Number(c.valor_fixo || 0);
+      const bonus = Number(c.valor_bonus || 0);
+      const comissao = Number(c.valor_comissao || 0);
+      const horaExtra = Number(c.valor_hora_extra || 0);
+      const adicionalNot = Number(c.valor_adicional_not || 0);
+      const vr = Number(c.valor_vr || 0);
+      const vt = Number(c.valor_vt || 0);
+      const cesta = Number(c.valor_cesta || 0);
+      const ajudaCusto = Number(c.valor_ajuda_custo || 0);
+      const incentivos = Number(c.valor_incentivos || 0);
+      const adiantamento = Number(c.valor_adiantamento || 0);
+      const decimo = Number(c.valor_decimo_terceiro || 0);
+      const ferias = Number(c.valor_ferias || 0);
+      const rescisao = Number(c.valor_rescisao || 0);
+      const descontos = Number(c.valor_descontos || 0);
+      const fgts = Number(c.valor_fgts || 0);
+      const inss = Number(c.inss_empregado || 0);
+      const irrf = Number(c.irrf_empregado || 0);
+      const liquido = Number(c.valor_liquido || 0);
+      const realCost = resolveProfileCostAmount(c, costBasis, isPjProfile);
+
+      acc.fixed = roundAuditCurrency(acc.fixed + fixed);
+      acc.bonus = roundAuditCurrency(acc.bonus + bonus);
+      acc.comissao = roundAuditCurrency(acc.comissao + comissao);
+      acc.horaExtra = roundAuditCurrency(acc.horaExtra + horaExtra);
+      acc.adicionalNot = roundAuditCurrency(acc.adicionalNot + adicionalNot);
+      acc.vr = roundAuditCurrency(acc.vr + vr);
+      acc.vt = roundAuditCurrency(acc.vt + vt);
+      acc.cesta = roundAuditCurrency(acc.cesta + cesta);
+      acc.ajudaCusto = roundAuditCurrency(acc.ajudaCusto + ajudaCusto);
+      acc.beneficios = roundAuditCurrency(acc.beneficios + vr + vt + cesta + ajudaCusto);
+      acc.incentivos = roundAuditCurrency(acc.incentivos + incentivos);
+      acc.adiantamento = roundAuditCurrency(acc.adiantamento + adiantamento);
+      acc.decimo = roundAuditCurrency(acc.decimo + decimo);
+      acc.ferias = roundAuditCurrency(acc.ferias + ferias);
+      acc.rescisao = roundAuditCurrency(acc.rescisao + rescisao);
+      acc.descontos = roundAuditCurrency(acc.descontos + descontos);
+      acc.fgts = roundAuditCurrency(acc.fgts + fgts);
+      acc.inss = roundAuditCurrency(acc.inss + inss);
+      acc.irrf = roundAuditCurrency(acc.irrf + irrf);
+      acc.liquido = roundAuditCurrency(acc.liquido + liquido);
+      acc.realCost = roundAuditCurrency(acc.realCost + realCost);
+      return acc;
+    },
+    {
+      fixed: 0,
+      bonus: 0,
+      comissao: 0,
+      horaExtra: 0,
+      adicionalNot: 0,
+      vr: 0,
+      vt: 0,
+      cesta: 0,
+      ajudaCusto: 0,
+      beneficios: 0,
+      incentivos: 0,
+      adiantamento: 0,
+      decimo: 0,
+      ferias: 0,
+      rescisao: 0,
+      descontos: 0,
+      fgts: 0,
+      inss: 0,
+      irrf: 0,
+      liquido: 0,
+      realCost: 0,
+    }
+  );
+}
+
+function getCostBasisLabels(costBasis: ProfileCostBasis, isPJ: boolean) {
+  if (isPJ) {
+    return {
+      columnLabel: 'Valor Real',
+      criterionBadge: 'Critério: Valor Contratual Faturado',
+      totalLabel: 'TOTAL ACUMULADO',
+      avgLabel: 'Média por Competência',
+      showFgtsColumn: false,
+    };
+  }
+  if (costBasis === 'employee_received') {
+    return {
+      columnLabel: 'Recebido Colab.',
+      criterionBadge: 'Critério: Somente Recebido pelo Colaborador (Líquido + Adiant. + Benefícios)',
+      totalLabel: 'TOTAL RECEBIDO COLABORADOR',
+      avgLabel: 'Média / Comp. (Recebido)',
+      showFgtsColumn: false,
+    };
+  }
+  return {
+    columnLabel: 'Desembolso Empresa',
+    criterionBadge: 'Critério: Total de Desembolso da Empresa (Todos os Custos)',
+    totalLabel: 'TOTAL DESEMBOLSO EMPRESA',
+    avgLabel: 'Média / Comp. (Desembolso)',
+    showFgtsColumn: true,
+  };
+}
+
 function buildEvolutionSvgChart(
   sortedCosts: MonthlyCost[],
   config: { minWidth: number; barMaxH: number; baseY: number; svgH: number; topY: number; xOffset: number },
-  milestoneMap: Record<string, CompetenciaMilestoneSummary> = {}
+  milestoneMap: Record<string, CompetenciaMilestoneSummary> = {},
+  costBasis: ProfileCostBasis = 'company_disbursement',
+  isPJ = false
 ): string {
   if (!sortedCosts || sortedCosts.length === 0) return '';
   const maxCost = Math.max(
-    ...sortedCosts.map((c) => (c.valor_liquido || 0) + (c.vinculo_tipo === 'CLT' ? c.valor_adiantamento || 0 : 0)),
+    ...sortedCosts.map((c) => resolveProfileCostAmount(c, costBasis, isPJ)),
     1
   );
   const count = sortedCosts.length;
@@ -545,8 +753,7 @@ function buildEvolutionSvgChart(
           const barWidth = Math.max(4, Math.min(slotWidth * 0.65, 24));
           const xCenter = xOffset + idx * slotWidth + slotWidth / 2;
           const xBar = xCenter - barWidth / 2;
-          const isCLT = c.vinculo_tipo === 'CLT';
-          const realCost = (c.valor_liquido || 0) + (isCLT ? c.valor_adiantamento || 0 : 0);
+          const realCost = resolveProfileCostAmount(c, costBasis, isPJ);
           const hasCost = realCost >= 0.01;
           const barH = hasCost ? Math.max(6, Math.round((realCost / maxCost) * barMaxH)) : 2;
           const yBar = baseY - barH;
@@ -934,8 +1141,19 @@ function buildLoanInstallmentsStatementHtml(
 }
 
 export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): string {
-  const { profile, sortedCosts, costTotals, includeCostsChart, history = [], companyLogoUrl, generatedAt } = params;
+  const {
+    profile,
+    sortedCosts: rawSortedCosts,
+    includeCostsChart,
+    history = [],
+    costBasis = 'company_disbursement',
+    companyLogoUrl,
+    generatedAt,
+  } = params;
   const identity = resolveProfilePdfIdentity(profile);
+  const sortedCosts = filterRelevantProfileCosts(rawSortedCosts);
+  const costTotals = computeProfileCostTotals(sortedCosts, costBasis, identity.isPJ);
+  const basisLabels = getCostBasisLabels(costBasis, identity.isPJ);
   const milestoneMap = buildCompetenciaMilestoneMap(history, identity.isPJ);
   const now = generatedAt || new Date();
   const prevContrato = Number(profile.remuneration_fixed || profile.remuneration || 0);
@@ -1030,7 +1248,7 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
       <!-- Cards de Resumo Executivo da Auditoria -->
       <div style="margin-bottom: 16px; background: #fffdf5; border: 1.5px solid #fde68a; padding: 12px; border-radius: 8px;">
         <div style="font-size: 10.5px; font-weight: 800; text-transform: uppercase; color: #92400e; margin-bottom: 8px; border-bottom: 1px solid #fef3c7; padding-bottom: 4px; display: flex; justify-content: space-between;">
-          <span>Painel de Conciliação e Auditoria Financeira</span>
+          <span>Painel de Conciliação e Auditoria Financeira • ${escapeHtml(basisLabels.criterionBadge)}</span>
           <span>${sortedCosts.length} Competência(s) Auditada(s)</span>
         </div>
         <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;">
@@ -1039,11 +1257,11 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
             <span style="font-size: 13px; font-weight: 800; color: #0f172a; display: block; margin-top: 2px;">${formatCurrencyBrl(prevContrato)}</span>
           </div>
           <div style="background: #ffffff; padding: 8px 10px; border-radius: 6px; border-left: 3px solid #10b981;">
-            <span style="font-size: 9px; font-weight: 700; color: #047857; text-transform: uppercase; display: block;">Média Real Desembolsada</span>
+            <span style="font-size: 9px; font-weight: 700; color: #047857; text-transform: uppercase; display: block;">${escapeHtml(basisLabels.avgLabel)}</span>
             <span style="font-size: 13px; font-weight: 800; color: #047857; display: block; margin-top: 2px;">${formatCurrencyBrl(avgMonthlyCost)}</span>
           </div>
           <div style="background: #ffffff; padding: 8px 10px; border-radius: 6px; border-left: 3px solid #b45309;">
-            <span style="font-size: 9px; font-weight: 700; color: #92400e; text-transform: uppercase; display: block;">Total Desembolsado</span>
+            <span style="font-size: 9px; font-weight: 700; color: #92400e; text-transform: uppercase; display: block;">${escapeHtml(basisLabels.totalLabel)}</span>
             <span style="font-size: 13px; font-weight: 800; color: #b45309; display: block; margin-top: 2px;">${formatCurrencyBrl(totalReal)}</span>
           </div>
           <div style="background: ${Math.abs(diffTotal) < 0.01 ? '#ecfdf5' : diffTotal > 0 ? '#fff1f2' : '#f0f9ff'}; padding: 8px 10px; border-radius: 6px; border-left: 3px solid ${Math.abs(diffTotal) < 0.01 ? '#10b981' : diffTotal > 0 ? '#f43f5e' : '#0284c7'};">
@@ -1060,7 +1278,7 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
           <div style="font-size: 10px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 8px; font-family: sans-serif;">
             Evolução do Custo Histórico por Competência (Com Sinalização de Alterações Contratuais / Evolução)
           </div>
-          ${buildEvolutionSvgChart(sortedCosts, { minWidth: 540, barMaxH: 85, baseY: 145, svgH: 220, topY: 26, xOffset: 35 }, milestoneMap)}
+          ${buildEvolutionSvgChart(sortedCosts, { minWidth: 540, barMaxH: 85, baseY: 145, svgH: 220, topY: 26, xOffset: 35 }, milestoneMap, costBasis, identity.isPJ)}
           ${buildChartMilestoneLegendAndNotesHtml(sortedCosts, milestoneMap)}
         </div>
       ` : ''}
@@ -1074,9 +1292,9 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
             <th>Previsto</th>
             <th>Fixo Real</th>
             <th>Bônus/Comissão</th>
-            <th>${identity.isPJ ? 'Conectiv./Reemb.' : 'Benef./Encargos'}</th>
+            <th>${identity.isPJ ? 'Conectiv./Reemb.' : basisLabels.showFgtsColumn ? 'Benef./Encargos' : 'Benefícios'}</th>
             <th>${identity.isPJ ? 'Glosas/Deduções' : 'Descontos'}</th>
-            <th style="text-align: right;">Custo Real</th>
+            <th style="text-align: right;">${escapeHtml(basisLabels.columnLabel)}</th>
             <th style="text-align: right;">Diferença</th>
             <th style="text-align: center;">Status</th>
             <th>Observação</th>
@@ -1085,14 +1303,13 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
         <tbody>
           ${sortedCosts
             .map((c) => {
-              const isCLT = c.vinculo_tipo === 'CLT';
-              const cReal = (c.valor_liquido || 0) + (isCLT ? c.valor_adiantamento || 0 : 0);
+              const cReal = resolveProfileCostAmount(c, costBasis, identity.isPJ);
               const diff = cReal - prevContrato;
               const isMatch = Math.abs(diff) < 0.01;
               const badgeOrigem = getCostOrigemBadgeStyle(c.origem);
               const benEnc = identity.isPJ
                 ? c.valor_ajuda_custo || 0
-                : (c.valor_vr || 0) + (c.valor_vt || 0) + (c.valor_cesta || 0) + (c.valor_ajuda_custo || 0) + (c.valor_fgts || 0);
+                : (c.valor_vr || 0) + (c.valor_vt || 0) + (c.valor_cesta || 0) + (c.valor_ajuda_custo || 0) + (basisLabels.showFgtsColumn ? (c.valor_fgts || 0) : 0);
               const varTotal = (c.valor_bonus || 0) + (c.valor_comissao || 0);
               const compYM = String(c.competencia || '').slice(0, 7);
               const rowMilestone = milestoneMap[compYM];
@@ -1135,7 +1352,7 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
               <td>${formatCurrencyBrl(totalPrevisto)}</td>
               <td>${formatCurrencyBrl(costTotals.fixed)}</td>
               <td>${formatCurrencyBrl(costTotals.bonus + costTotals.comissao)}</td>
-              <td>${formatCurrencyBrl(identity.isPJ ? costTotals.ajudaCusto : costTotals.beneficios + costTotals.fgts)}</td>
+              <td>${formatCurrencyBrl(identity.isPJ ? costTotals.ajudaCusto : costTotals.beneficios + (basisLabels.showFgtsColumn ? costTotals.fgts : 0))}</td>
               <td>${formatCurrencyBrl(costTotals.descontos)}</td>
               <td style="text-align: right; font-size: 12px; color: #b45309;">${formatCurrencyBrl(costTotals.realCost)}</td>
               <td style="text-align: right; font-size: 12px; color: ${Math.abs(diffTotal) < 0.01 ? '#047857' : diffTotal > 0 ? '#be123c' : '#0369a1'};">
@@ -1159,8 +1376,7 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
   const {
     profile,
     history,
-    sortedCosts,
-    costTotals,
+    sortedCosts: rawSortedCosts,
     loanSummary,
     loanInstallments = [],
     previousProfile,
@@ -1176,6 +1392,10 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
 
   const identity = resolveProfilePdfIdentity(profile);
   const isPJ = identity.isPJ;
+  const costBasis: ProfileCostBasis = options.costBasis || 'company_disbursement';
+  const sortedCosts = filterRelevantProfileCosts(rawSortedCosts, profile, previousProfile, isUnifiedExport);
+  const costTotals = computeProfileCostTotals(sortedCosts, costBasis, isPJ);
+  const basisLabels = getCostBasisLabels(costBasis, isPJ);
   const milestoneMap = buildCompetenciaMilestoneMap(history, isPJ);
   const now = generatedAt || new Date();
 
@@ -1490,8 +1710,9 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
         <div class="section-title">7. Histórico de Custos por Competência, Gráfico e Totalizadores</div>
         ${costTotals ? `
           <div style="margin-bottom: 18px; background: #fffdf5; border: 1.5px solid #fef3c7; padding: 14px; border-radius: 8px;">
-            <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; color: #92400e; margin-bottom: 10px; border-bottom: 1px solid #fde68a; padding-bottom: 4px;">
-              Totalizadores Acumulados de Valores ${isPJ ? 'Contratuais' : 'Recebidos'} por Competência
+            <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; color: #92400e; margin-bottom: 10px; border-bottom: 1px solid #fde68a; padding-bottom: 4px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+              <span>Totalizadores Acumulados por Competência</span>
+              <span style="font-size: 9.5px; color: #0f766e;">${escapeHtml(basisLabels.criterionBadge)}</span>
             </div>
             <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
               <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
@@ -1515,21 +1736,23 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
                   <span class="field-label">Total Benefícios (VR/VT/Cesta)</span>
                   <span class="field-value">${formatCurrencyBrl(costTotals.beneficios)}</span>
                 </div>
+              ${basisLabels.showFgtsColumn ? `
                 <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
                   <span class="field-label">Total FGTS Empresa</span>
                   <span class="field-value">${formatCurrencyBrl(costTotals.fgts)}</span>
                 </div>
+              ` : ''}
                 <div style="background: #ffffff; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #f59e0b; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
                   <span class="field-label">Total 13º &amp; Férias</span>
                   <span class="field-value">${formatCurrencyBrl(costTotals.decimo + costTotals.ferias)}</span>
                 </div>
               ` : ''}
               <div style="background: #ecfdf5; padding: 8px 12px; border-radius: 6px; border-left: 3px solid #10b981; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
-                <span class="field-label" style="color: #047857;">Média por Competência Desembolsada</span>
+                <span class="field-label" style="color: #047857;">${escapeHtml(basisLabels.avgLabel)}</span>
                 <span class="field-value" style="color: #047857; font-weight: 800;">${formatCurrencyBrl(avgMonthlyCost)}</span>
               </div>
               <div style="background: #fef3c7; padding: 8px 12px; border-radius: 6px; border-left: 4px solid #b45309; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
-                <span class="field-label" style="color: #92400e; font-weight: 800;">TOTAL ACUMULADO DESEMBOLSADO</span>
+                <span class="field-label" style="color: #92400e; font-weight: 800;">${escapeHtml(basisLabels.totalLabel)}</span>
                 <span class="field-value" style="color: #b45309; font-size: 14px; font-weight: 800;">${formatCurrencyBrl(costTotals.realCost)}</span>
               </div>
             </div>
@@ -1541,9 +1764,9 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
         ${options.includeCostsChart && sortedCosts.length > 0 ? `
           <div style="margin-top: 15px; margin-bottom: 16px; background: #ffffff; border: 1px solid #cbd5e1; padding: 14px; border-radius: 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
             <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 12px; font-family: sans-serif;">
-              Gráfico de Evolução do Custo Histórico por Competência (Com Sinalização de Alterações)
+              Gráfico de Evolução do Custo Histórico por Competência (${escapeHtml(basisLabels.columnLabel)})
             </div>
-            ${buildEvolutionSvgChart(sortedCosts, { minWidth: 560, barMaxH: 95, baseY: 160, svgH: 240, topY: 28, xOffset: 40 }, milestoneMap)}
+            ${buildEvolutionSvgChart(sortedCosts, { minWidth: 560, barMaxH: 95, baseY: 160, svgH: 240, topY: 28, xOffset: 40 }, milestoneMap, costBasis, isPJ)}
             ${buildChartMilestoneLegendAndNotesHtml(sortedCosts, milestoneMap)}
           </div>
         ` : ''}
@@ -1557,15 +1780,14 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
               <th>Valor Contrato</th>
               <th>Bônus</th>
               <th>Comissão</th>
-              ${!isPJ ? '<th>FGTS</th>' : ''}
-              <th style="text-align: right;">Custo Real Desembolsado</th>
+              ${basisLabels.showFgtsColumn ? '<th>FGTS</th>' : ''}
+              <th style="text-align: right;">${escapeHtml(basisLabels.columnLabel)}</th>
             </tr>
           </thead>
           <tbody>
             ${sortedCosts
               .map((c) => {
-                const isCLT = c.vinculo_tipo === 'CLT';
-                const cReal = (c.valor_liquido || 0) + (isCLT ? c.valor_adiantamento || 0 : 0);
+                const cReal = resolveProfileCostAmount(c, costBasis, isPJ);
                 const badgeOrigem = getCostOrigemBadgeStyle(c.origem);
                 const compYM = String(c.competencia || '').slice(0, 7);
                 const rowMilestone = milestoneMap[compYM];
@@ -1584,7 +1806,7 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
                     <td>${formatCurrencyBrl(c.valor_fixo || 0)}</td>
                     <td>${formatCurrencyBrl(c.valor_bonus || 0)}</td>
                     <td>${formatCurrencyBrl(c.valor_comissao || 0)}</td>
-                    ${!isPJ ? `<td>${formatCurrencyBrl(c.valor_fgts || 0)}</td>` : ''}
+                    ${basisLabels.showFgtsColumn ? `<td>${formatCurrencyBrl(c.valor_fgts || 0)}</td>` : ''}
                     <td style="text-align: right; font-weight: 700; color: #b45309;">${formatCurrencyBrl(cReal)}</td>
                   </tr>
                 `;
@@ -1598,7 +1820,7 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
                 <td>${formatCurrencyBrl(costTotals.fixed)}</td>
                 <td>${formatCurrencyBrl(costTotals.bonus)}</td>
                 <td>${formatCurrencyBrl(costTotals.comissao)}</td>
-                ${!isPJ ? `<td>${formatCurrencyBrl(costTotals.fgts)}</td>` : ''}
+                ${basisLabels.showFgtsColumn ? `<td>${formatCurrencyBrl(costTotals.fgts)}</td>` : ''}
                 <td style="text-align: right; font-size: 13px; color: #b45309;">${formatCurrencyBrl(costTotals.realCost)}</td>
               </tr>
             </tfoot>
@@ -1701,32 +1923,18 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
       empCostIds.add(previousProfile.id);
     }
 
-    const empCosts = allMonthlyCosts
-      .filter((c) => empCostIds.has(c.employee_id))
-      .sort((a, b) => a.competencia.localeCompare(b.competencia));
+    const costBasis: ProfileCostBasis = options.costBasis || 'company_disbursement';
+    const basisLabels = getCostBasisLabels(costBasis, isPJ);
+
+    const empCosts = filterRelevantProfileCosts(
+      allMonthlyCosts.filter((c) => empCostIds.has(c.employee_id)),
+      profile,
+      previousProfile,
+      profile.is_unified_history !== false
+    );
     const milestoneMap = buildCompetenciaMilestoneMap(empHistory, isPJ);
 
-    const costTotals =
-      empCosts.length > 0
-        ? empCosts.reduce(
-            (acc, c) => {
-              const isCLT = c.vinculo_tipo === 'CLT';
-              const realCost = (c.valor_liquido || 0) + (isCLT ? c.valor_adiantamento || 0 : 0);
-              acc.fixed += c.valor_fixo || 0;
-              acc.bonus += c.valor_bonus || 0;
-              acc.comissao += c.valor_comissao || 0;
-              acc.horaExtra += c.valor_hora_extra || 0;
-              acc.beneficios += (c.valor_vr || 0) + (c.valor_vt || 0) + (c.valor_cesta || 0) + (c.valor_ajuda_custo || 0);
-              acc.fgts += c.valor_fgts || 0;
-              acc.decimo += c.valor_decimo_terceiro || 0;
-              acc.ferias += c.valor_ferias || 0;
-              acc.descontos += c.valor_descontos || 0;
-              acc.realCost += realCost;
-              return acc;
-            },
-            { fixed: 0, bonus: 0, comissao: 0, horaExtra: 0, beneficios: 0, fgts: 0, decimo: 0, ferias: 0, descontos: 0, realCost: 0 }
-          )
-        : null;
+    const costTotals = computeProfileCostTotals(empCosts, costBasis, isPJ);
 
     batchHtml += `
       <div class="header${isPJ ? ' header-pj' : ''}">
@@ -1955,18 +2163,18 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
         : '';
 
     if (options.includeCostsHistory && costTotals) {
-      const sortedCosts = [...empCosts].sort((a, b) => a.competencia.localeCompare(b.competencia));
+      const sortedCosts = empCosts;
       batchHtml += `
         <div class="section">
-          <div class="section-title">${options.includeTrajectory ? '7.' : '6.'} Histórico de Custos por Competência e Totalizadores</div>
+          <div class="section-title">${options.includeTrajectory ? '7.' : '6.'} Histórico de Custos por Competência e Totalizadores <span style="font-size:9px;font-weight:700;color:#0f766e;text-transform:none;">(${escapeHtml(basisLabels.criterionBadge)})</span></div>
           <div style="margin-bottom: 12px; background: #fffdf5; border: 1.5px solid #fef3c7; padding: 10px; border-radius: 8px;">
             <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;">
               <div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total Valor Contrato</span><span class="field-value">${formatCurrencyBrl(costTotals.fixed)}</span></div>
               <div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total Bônus</span><span class="field-value">${formatCurrencyBrl(costTotals.bonus)}</span></div>
               <div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total Comissões</span><span class="field-value">${formatCurrencyBrl(costTotals.comissao)}</span></div>
-              ${!isPJ ? `<div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total FGTS</span><span class="field-value">${formatCurrencyBrl(costTotals.fgts)}</span></div>` : ''}
-              <div class="field" style="border-left: 3px solid #10b981;"><span class="field-label" style="color: #047857;">Média por Competência</span><span class="field-value" style="color: #047857;">${formatCurrencyBrl(costTotals.realCost / (empCosts.length || 1))}</span></div>
-              <div class="field" style="border-left: 4px solid #b45309; background: #fef3c7;"><span class="field-label" style="color: #92400e; font-weight:800;">TOTAL ACUMULADO</span><span class="field-value" style="color: #b45309;">${formatCurrencyBrl(costTotals.realCost)}</span></div>
+              ${basisLabels.showFgtsColumn ? `<div class="field" style="border-left: 3px solid #f59e0b;"><span class="field-label">Total FGTS</span><span class="field-value">${formatCurrencyBrl(costTotals.fgts)}</span></div>` : ''}
+              <div class="field" style="border-left: 3px solid #10b981;"><span class="field-label" style="color: #047857;">${escapeHtml(basisLabels.avgLabel)}</span><span class="field-value" style="color: #047857;">${formatCurrencyBrl(costTotals.realCost / (empCosts.length || 1))}</span></div>
+              <div class="field" style="border-left: 4px solid #b45309; background: #fef3c7;"><span class="field-label" style="color: #92400e; font-weight:800;">${escapeHtml(basisLabels.totalLabel)}</span><span class="field-value" style="color: #b45309;">${formatCurrencyBrl(costTotals.realCost)}</span></div>
             </div>
           </div>
           ${buildLoanSummaryCardHtml(effectiveLoan)}
@@ -1974,9 +2182,9 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
           ${options.includeCostsChart && sortedCosts.length > 0 ? `
             <div style="margin-top: 10px; margin-bottom: 12px; background: #ffffff; border: 1px solid #cbd5e1; padding: 10px; border-radius: 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
               <div style="font-size: 9.5px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 8px;">
-                Gráfico de Evolução do Custo Histórico por Competência
+                Gráfico de Evolução do Custo Histórico por Competência (${escapeHtml(basisLabels.columnLabel)})
               </div>
-              ${buildEvolutionSvgChart(sortedCosts, { minWidth: 520, barMaxH: 78, baseY: 138, svgH: 205, topY: 24, xOffset: 36 }, milestoneMap)}
+              ${buildEvolutionSvgChart(sortedCosts, { minWidth: 520, barMaxH: 78, baseY: 138, svgH: 205, topY: 24, xOffset: 36 }, milestoneMap, costBasis, isPJ)}
               ${buildChartMilestoneLegendAndNotesHtml(sortedCosts, milestoneMap)}
             </div>
           ` : ''}
@@ -1989,15 +2197,14 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
                 <th>Valor Contrato</th>
                 <th>Bônus</th>
                 <th>Comissão</th>
-                ${!isPJ ? '<th>FGTS</th>' : ''}
-                <th style="text-align: right;">Custo Real</th>
+                ${basisLabels.showFgtsColumn ? '<th>FGTS</th>' : ''}
+                <th style="text-align: right;">${escapeHtml(basisLabels.columnLabel)}</th>
               </tr>
             </thead>
             <tbody>
               ${sortedCosts
                 .map((c) => {
-                  const isCLT = c.vinculo_tipo === 'CLT';
-                  const cReal = (c.valor_liquido || 0) + (isCLT ? c.valor_adiantamento || 0 : 0);
+                  const cReal = resolveProfileCostAmount(c, costBasis, isPJ);
                   const badgeOrigem = getCostOrigemBadgeStyle(c.origem);
                   const compYM = String(c.competencia || '').slice(0, 7);
                   const rowMilestone = milestoneMap[compYM];
@@ -2016,7 +2223,7 @@ export function buildBatchProfilesFullPdfHtml(params: BatchProfilesFullPdfParams
                       <td>${formatCurrencyBrl(c.valor_fixo || 0)}</td>
                       <td>${formatCurrencyBrl(c.valor_bonus || 0)}</td>
                       <td>${formatCurrencyBrl(c.valor_comissao || 0)}</td>
-                      ${!isPJ ? `<td>${formatCurrencyBrl(c.valor_fgts || 0)}</td>` : ''}
+                      ${basisLabels.showFgtsColumn ? `<td>${formatCurrencyBrl(c.valor_fgts || 0)}</td>` : ''}
                       <td style="text-align: right; font-weight: 700; color: #b45309;">${formatCurrencyBrl(cReal)}</td>
                     </tr>
                   `;
@@ -2075,7 +2282,8 @@ export interface ComputedBatchAuditSummaries {
 export function computeBatchAuditSummaries(
   employees: Partial<Employee>[],
   allMonthlyCosts: MonthlyCost[],
-  selectedYear: string
+  selectedYear: string,
+  costBasis: ProfileCostBasis = 'company_disbursement'
 ): ComputedBatchAuditSummaries {
   const allItems: BatchAuditSummaryItem[] = [];
   const internalItems: BatchAuditSummaryItem[] = [];
@@ -2087,21 +2295,24 @@ export function computeBatchAuditSummaries(
 
   for (const emp of employees || []) {
     const identity = resolveProfilePdfIdentity(emp);
-    const empCosts = (allMonthlyCosts || [])
-      .filter((c) => {
+    const empCosts = filterRelevantProfileCosts(
+      (allMonthlyCosts || []).filter((c) => {
         if (c.employee_id !== emp.id) return false;
         if (selectedYear && selectedYear !== 'all') {
           return String(c.competencia || '').startsWith(selectedYear);
         }
         return true;
-      })
-      .sort((a, b) => String(a.competencia || '').localeCompare(String(b.competencia || '')));
+      }),
+      emp,
+      null,
+      true
+    );
 
     const previstoMensal = roundAuditCurrency(Number(emp.remuneration_fixed || emp.remuneration || 0));
-    const totalRealRaw = empCosts.reduce((acc, c) => {
-      const isCLT = c.vinculo_tipo === 'CLT';
-      return acc + (Number(c.valor_liquido || 0) + (isCLT ? Number(c.valor_adiantamento || 0) : 0));
-    }, 0);
+    const totalRealRaw = empCosts.reduce(
+      (acc, c) => acc + resolveProfileCostAmount(c, costBasis, identity.isPJ),
+      0
+    );
     const totalReal = roundAuditCurrency(totalRealRaw);
     const mediaReal = empCosts.length > 0 ? roundAuditCurrency(totalReal / empCosts.length) : 0;
     const previstoAccum = roundAuditCurrency(previstoMensal * empCosts.length);
@@ -2266,13 +2477,19 @@ function buildAuditPjTableHtml(items: BatchAuditSummaryItem[]): string {
 }
 
 export function buildBatchAuditPdfHtml(params: BatchAuditPdfParams): string {
-  const { employees, allMonthlyCosts, selectedYear, scopeLabel, generatedAt } = params;
+  const { employees, allMonthlyCosts, selectedYear, scopeLabel, costBasis = 'company_disbursement', generatedAt } = params;
   const now = generatedAt || new Date();
-  const summary = computeBatchAuditSummaries(employees, allMonthlyCosts, selectedYear);
+  const summary = computeBatchAuditSummaries(employees, allMonthlyCosts, selectedYear, costBasis);
 
   const isOnlyPj = summary.pjItems.length > 0 && summary.internalItems.length === 0;
   const isOnlyInternal = summary.internalItems.length > 0 && summary.pjItems.length === 0;
   const isMixed = summary.internalItems.length > 0 && summary.pjItems.length > 0;
+
+  const basisLabel = isOnlyPj
+    ? 'Valor Contratual Faturado'
+    : costBasis === 'employee_received'
+      ? 'Somente Recebido pelo Colaborador'
+      : 'Total de Desembolso da Empresa';
 
   const docTitle = isOnlyPj
     ? 'Auditoria Consolidada de Contratos & Honorários (PJ / MEI)'
@@ -2283,7 +2500,7 @@ export function buildBatchAuditPdfHtml(params: BatchAuditPdfParams): string {
   const rightBrand = isOnlyPj ? 'GOVERNANÇA DE CONTRATOS B2B' : 'MAR BRASIL • DZM • G2';
   const periodLabel = selectedYear === 'all' ? 'Todas as Competências' : `Competências de ${selectedYear}`;
   const countUnit = isOnlyPj ? 'Contratadas PJ/MEI' : isOnlyInternal ? 'Colaboradores CLT/Estágio' : 'Registros Auditados';
-  const scopeMeta = `${periodLabel} • ${summary.allItems.length} ${countUnit} • ${summary.totalCompetenciasCount} Lançamentos Auditados${scopeLabel ? ` • ${scopeLabel}` : ''}`;
+  const scopeMeta = `${periodLabel} • ${summary.allItems.length} ${countUnit} • ${summary.totalCompetenciasCount} Lançamentos Auditados • Critério: ${basisLabel}${scopeLabel ? ` • ${scopeLabel}` : ''}`;
 
   let tablesHtml = '';
   if (summary.allItems.length === 0) {
@@ -2394,26 +2611,43 @@ export function buildBatchAuditPdfHtml(params: BatchAuditPdfParams): string {
 }
 
 export function buildBatchAuditCsv(params: BatchAuditCsvParams): string {
-  const { employees, allMonthlyCosts, selectedYear, scopeLabel, generatedAt } = params;
+  const { employees, allMonthlyCosts, selectedYear, scopeLabel, costBasis = 'company_disbursement', generatedAt } = params;
   const now = generatedAt || new Date();
   const sanitize = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
 
   let filteredCount = 0;
+  let hasAnyClt = false;
   for (const emp of employees || []) {
-    for (const c of allMonthlyCosts || []) {
-      if (c.employee_id !== emp.id) continue;
-      if (selectedYear && selectedYear !== 'all' && !String(c.competencia || '').startsWith(selectedYear)) continue;
-      filteredCount += 1;
-    }
+    if (!resolveProfilePdfIdentity(emp).isPJ) hasAnyClt = true;
+    const relevant = filterRelevantProfileCosts(
+      (allMonthlyCosts || []).filter((c) => {
+        if (c.employee_id !== emp.id) return false;
+        if (selectedYear && selectedYear !== 'all' && !String(c.competencia || '').startsWith(selectedYear)) return false;
+        return true;
+      })
+    );
+    filteredCount += relevant.length;
   }
+
+  const csvBasisLabel = !hasAnyClt
+    ? 'Valor Contratual Faturado'
+    : costBasis === 'employee_received'
+      ? 'Somente Recebido pelo Colaborador'
+      : 'Total de Desembolso da Empresa';
 
   let csv = '';
   csv += `"RELATÓRIO CONSOLIDADO DE AUDITORIA DE FATURAMENTO E CUSTOS"\n`;
   csv += `"Data de Emissão: ${now.toLocaleDateString('pt-BR')} às ${now.toLocaleTimeString('pt-BR')}"\n`;
-  csv += `"Escopo: ${(employees || []).length} registros selecionados | ${filteredCount} competências analisadas${scopeLabel ? ` | ${scopeLabel}` : ''}"\n`;
+  csv += `"Escopo: ${(employees || []).length} registros selecionados | ${filteredCount} competências analisadas | Critério: ${csvBasisLabel}${scopeLabel ? ` | ${scopeLabel}` : ''}"\n`;
   csv += `"Filtro de Ano: ${selectedYear === 'all' ? 'Todas as Competências' : `Ano ${selectedYear}`}"\n\n`;
 
-  csv += `Natureza;Contratada / Colaborador;Tipo Doc;CPF / CNPJ;Responsável Legal pelo CNPJ;CPF Resp. Legal;Empresa;Regime;Cargo / Escopo;Competência;Fonte / Origem da Informação;Valor Previsto Contratual;Valor Fixo Real;Bônus;Comissão;Horas Extras;Benefícios;FGTS;13º & Férias;Glosas / Descontos;Custo Real Desembolsado;Diferença (Real - Previsto);Status Auditoria;Observações\n`;
+  const realColHeader = !hasAnyClt
+    ? 'Valor Real Faturado'
+    : costBasis === 'employee_received'
+      ? 'Recebido pelo Colaborador'
+      : 'Desembolso Empresa';
+
+  csv += `Natureza;Contratada / Colaborador;Tipo Doc;CPF / CNPJ;Responsável Legal pelo CNPJ;CPF Resp. Legal;Empresa;Regime;Cargo / Escopo;Competência;Fonte / Origem da Informação;Valor Previsto Contratual;Valor Fixo Real;Bônus;Comissão;Horas Extras;Benefícios;FGTS;13º & Férias;Glosas / Descontos;${realColHeader};Diferença (Real - Previsto);Status Auditoria;Observações\n`;
 
   let totalGeralPrevisto = 0;
   let totalGeralFixo = 0;
@@ -2428,15 +2662,18 @@ export function buildBatchAuditCsv(params: BatchAuditCsvParams): string {
 
   for (const emp of employees || []) {
     const identity = resolveProfilePdfIdentity(emp);
-    const empCosts = (allMonthlyCosts || [])
-      .filter((c) => {
+    const empCosts = filterRelevantProfileCosts(
+      (allMonthlyCosts || []).filter((c) => {
         if (c.employee_id !== emp.id) return false;
         if (selectedYear && selectedYear !== 'all') {
           return String(c.competencia || '').startsWith(selectedYear);
         }
         return true;
-      })
-      .sort((a, b) => String(a.competencia || '').localeCompare(String(b.competencia || '')));
+      }),
+      emp,
+      null,
+      true
+    );
 
     const previsto = Number(emp.remuneration_fixed || emp.remuneration || 0);
     const naturezaLabel = identity.isPJ ? 'PJ / MEI' : 'CLT / Estágio';
@@ -2446,8 +2683,7 @@ export function buildBatchAuditCsv(params: BatchAuditCsvParams): string {
     const respCpf = identity.isPJ ? identity.legalRepresentative.cpf || '-' : '-';
 
     for (const cost of empCosts) {
-      const isCLT = cost.vinculo_tipo === 'CLT';
-      const realCost = Number(cost.valor_liquido || 0) + (isCLT ? Number(cost.valor_adiantamento || 0) : 0);
+      const realCost = resolveProfileCostAmount(cost, costBasis, identity.isPJ);
       const diff = realCost - previsto;
       const statusAuditoria =
         Math.abs(diff) < 0.01 ? 'CONCILIADO' : diff > 0 ? 'ACIMA DO PREVISTO' : 'ABAIXO DO PREVISTO';
@@ -2549,9 +2785,14 @@ export function renderProfilesVectorPdf(
       empCostIds.add(previousProfile.id);
     }
 
-    const sortedCosts = allMonthlyCosts
-      .filter((c) => empCostIds.has(c.employee_id))
-      .sort((a, b) => a.competencia.localeCompare(b.competencia));
+    const sortedCosts = filterRelevantProfileCosts(
+      allMonthlyCosts.filter((c) => empCostIds.has(c.employee_id)),
+      profile,
+      previousProfile,
+      profile.is_unified_history !== false
+    );
+    const costBasis: ProfileCostBasis = options.costBasis || 'company_disbursement';
+    const basisLabels = getCostBasisLabels(costBasis, isPJ);
 
     const accent: [number, number, number] = isPJ ? [15, 118, 110] : [217, 119, 6];
 
@@ -2732,8 +2973,7 @@ export function renderProfilesVectorPdf(
       let sumReal = 0;
 
       const costRows = sortedCosts.map((c) => {
-        const isCLT = c.vinculo_tipo === 'CLT';
-        const cReal = (c.valor_liquido || 0) + (isCLT ? c.valor_adiantamento || 0 : 0);
+        const cReal = resolveProfileCostAmount(c, costBasis, isPJ);
         sumFixed += Number(c.valor_fixo || 0);
         sumBonus += Number(c.valor_bonus || 0);
         sumCom += Number(c.valor_comissao || 0);
@@ -2748,7 +2988,7 @@ export function renderProfilesVectorPdf(
           formatCurrencyBrl(c.valor_bonus || 0),
           formatCurrencyBrl(c.valor_comissao || 0),
         ];
-        if (!isPJ) baseCols.push(formatCurrencyBrl(c.valor_fgts || 0));
+        if (basisLabels.showFgtsColumn) baseCols.push(formatCurrencyBrl(c.valor_fgts || 0));
         baseCols.push(formatCurrencyBrl(cReal));
         return baseCols;
       });
@@ -2761,16 +3001,16 @@ export function renderProfilesVectorPdf(
         formatCurrencyBrl(sumBonus),
         formatCurrencyBrl(sumCom),
       ];
-      if (!isPJ) totalRow.push(formatCurrencyBrl(sumFgts));
+      if (basisLabels.showFgtsColumn) totalRow.push(formatCurrencyBrl(sumFgts));
       totalRow.push(formatCurrencyBrl(sumReal));
       costRows.push(totalRow);
 
       const costHead = ['Comp.', 'Regime', 'Origem', 'Fixo', 'Bônus', 'Comissão'];
-      if (!isPJ) costHead.push('FGTS');
-      costHead.push('Custo Real');
+      if (basisLabels.showFgtsColumn) costHead.push('FGTS');
+      costHead.push(basisLabels.columnLabel);
 
       pushSectionTable(
-        `${options.includeTrajectory ? '7.' : '6.'} HISTÓRICO DE CUSTOS POR COMPETÊNCIA`,
+        `${options.includeTrajectory ? '7.' : '6.'} HISTÓRICO DE CUSTOS POR COMPETÊNCIA (${basisLabels.columnLabel.toUpperCase()})`,
         costRows,
         costHead
       );

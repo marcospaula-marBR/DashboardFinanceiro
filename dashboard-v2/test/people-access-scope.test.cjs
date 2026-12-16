@@ -49,11 +49,19 @@ function loadTsModule(relPath, customRequireMap = {}) {
   return mod.exports;
 }
 
+const loansSvc = loadTsModule('../src/types/loans.ts');
+const peopleHrSvc = loadTsModule('../src/services/people-hr.service.ts', {
+  '@/lib/supabase': { supabase: {} },
+  '@/types/loans': loansSvc,
+  './loans.service': { LoansService: {} },
+});
 const zipBuilderSvc = loadTsModule('../src/lib/zip-builder.ts');
 const milestonesSvc = loadTsModule('../src/services/people-history-milestones.service.ts');
 const pdfSvc = loadTsModule('../src/services/people-profile-pdf.service.ts', {
   './people-history-milestones.service': milestonesSvc,
   '@/lib/zip-builder': zipBuilderSvc,
+  '@/services/people-hr.service': peopleHrSvc,
+  '@/types/loans': loansSvc,
 });
 const accessSvc = loadTsModule('../src/services/people-access-scope.service.ts', {
   './people-profile-pdf.service': pdfSvc,

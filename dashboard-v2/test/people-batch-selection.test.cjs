@@ -54,11 +54,25 @@ function loadBatchSelectionService() {
   const milestonesExports = transpileIntoMod(
     path.resolve(__dirname, '../src/services/people-history-milestones.service.ts')
   );
+  const loansExports = transpileIntoMod(
+    path.resolve(__dirname, '../src/types/loans.ts')
+  );
+  const peopleHrExports = transpileIntoMod(
+    path.resolve(__dirname, '../src/services/people-hr.service.ts'),
+    (specifier) => {
+      if (specifier === '@/lib/supabase') return { supabase: {} };
+      if (specifier === '@/types/loans') return loansExports;
+      if (specifier === './loans.service') return { LoansService: {} };
+      return require(specifier);
+    }
+  );
   const profilePdfExports = transpileIntoMod(
     path.resolve(__dirname, '../src/services/people-profile-pdf.service.ts'),
     (specifier) => {
       if (specifier === './people-history-milestones.service') return milestonesExports;
       if (specifier === '@/lib/zip-builder') return zipBuilderExports;
+      if (specifier === '@/services/people-hr.service') return peopleHrExports;
+      if (specifier === '@/types/loans') return loansExports;
       return require(specifier);
     }
   );

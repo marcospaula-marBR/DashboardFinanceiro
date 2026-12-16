@@ -52,6 +52,36 @@ function loadProfilePdfService() {
   const zipMod = { exports: {} };
   vm.runInNewContext(zipTranspiled.outputText, baseSandbox(zipMod), { filename: zipPath });
 
+  const loansPath = path.resolve(__dirname, '../src/types/loans.ts');
+  const loansSrc = fs.readFileSync(loansPath, 'utf8');
+  const loansTranspiled = ts.transpileModule(loansSrc, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      esModuleInterop: true,
+    },
+  });
+  const loansMod = { exports: {} };
+  vm.runInNewContext(loansTranspiled.outputText, baseSandbox(loansMod), { filename: loansPath });
+
+  const peopleHrPath = path.resolve(__dirname, '../src/services/people-hr.service.ts');
+  const peopleHrSrc = fs.readFileSync(peopleHrPath, 'utf8');
+  const peopleHrTranspiled = ts.transpileModule(peopleHrSrc, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      esModuleInterop: true,
+    },
+  });
+  const peopleHrMod = { exports: {} };
+  const hrRequire = (specifier) => {
+    if (specifier === '@/lib/supabase') return { supabase: {} };
+    if (specifier === '@/types/loans') return loansMod.exports;
+    if (specifier === './loans.service') return { LoansService: {} };
+    return require(specifier);
+  };
+  vm.runInNewContext(peopleHrTranspiled.outputText, baseSandbox(peopleHrMod, hrRequire), { filename: peopleHrPath });
+
   const filePath = path.resolve(__dirname, '../src/services/people-profile-pdf.service.ts');
   const source = fs.readFileSync(filePath, 'utf8');
   const transpiled = ts.transpileModule(source, {
@@ -69,6 +99,12 @@ function loadProfilePdfService() {
     }
     if (specifier === '@/lib/zip-builder') {
       return zipMod.exports;
+    }
+    if (specifier === '@/services/people-hr.service') {
+      return peopleHrMod.exports;
+    }
+    if (specifier === '@/types/loans') {
+      return loansMod.exports;
     }
     return require(specifier);
   };
@@ -93,6 +129,10 @@ const {
   exportBatchProfilesZip,
   resolveEffectiveLoanSummary,
   summarizeLoanInstallments,
+  isZeroedMonthlyCostRow,
+  filterRelevantProfileCosts,
+  resolveProfileCostAmount,
+  computeProfileCostTotals,
 } = svc;
 
 console.log('=== TESTES UNITÁRIOS: PEOPLE PDF PJ (RAZÃO SOCIAL, SEM FOTO, RESPONSÁVEL LEGAL) ===\n');
@@ -1250,7 +1290,183 @@ const createMockJsPdfRecorder = () => {
   );
 
   console.log('✓ 14. Extrato resumido opcional de parcelas do empréstimo (individual, lote e vetorial) validado');
-  console.log('\nTodos os 14 blocos de teste People Profile PDF passaram com sucesso!');
+
+  // 15. Exclusão de competências zeradas pré-admissão e alternância Desembolso Empresa vs Recebido pelo Colaborador
+  const sampleAndrea = {
+    id: 'clt-andrea-pre',
+    name: 'ANDREA APARECIDA DE OLIVEIRA FERREIRA',
+    company: 'DZM',
+    linkType: 'CLT',
+    document_id: '261.523.218-59',
+    job_role: 'Auxiliar de Serviços Gerais',
+    start_date: '2023-11-30',
+    status: 'Ativo',
+  };
+  const zeroedPreAdmissionMonths = [
+    '2021-12', '2022-01', '2022-02', '2022-03', '2022-04', '2022-05',
+    '2022-06', '2022-07', '2022-08', '2022-09', '2022-10', '2022-11',
+    '2022-12', '2023-01', '2023-02', '2023-03', '2023-04', '2023-05',
+    '2023-06', '2023-07', '2023-08', '2023-09', '2023-10',
+  ].map((ym) => ({
+    id: `zero-${ym}`,
+    employee_id: 'clt-andrea-pre',
+    competencia: `${ym}-01`,
+    vinculo_tipo: 'CLT',
+    valor_fixo: 0,
+    valor_bonus: 0,
+    valor_comissao: 0,
+    valor_fgts: 0,
+    valor_liquido: 0,
+    origem: 'dianna_batch_clt',
+  }));
+  const andreaCostsAll = [
+    ...zeroedPreAdmissionMonths,
+    {
+      id: 'c-2023-11',
+      employee_id: 'clt-andrea-pre',
+      competencia: '2023-11-01',
+      vinculo_tipo: 'CLT',
+      valor_fixo: 61.66,
+      valor_fgts: 0,
+      valor_liquido: 62.94,
+      origem: 'dianna_batch_clt',
+    },
+    {
+      id: 'c-2023-12',
+      employee_id: 'clt-andrea-pre',
+      competencia: '2023-12-01',
+      vinculo_tipo: 'CLT',
+      valor_fixo: 1849.81,
+      valor_fgts: 0,
+      valor_liquido: 2474.73,
+      origem: 'dianna_batch_clt',
+    },
+    {
+      id: 'c-2026-11',
+      employee_id: 'clt-andrea-pre',
+      competencia: '2026-11-01',
+      vinculo_tipo: 'CLT',
+      valor_fixo: 1849.81,
+      valor_holerite: 2796.06,
+      valor_adiantamento: 739.92,
+      valor_vt: 300,
+      valor_fgts: 223.68,
+      valor_descontos: 1078.23,
+      valor_liquido: 1717.83,
+      inss_empregado: 227.32,
+      verbas_adicionais: {
+        inss_empregado: 227.32,
+        desconto_vt: 110.99,
+        desconto_adiantamento: 739.92,
+        valor_fgts: 223.68,
+      },
+      origem: 'clt_multi_pdf_reconcile',
+    },
+  ];
+
+  assert.strictEqual(isZeroedMonthlyCostRow(zeroedPreAdmissionMonths[0]), true);
+  assert.strictEqual(isZeroedMonthlyCostRow(andreaCostsAll[andreaCostsAll.length - 1]), false);
+  const filteredAndrea = filterRelevantProfileCosts(andreaCostsAll, sampleAndrea);
+  assert.strictEqual(filteredAndrea.length, 3, 'Deve remover todas as 23 linhas zeradas pré-admissão');
+  assert.deepStrictEqual(
+    filteredAndrea.map((c) => c.competencia.slice(0, 7)),
+    ['2023-11', '2023-12', '2026-11']
+  );
+
+  const nov2026 = filteredAndrea[2];
+  assert.strictEqual(resolveProfileCostAmount(nov2026, 'company_disbursement', false), 3208.75);
+  assert.strictEqual(resolveProfileCostAmount(nov2026, 'employee_received', false), 2757.75);
+  assert.strictEqual(resolveProfileCostAmount(filteredAndrea[1], 'company_disbursement', false), 2474.73);
+
+  const totalsDisb = computeProfileCostTotals(filteredAndrea, 'company_disbursement', false);
+  const totalsRec = computeProfileCostTotals(filteredAndrea, 'employee_received', false);
+  assert.strictEqual(totalsDisb.realCost, 5746.42);
+  assert.strictEqual(totalsRec.realCost, 5295.42);
+
+  // PDF Vetorial e HTML devem excluir 2021-12..2023-10 e refletir exatamente o critério escolhido
+  const vecDisb = new rec.TrackedMockJsPdf({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  renderProfilesVectorPdf(vecDisb, rec.mockAutoTable, {
+    employees: [sampleAndrea],
+    allMonthlyCosts: andreaCostsAll,
+    options: {
+      includePersonal: true,
+      includeContractual: true,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: false,
+      includeTrajectory: false,
+      includeCostsHistory: true,
+      includeCostsChart: false,
+      costBasis: 'company_disbursement',
+    },
+    getCompanyLogoUrl: () => '',
+  });
+  const vecDisbCostsTable = vecDisb.tables.find((t) => t.head && t.head[0] && t.head[0].includes('Desembolso Empresa'));
+  assert.ok(vecDisbCostsTable, 'PDF vetorial deve exibir coluna Desembolso Empresa');
+  assert.strictEqual(vecDisbCostsTable.body.length, 4, '3 competências válidas + linha TOTAL (sem 23 linhas pré-admissão)');
+  assert.strictEqual(vecDisbCostsTable.body.some((row) => String(row[0]).startsWith('2022-')), false);
+
+  const htmlRec = buildSingleProfileFullPdfHtml({
+    profile: sampleAndrea,
+    history: [],
+    sortedCosts: andreaCostsAll,
+    costTotals: null,
+    loanSummary: null,
+    isUnifiedExport: true,
+    remBrutoLabel: 'Salário Base',
+    options: {
+      includePersonal: true,
+      includeContractual: true,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: false,
+      includeTrajectory: false,
+      includeCostsHistory: true,
+      includeCostsChart: true,
+      costBasis: 'employee_received',
+    },
+  });
+  assert.strictEqual(htmlRec.includes('2022-01'), false, 'HTML individual não deve conter meses zerados pré-admissão');
+  assert.strictEqual(htmlRec.includes('Recebido Colab.'), true);
+  assert.strictEqual(htmlRec.includes('5.295,42'), true);
+  assert.strictEqual(htmlRec.includes('<th>FGTS</th>'), false, 'Visão Recebido pelo Colaborador não exibe FGTS na tabela');
+
+  const csvRec = buildBatchAuditCsv({
+    employees: [sampleAndrea],
+    allMonthlyCosts: andreaCostsAll,
+    selectedYear: 'all',
+    costBasis: 'employee_received',
+  });
+  assert.strictEqual(csvRec.includes('Recebido pelo Colaborador'), true);
+  assert.strictEqual(csvRec.includes(';2022-01;'), false, 'CSV não deve exportar competências zeradas pré-admissão');
+
+  // Blindagem PJ preservada com filtro + costBasis
+  const vecPjOnly = new rec.TrackedMockJsPdf({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  renderProfilesVectorPdf(vecPjOnly, rec.mockAutoTable, {
+    employees: [samplePjMei],
+    allMonthlyCosts: sampleCostsPj,
+    options: {
+      includePersonal: true,
+      includeContractual: true,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: true,
+      includeTrajectory: false,
+      includeCostsHistory: true,
+      includeCostsChart: false,
+      costBasis: 'employee_received',
+    },
+    getCompanyLogoUrl: () => '',
+  });
+  assert.strictEqual(
+    vecPjOnly.texts.some((t) => /Colaborador/i.test(t)),
+    false,
+    'Ficha PJ não pode exibir termo CLT Colaborador mesmo com costBasis'
+  );
+  assert.strictEqual(/purple|violet|indigo|#8b5cf6|#7c3aed/i.test(htmlRec), false);
+
+  console.log('✓ 15. Filtro pré-admissão (zerados) e alternância Desembolso Empresa vs Recebido Colaborador validados');
+  console.log('\nTodos os 15 blocos de teste People Profile PDF passaram com sucesso!');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

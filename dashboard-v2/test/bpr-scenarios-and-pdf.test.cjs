@@ -794,6 +794,7 @@ function loadRealBprService(customMocks = {}) {
     exports: pdfMod.exports,
     require: (id) => {
       if (id === './people-history-milestones.service') return milestonesMod.exports;
+      if (id === '@/services/people-hr.service') return hrMod.exports;
       return {};
     },
     console,
