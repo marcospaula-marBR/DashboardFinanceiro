@@ -14,6 +14,7 @@ import {
   resolveEffectiveLoanSummary,
   summarizeLoanInstallments,
   buildSingleProfileAuditPdfHtml,
+  buildSingleProfileAuditCsv,
   buildSingleProfileFullPdfHtml,
   type ProfileCostBasis,
   type ProfilePdfLoanInstallment,
@@ -71,7 +72,7 @@ export function ProfileExportModal({
   const [isUnifiedExport, setIsUnifiedExport] = useState(profile.is_unified_history !== false);
   const [reportMode, setReportMode] = useState<'audit' | 'full'>(initialOnlyCosts ? 'audit' : 'full');
   const [includeCompanyDisbursement, setIncludeCompanyDisbursement] = useState(true);
-  const [includeEmployeeReceived, setIncludeEmployeeReceived] = useState(false);
+  const [includeEmployeeReceived, setIncludeEmployeeReceived] = useState(true);
   const costBasis: ProfileCostBasis =
     includeCompanyDisbursement && includeEmployeeReceived
       ? 'both'
@@ -219,44 +220,13 @@ export function ProfileExportModal({
     const sortedCostsCSV = [...effectiveCosts].sort((a, b) => a.competencia.localeCompare(b.competencia));
 
     if (reportMode === 'audit') {
-      csv += `"RELATÓRIO DE AUDITORIA DE FATURAMENTO E CUSTOS POR COMPETÊNCIA"\n`;
-      if (identity.isPJ) {
-        csv += `"Contratada (Razão Social): ${sanitize(identity.headerTitle)}"\n`;
-        csv += `"CNPJ: ${sanitize(identity.cnpj || '-')}"\n`;
-        csv += `"Responsável Legal pelo CNPJ: ${sanitize(identity.legalRepresentative.name)}"\n`;
-        csv += `"CPF do Responsável Legal: ${sanitize(identity.legalRepresentative.cpf || '-')}"\n`;
-      } else {
-        csv += `"Contratado: ${sanitize(employeeName)}"\n`;
-        csv += `"CPF / CNPJ: ${sanitize(profile.document_id || profile.pj_type || '-')}"\n`;
-      }
-      csv += `"Empresa Contratante: ${sanitize(profile.company || 'MarBR')}"\n`;
-      csv += `"Regime Contratual: ${sanitize(identity.regimeLabel)}"\n`;
-      csv += `"Escopo / Função: ${sanitize(profile.job_role || '-')}"\n`;
-      csv += `"Valor Contratual Previsto: R$ ${prevContrato.toFixed(2).replace('.', ',')}"\n`;
-      csv += `"Data de Emissão: ${new Date().toLocaleDateString('pt-BR')} ${new Date().toLocaleTimeString('pt-BR')}"\n\n`;
-
-      csv += `Competência;Regime;Fonte / Origem da Informação;Valor Previsto Contrato;Valor Fixo Real;Bônus;Comissão;Horas Extras;Benefícios;FGTS;13º & Férias;Glosas / Descontos;Custo Real Desembolsado;Diferença (Real - Previsto);Status Auditoria;Observações\n`;
-
-      sortedCostsCSV.forEach(c => {
-        const isCLT = c.vinculo_tipo === 'CLT';
-        const cReal = (c.valor_liquido || 0) + (isCLT ? (c.valor_adiantamento || 0) : 0);
-        const diff = cReal - prevContrato;
-        const statusAuditoria = Math.abs(diff) < 0.01 ? 'Conciliado' : (diff > 0 ? 'Acima do Previsto (+)' : 'Abaixo do Previsto (-)');
-        const origemLabel = formatCostOrigem(c.origem);
-        const ben = (c.valor_vr || 0) + (c.valor_vt || 0) + (c.valor_cesta || 0) + (c.valor_ajuda_custo || 0);
-        const decFer = (c.valor_decimo_terceiro || 0) + (c.valor_ferias || 0);
-
-        csv += `${sanitize(c.competencia.slice(0, 7))};${sanitize(c.vinculo_tipo)};${sanitize(origemLabel)};${prevContrato.toFixed(2).replace('.', ',')};${(c.valor_fixo || 0).toFixed(2).replace('.', ',')};${(c.valor_bonus || 0).toFixed(2).replace('.', ',')};${(c.valor_comissao || 0).toFixed(2).replace('.', ',')};${(c.valor_hora_extra || 0).toFixed(2).replace('.', ',')};${ben.toFixed(2).replace('.', ',')};${(c.valor_fgts || 0).toFixed(2).replace('.', ',')};${decFer.toFixed(2).replace('.', ',')};${(c.valor_descontos || 0).toFixed(2).replace('.', ',')};${cReal.toFixed(2).replace('.', ',')};${diff.toFixed(2).replace('.', ',')};${sanitize(statusAuditoria)};${sanitize(c.observacao || '')}\n`;
+      const auditCsv = buildSingleProfileAuditCsv({
+        profile,
+        sortedCosts: sortedCostsCSV,
+        costBasis,
       });
 
-      if (costTotals) {
-        const totalPrevisto = prevContrato * sortedCostsCSV.length;
-        const diffTotal = costTotals.realCost - totalPrevisto;
-        const statusTotal = Math.abs(diffTotal) < 0.01 ? 'Conciliado' : (diffTotal > 0 ? 'Acima do Previsto (+)' : 'Abaixo do Previsto (-)');
-        csv += `TOTAL ACUMULADO (${sortedCostsCSV.length} COMPETÊNCIAS);-;TOTAL;${totalPrevisto.toFixed(2).replace('.', ',')};${costTotals.fixed.toFixed(2).replace('.', ',')};${costTotals.bonus.toFixed(2).replace('.', ',')};${costTotals.comissao.toFixed(2).replace('.', ',')};${costTotals.horaExtra.toFixed(2).replace('.', ',')};${costTotals.beneficios.toFixed(2).replace('.', ',')};${costTotals.fgts.toFixed(2).replace('.', ',')};${(costTotals.decimo + costTotals.ferias).toFixed(2).replace('.', ',')};${costTotals.descontos.toFixed(2).replace('.', ',')};${costTotals.realCost.toFixed(2).replace('.', ',')};${diffTotal.toFixed(2).replace('.', ',')};${sanitize(statusTotal)};-\n`;
-      }
-
-      const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+      const blob = new Blob(['\uFEFF' + auditCsv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -720,6 +690,59 @@ export function ProfileExportModal({
             </div>
           )}
 
+          {!identity.isPJ && (reportMode === 'audit' || includeCostsHistory) && (
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-black uppercase tracking-wider text-slate-700">
+                  Base de Cálculo dos Custos (CLT / Estágio)
+                </span>
+                <span className="text-[10px] font-semibold text-slate-500">
+                  Marque uma ou as duas opções — com ambas, Desembolso da Empresa é exibido na última coluna
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={toggleCompanyDisbursement}
+                  className={`text-left p-2.5 min-h-[44px] rounded-xl border transition-all cursor-pointer flex items-start gap-2.5 ${
+                    includeCompanyDisbursement
+                      ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-500/20'
+                      : 'bg-white border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  <span className={`mt-0.5 shrink-0 ${includeCompanyDisbursement ? 'text-emerald-600' : 'text-slate-400'}`}>
+                    {includeCompanyDisbursement ? <CheckSquare size={16} /> : <Square size={16} />}
+                  </span>
+                  <div>
+                    <div className="font-black text-slate-900">Total de Desembolso da Empresa</div>
+                    <div className="text-[10px] text-slate-600 mt-0.5">
+                      Todos os custos (Proventos + FGTS + Retidos + Benefícios)
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleEmployeeReceived}
+                  className={`text-left p-2.5 min-h-[44px] rounded-xl border transition-all cursor-pointer flex items-start gap-2.5 ${
+                    includeEmployeeReceived
+                      ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-500/20'
+                      : 'bg-white border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  <span className={`mt-0.5 shrink-0 ${includeEmployeeReceived ? 'text-amber-600' : 'text-slate-400'}`}>
+                    {includeEmployeeReceived ? <CheckSquare size={16} /> : <Square size={16} />}
+                  </span>
+                  <div>
+                    <div className="font-black text-slate-900">Somente Recebido pelo Colaborador</div>
+                    <div className="text-[10px] text-slate-600 mt-0.5">
+                      Líquido + Adiantamento + Benefícios (sem INSS/IRRF/FGTS)
+                    </div>
+                  </div>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Seletor de Seções (apenas no modo completo ou simplificado no modo auditoria) */}
           {reportMode === 'full' ? (
             <>
@@ -964,59 +987,6 @@ export function ProfileExportModal({
                   </span>
                 </div>
                 <span className="text-[10px] text-emerald-700 font-bold ml-auto">Orientação Vertical R$</span>
-              </div>
-            </div>
-          )}
-
-          {!identity.isPJ && (reportMode === 'audit' || includeCostsHistory) && (
-            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-black uppercase tracking-wider text-slate-700">
-                  Base de Cálculo dos Custos (CLT / Estágio)
-                </span>
-                <span className="text-[10px] font-semibold text-slate-500">
-                  Marque uma ou as duas opções — com ambas, Desembolso da Empresa é exibido na última coluna
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={toggleCompanyDisbursement}
-                  className={`text-left p-2.5 min-h-[44px] rounded-xl border transition-all cursor-pointer flex items-start gap-2.5 ${
-                    includeCompanyDisbursement
-                      ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-500/20'
-                      : 'bg-white border-slate-200 hover:border-slate-300'
-                  }`}
-                >
-                  <span className={`mt-0.5 shrink-0 ${includeCompanyDisbursement ? 'text-emerald-600' : 'text-slate-400'}`}>
-                    {includeCompanyDisbursement ? <CheckSquare size={16} /> : <Square size={16} />}
-                  </span>
-                  <div>
-                    <div className="font-black text-slate-900">Total de Desembolso da Empresa</div>
-                    <div className="text-[10px] text-slate-600 mt-0.5">
-                      Todos os custos (Proventos + FGTS + Retidos + Benefícios)
-                    </div>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleEmployeeReceived}
-                  className={`text-left p-2.5 min-h-[44px] rounded-xl border transition-all cursor-pointer flex items-start gap-2.5 ${
-                    includeEmployeeReceived
-                      ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-500/20'
-                      : 'bg-white border-slate-200 hover:border-slate-300'
-                  }`}
-                >
-                  <span className={`mt-0.5 shrink-0 ${includeEmployeeReceived ? 'text-amber-600' : 'text-slate-400'}`}>
-                    {includeEmployeeReceived ? <CheckSquare size={16} /> : <Square size={16} />}
-                  </span>
-                  <div>
-                    <div className="font-black text-slate-900">Somente Recebido pelo Colaborador</div>
-                    <div className="text-[10px] text-slate-600 mt-0.5">
-                      Líquido + Adiantamento + Benefícios (sem INSS/IRRF/FGTS)
-                    </div>
-                  </div>
-                </button>
               </div>
             </div>
           )}

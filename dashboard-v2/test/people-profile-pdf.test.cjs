@@ -117,6 +117,7 @@ const {
   isPjContractProfile,
   resolveProfilePdfIdentity,
   buildSingleProfileAuditPdfHtml,
+  buildSingleProfileAuditCsv,
   buildSingleProfileFullPdfHtml,
   buildBatchProfilesFullPdfHtml,
   buildBatchAuditPdfHtml,
@@ -1624,7 +1625,97 @@ const createMockJsPdfRecorder = () => {
   assert.strictEqual(/purple|violet|indigo|#8b5cf6|#7c3aed/i.test(htmlBoth + htmlAuditBoth), false);
 
   console.log('✓ 16. Modo duplo (Recebido Colaborador + Desembolso Empresa na última coluna) validado com sucesso');
-  console.log('\nTodos os 16 blocos de teste People Profile PDF passaram com sucesso!');
+
+  // ── Bloco 17: Padronização do relatório individual por padrão com duas colunas (PDF Completo, PDF Auditoria e CSV Auditoria) ──
+  const singleFullDefaultHtml = buildSingleProfileFullPdfHtml({
+    profile: sampleAndrea,
+    history: [],
+    sortedCosts: andreaCostsAll,
+    costTotals: null,
+    loanSummary: null,
+    isUnifiedExport: true,
+    remBrutoLabel: 'Salário Base',
+    options: {
+      includePersonal: true,
+      includeContractual: true,
+      includeAddressContact: false,
+      includeBanking: false,
+      includeRemuneration: false,
+      includeTrajectory: false,
+      includeCostsHistory: true,
+      includeCostsChart: true,
+    },
+  });
+  assert.strictEqual(singleFullDefaultHtml.includes('2022-01'), false, 'Ficha individual padrão deve ocultar meses zerados pré-admissão');
+  assert.ok(
+    /<th[^>]*>FGTS<\/th>\s*<th[^>]*>Recebido Colab\.<\/th>\s*<th[^>]*>Desembolso Empresa<\/th>/.test(singleFullDefaultHtml),
+    'Ficha individual padrão CLT deve exibir FGTS, Recebido Colab. e Desembolso Empresa na última coluna'
+  );
+  assert.strictEqual(singleFullDefaultHtml.includes('5.295,42'), true);
+  assert.strictEqual(singleFullDefaultHtml.includes('5.746,42'), true);
+
+  const singleAuditDefaultHtml = buildSingleProfileAuditPdfHtml({
+    profile: sampleAndrea,
+    sortedCosts: andreaCostsAll,
+    costTotals: null,
+    includeCostsChart: true,
+    history: [],
+    companyLogoUrl: null,
+  });
+  assert.strictEqual(singleAuditDefaultHtml.includes('2022-01'), false, 'Auditoria individual padrão deve ocultar meses zerados pré-admissão');
+  assert.strictEqual(singleAuditDefaultHtml.includes('Total Recebido Colaborador'), true);
+  assert.strictEqual(singleAuditDefaultHtml.includes('TOTAL DESEMBOLSO EMPRESA'), true);
+  assert.strictEqual(singleAuditDefaultHtml.includes('5.295,42'), true);
+  assert.strictEqual(singleAuditDefaultHtml.includes('5.746,42'), true);
+  assert.ok(
+    /<th[^>]*>Recebido Colab\.<\/th>[\s\S]*?<th[^>]*>Desembolso Empresa<\/th>\s*<\/tr>/.test(singleAuditDefaultHtml),
+    'Auditoria individual padrão CLT deve posicionar Desembolso Empresa na última coluna'
+  );
+  assert.strictEqual(/purple|violet|indigo|#8b5cf6|#7c3aed/i.test(singleAuditDefaultHtml), false);
+
+  const singleAuditDefaultCsv = buildSingleProfileAuditCsv({
+    profile: sampleAndrea,
+    sortedCosts: andreaCostsAll,
+  });
+  assert.strictEqual(singleAuditDefaultCsv.includes('"2022-01";'), false, 'CSV auditoria individual padrão deve ocultar meses zerados pré-admissão');
+  const singleCsvHeader =
+    singleAuditDefaultCsv
+      .split(/\r?\n/)
+      .find((line) => line.startsWith('Competência;')) || '';
+  assert.strictEqual(
+    singleCsvHeader.includes(';Recebido Colab.;') && singleCsvHeader.endsWith(';Desembolso Empresa'),
+    true,
+    'Cabeçalho CSV auditoria individual padrão deve conter Recebido Colab. e encerrar em Desembolso Empresa'
+  );
+  const singleCsvTotal =
+    singleAuditDefaultCsv
+      .split(/\r?\n/)
+      .find((line) => line.startsWith('TOTAL ACUMULADO')) || '';
+  assert.strictEqual(singleCsvTotal.includes(';5295,42;') && singleCsvTotal.endsWith(';5746,42'), true);
+
+  const singleAuditRecOnlyCsv = buildSingleProfileAuditCsv({
+    profile: sampleAndrea,
+    sortedCosts: andreaCostsAll,
+    costBasis: 'employee_received',
+  });
+  const singleRecHeader =
+    singleAuditRecOnlyCsv
+      .split(/\r?\n/)
+      .find((line) => line.startsWith('Competência;')) || '';
+  assert.strictEqual(singleRecHeader.includes(';FGTS;'), false, 'CSV Recebido pelo Colaborador deve omitir coluna FGTS');
+  assert.strictEqual(singleRecHeader.includes(';Recebido Colab.;'), true);
+
+  const singleAuditPjCsv = buildSingleProfileAuditCsv({
+    profile: samplePjMei,
+    sortedCosts: sampleCostsPj,
+  });
+  assert.strictEqual(/Colaborador/i.test(singleAuditPjCsv), false, 'CSV auditoria individual PJ deve manter blindagem jurídica (zero termo Colaborador)');
+  assert.strictEqual(singleAuditPjCsv.includes('Valor Real'), true);
+  assert.strictEqual(singleAuditPjCsv.includes('CNPJ:'), true);
+  assert.strictEqual(singleAuditPjCsv.includes('Responsável Legal pelo CNPJ:'), true);
+
+  console.log('✓ 17. Padronização do relatório individual (PDF Completo, PDF Auditoria e CSV Auditoria com padrão duplo) validada');
+  console.log('\nTodos os 17 blocos de teste People Profile PDF passaram com sucesso!');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

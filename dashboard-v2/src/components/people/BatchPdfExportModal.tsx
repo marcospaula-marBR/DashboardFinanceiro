@@ -166,7 +166,7 @@ export function BatchPdfExportModal({
   const [includeLoans, setIncludeLoans] = useState(true);
   const [includeLoanInstallments, setIncludeLoanInstallments] = useState(false);
   const [includeCompanyDisbursement, setIncludeCompanyDisbursement] = useState(true);
-  const [includeEmployeeReceived, setIncludeEmployeeReceived] = useState(false);
+  const [includeEmployeeReceived, setIncludeEmployeeReceived] = useState(true);
   const costBasis: ProfileCostBasis =
     includeCompanyDisbursement && includeEmployeeReceived
       ? 'both'

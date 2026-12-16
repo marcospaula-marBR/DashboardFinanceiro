@@ -1173,12 +1173,12 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
     sortedCosts: rawSortedCosts,
     includeCostsChart,
     history = [],
-    costBasis = 'company_disbursement',
+    costBasis = 'both',
     companyLogoUrl,
     generatedAt,
   } = params;
   const identity = resolveProfilePdfIdentity(profile);
-  const sortedCosts = filterRelevantProfileCosts(rawSortedCosts);
+  const sortedCosts = filterRelevantProfileCosts(rawSortedCosts, profile);
   const costTotals = computeProfileCostTotals(sortedCosts, costBasis, identity.isPJ);
   const basisLabels = getCostBasisLabels(costBasis, identity.isPJ);
   const milestoneMap = buildCompetenciaMilestoneMap(history, identity.isPJ);
@@ -1278,7 +1278,7 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
           <span>Painel de Conciliação e Auditoria Financeira • ${escapeHtml(basisLabels.criterionBadge)}</span>
           <span>${sortedCosts.length} Competência(s) Auditada(s)</span>
         </div>
-        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;">
+        <div style="display: grid; grid-template-columns: repeat(${basisLabels.showDualColumns ? 5 : 4}, 1fr); gap: 8px;">
           <div style="background: #ffffff; padding: 8px 10px; border-radius: 6px; border-left: 3px solid #f59e0b;">
             <span style="font-size: 9px; font-weight: 700; color: #64748b; text-transform: uppercase; display: block;">Previsto Mensal (Contrato)</span>
             <span style="font-size: 13px; font-weight: 800; color: #0f172a; display: block; margin-top: 2px;">${formatCurrencyBrl(prevContrato)}</span>
@@ -1287,10 +1287,15 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
             <span style="font-size: 9px; font-weight: 700; color: #047857; text-transform: uppercase; display: block;">${escapeHtml(basisLabels.avgLabel)}</span>
             <span style="font-size: 13px; font-weight: 800; color: #047857; display: block; margin-top: 2px;">${formatCurrencyBrl(avgMonthlyCost)}</span>
           </div>
-          <div style="background: #ffffff; padding: 8px 10px; border-radius: 6px; border-left: 3px solid #b45309;">
+          ${basisLabels.showDualColumns && costTotals ? `
+            <div style="background: #ecfdf5; padding: 8px 10px; border-radius: 6px; border-left: 3px solid #059669;">
+              <span style="font-size: 9px; font-weight: 700; color: #065f46; text-transform: uppercase; display: block;">Total Recebido Colaborador</span>
+              <span style="font-size: 13px; font-weight: 800; color: #047857; display: block; margin-top: 2px;">${formatCurrencyBrl(costTotals.employeeReceivedTotal || 0)}</span>
+            </div>
+          ` : ''}
+          <div style="background: ${basisLabels.showDualColumns ? '#fef3c7' : '#ffffff'}; padding: 8px 10px; border-radius: 6px; border-left: 3px solid #b45309;">
             <span style="font-size: 9px; font-weight: 700; color: #92400e; text-transform: uppercase; display: block;">${escapeHtml(basisLabels.totalLabel)}</span>
             <span style="font-size: 13px; font-weight: 800; color: #b45309; display: block; margin-top: 2px;">${formatCurrencyBrl(totalReal)}</span>
-            ${basisLabels.showDualColumns && costTotals ? `<span style="font-size: 9.5px; font-weight: 700; color: #047857; display: block; margin-top: 2px;">Recebido Colab.: ${formatCurrencyBrl(costTotals.employeeReceivedTotal || 0)}</span>` : ''}
           </div>
           <div style="background: ${Math.abs(diffTotal) < 0.01 ? '#ecfdf5' : diffTotal > 0 ? '#fff1f2' : '#f0f9ff'}; padding: 8px 10px; border-radius: 6px; border-left: 3px solid ${Math.abs(diffTotal) < 0.01 ? '#10b981' : diffTotal > 0 ? '#f43f5e' : '#0284c7'};">
             <span style="font-size: 9px; font-weight: 700; color: ${Math.abs(diffTotal) < 0.01 ? '#047857' : diffTotal > 0 ? '#be123c' : '#0369a1'}; text-transform: uppercase; display: block;">Divergência Acumulada</span>
@@ -1407,6 +1412,88 @@ export function buildSingleProfileAuditPdfHtml(params: ProfileAuditPdfParams): s
   `;
 }
 
+export interface SingleProfileAuditCsvParams {
+  profile: Partial<Employee>;
+  sortedCosts: MonthlyCost[];
+  costBasis?: ProfileCostBasis;
+  generatedAt?: Date;
+}
+
+export function buildSingleProfileAuditCsv(params: SingleProfileAuditCsvParams): string {
+  const { profile, sortedCosts: rawSortedCosts, costBasis = 'both', generatedAt } = params;
+  const now = generatedAt || new Date();
+  const identity = resolveProfilePdfIdentity(profile);
+  const sanitize = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+  const fmtDec = (val: number) => Number(val || 0).toFixed(2).replace('.', ',');
+  const prevContrato = Number(profile.remuneration_fixed || profile.remuneration || 0);
+  const filteredCosts = [...filterRelevantProfileCosts(rawSortedCosts || [], profile)].sort((a, b) =>
+    String(a.competencia || '').localeCompare(String(b.competencia || ''))
+  );
+  const effectiveBasis: ProfileCostBasis = costBasis || 'both';
+  const costTotals = computeProfileCostTotals(filteredCosts, effectiveBasis, identity.isPJ);
+  const basisLabels = getCostBasisLabels(effectiveBasis, identity.isPJ);
+  const isDualCsv = !identity.isPJ && effectiveBasis === 'both';
+  const showFgts = !identity.isPJ && (effectiveBasis === 'company_disbursement' || isDualCsv);
+
+  let csv = '';
+  csv += `"RELATÓRIO DE AUDITORIA DE FATURAMENTO E CUSTOS POR COMPETÊNCIA"\n`;
+  if (identity.isPJ) {
+    csv += `"Contratada (Razão Social): ${String(identity.headerTitle || '').replace(/"/g, '""')}"\n`;
+    csv += `"CNPJ: ${String(identity.cnpj || '-').replace(/"/g, '""')}"\n`;
+    csv += `"Responsável Legal pelo CNPJ: ${String(identity.legalRepresentative.name || '-').replace(/"/g, '""')}"\n`;
+    csv += `"CPF do Responsável Legal: ${String(identity.legalRepresentative.cpf || '-').replace(/"/g, '""')}"\n`;
+  } else {
+    csv += `"Contratado: ${String(identity.headerTitle || '').replace(/"/g, '""')}"\n`;
+    csv += `"CPF / CNPJ: ${String(profile.document_id || profile.pj_type || '-').replace(/"/g, '""')}"\n`;
+  }
+  csv += `"Empresa Contratante: ${String(profile.company || 'MarBR').replace(/"/g, '""')}"\n`;
+  csv += `"Regime Contratual: ${String(identity.regimeLabel || '-').replace(/"/g, '""')}"\n`;
+  csv += `"Escopo / Função: ${String(profile.job_role || '-').replace(/"/g, '""')}"\n`;
+  csv += `"Valor Contratual Previsto: R$ ${fmtDec(prevContrato)}"\n`;
+  csv += `"Critério: ${String(basisLabels.criterionBadge || '').replace(/"/g, '""')}"\n`;
+  csv += `"Data de Emissão: ${now.toLocaleDateString('pt-BR')} ${now.toLocaleTimeString('pt-BR')}"\n\n`;
+
+  csv += isDualCsv
+    ? `Competência;Regime;Fonte / Origem da Informação;Valor Previsto Contrato;Valor Fixo Real;Bônus;Comissão;Horas Extras;Benefícios;FGTS;13º & Férias;Glosas / Descontos;Recebido Colab.;Diferença (Real - Previsto);Status Auditoria;Observações;Desembolso Empresa\n`
+    : `Competência;Regime;Fonte / Origem da Informação;Valor Previsto Contrato;Valor Fixo Real;Bônus;Comissão;Horas Extras;Benefícios${showFgts ? ';FGTS' : ''};13º & Férias;Glosas / Descontos;${basisLabels.columnLabel};Diferença (Real - Previsto);Status Auditoria;Observações\n`;
+
+  filteredCosts.forEach((c) => {
+    const cReal = resolveProfileCostAmount(c, effectiveBasis, identity.isPJ);
+    const cReceived = isDualCsv ? resolveProfileCostAmount(c, 'employee_received', false) : 0;
+    const diff = cReal - prevContrato;
+    const statusAuditoria =
+      Math.abs(diff) < 0.01 ? 'Conciliado' : diff > 0 ? 'Acima do Previsto (+)' : 'Abaixo do Previsto (-)';
+    const origemLabel = formatCostOrigem(c.origem);
+    const ben =
+      Number(c.valor_vr || 0) +
+      Number(c.valor_vt || 0) +
+      Number(c.valor_cesta || 0) +
+      Number(c.valor_ajuda_custo || 0);
+    const decFer = Number(c.valor_decimo_terceiro || 0) + Number(c.valor_ferias || 0);
+
+    if (isDualCsv) {
+      csv += `${sanitize(String(c.competencia || '').slice(0, 7))};${sanitize(c.vinculo_tipo)};${sanitize(origemLabel)};${fmtDec(prevContrato)};${fmtDec(c.valor_fixo || 0)};${fmtDec(c.valor_bonus || 0)};${fmtDec(c.valor_comissao || 0)};${fmtDec(c.valor_hora_extra || 0)};${fmtDec(ben)};${fmtDec(c.valor_fgts || 0)};${fmtDec(decFer)};${fmtDec(c.valor_descontos || 0)};${fmtDec(cReceived)};${fmtDec(diff)};${sanitize(statusAuditoria)};${sanitize(c.observacao || '')};${fmtDec(cReal)}\n`;
+    } else {
+      csv += `${sanitize(String(c.competencia || '').slice(0, 7))};${sanitize(c.vinculo_tipo)};${sanitize(origemLabel)};${fmtDec(prevContrato)};${fmtDec(c.valor_fixo || 0)};${fmtDec(c.valor_bonus || 0)};${fmtDec(c.valor_comissao || 0)};${fmtDec(c.valor_hora_extra || 0)};${fmtDec(ben)}${showFgts ? ';' + fmtDec(c.valor_fgts || 0) : ''};${fmtDec(decFer)};${fmtDec(c.valor_descontos || 0)};${fmtDec(cReal)};${fmtDec(diff)};${sanitize(statusAuditoria)};${sanitize(c.observacao || '')}\n`;
+    }
+  });
+
+  if (costTotals) {
+    const totalPrevisto = prevContrato * filteredCosts.length;
+    const diffTotal = costTotals.realCost - totalPrevisto;
+    const statusTotal =
+      Math.abs(diffTotal) < 0.01 ? 'Conciliado' : diffTotal > 0 ? 'Acima do Previsto (+)' : 'Abaixo do Previsto (-)';
+
+    if (isDualCsv) {
+      csv += `TOTAL ACUMULADO (${filteredCosts.length} COMPETÊNCIAS);-;TOTAL;${fmtDec(totalPrevisto)};${fmtDec(costTotals.fixed)};${fmtDec(costTotals.bonus)};${fmtDec(costTotals.comissao)};${fmtDec(costTotals.horaExtra)};${fmtDec(costTotals.beneficios)};${fmtDec(costTotals.fgts)};${fmtDec(costTotals.decimo + costTotals.ferias)};${fmtDec(costTotals.descontos)};${fmtDec(costTotals.employeeReceivedTotal ?? costTotals.realCost)};${fmtDec(diffTotal)};${sanitize(statusTotal)};-;${fmtDec(costTotals.realCost)}\n`;
+    } else {
+      csv += `TOTAL ACUMULADO (${filteredCosts.length} COMPETÊNCIAS);-;TOTAL;${fmtDec(totalPrevisto)};${fmtDec(costTotals.fixed)};${fmtDec(costTotals.bonus)};${fmtDec(costTotals.comissao)};${fmtDec(costTotals.horaExtra)};${fmtDec(costTotals.beneficios)}${showFgts ? ';' + fmtDec(costTotals.fgts) : ''};${fmtDec(costTotals.decimo + costTotals.ferias)};${fmtDec(costTotals.descontos)};${fmtDec(costTotals.realCost)};${fmtDec(diffTotal)};${sanitize(statusTotal)};-\n`;
+    }
+  }
+
+  return csv;
+}
+
 export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): string {
   const {
     profile,
@@ -1427,7 +1514,7 @@ export function buildSingleProfileFullPdfHtml(params: ProfileFullPdfParams): str
 
   const identity = resolveProfilePdfIdentity(profile);
   const isPJ = identity.isPJ;
-  const costBasis: ProfileCostBasis = options.costBasis || 'company_disbursement';
+  const costBasis: ProfileCostBasis = options.costBasis || 'both';
   const sortedCosts = filterRelevantProfileCosts(rawSortedCosts, profile, previousProfile, isUnifiedExport);
   const costTotals = computeProfileCostTotals(sortedCosts, costBasis, isPJ);
   const basisLabels = getCostBasisLabels(costBasis, isPJ);
