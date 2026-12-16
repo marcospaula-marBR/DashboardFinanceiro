@@ -28,6 +28,10 @@ export type VerbaColumnKey =
   | 'descVt'
   | 'faltas'
   | 'descBenefFolha'
+  | 'descAfastamentos'
+  | 'descEstouroAnterior'
+  | 'circulacaoPagoMes'
+  | 'circulacaoMesAnterior'
   | 'custoEmpresa'
   | 'liquidoFolha';
 
@@ -74,6 +78,10 @@ export const VERBA_CATALOG: VerbaColumnDefinition[] = [
   { key: 'descVt', label: 'Desconto VT (6% Folha)', shortLabel: 'Desc. VT 6%', group: 'blocos_contabeis', groupLabel: 'Blocos Contábeis CLT', isDiscount: true },
   { key: 'faltas', label: 'Faltas / Atrasos Descontados', shortLabel: 'Faltas', group: 'blocos_contabeis', groupLabel: 'Blocos Contábeis CLT', isDiscount: true },
   { key: 'descBenefFolha', label: 'Desconto VR/VA em Folha', shortLabel: 'Desc. VR/VA Folha', group: 'blocos_contabeis', groupLabel: 'Blocos Contábeis CLT', isDiscount: true },
+  { key: 'descAfastamentos', label: 'Afastamentos / Aviso Descontado (988)', shortLabel: 'Afastam. (988)', group: 'blocos_contabeis', groupLabel: 'Blocos Contábeis CLT', isDiscount: true },
+  { key: 'descEstouroAnterior', label: 'Estouro Mês Anterior (991)', shortLabel: 'Estouro Ant. (991)', group: 'blocos_contabeis', groupLabel: 'Blocos Contábeis CLT', isDiscount: true },
+  { key: 'circulacaoPagoMes', label: 'Bloco 3A: Circulação Pago no Mês (Resc./Fér.)', shortLabel: 'Bloco 3A (Pago Mês)', group: 'blocos_contabeis', groupLabel: 'Blocos Contábeis CLT' },
+  { key: 'circulacaoMesAnterior', label: 'Bloco 3B: Circulação Já Pago Antes (Abat.)', shortLabel: 'Bloco 3B (Pago Antes)', group: 'blocos_contabeis', groupLabel: 'Blocos Contábeis CLT', isDiscount: true },
   { key: 'custoEmpresa', label: 'Custo Empresa CLT (c/ Repasses + FGTS)', shortLabel: 'Custo Empresa', group: 'blocos_contabeis', groupLabel: 'Blocos Contábeis CLT' },
   { key: 'liquidoFolha', label: 'Líquido Folha (s/ Repasses/FGTS)', shortLabel: 'Líquido Folha', group: 'blocos_contabeis', groupLabel: 'Blocos Contábeis CLT' },
 ];
@@ -117,8 +125,15 @@ export const VERBA_REPORT_PRESETS: VerbaReportPreset[] = [
   {
     id: 'folha_blocos',
     label: 'Folha × Blocos Contábeis CLT',
-    description: 'Proventos da folha, Bloco 1 (Terceiros+FGTS), Bloco 2 (Abatimentos) e Custo Empresa.',
-    verbas: ['proventos', 'bloco1TerceirosFgts', 'bloco2Abatimentos', 'custoEmpresa', 'liquidoFolha'],
+    description: 'Proventos da folha, Bloco 1 (Terceiros+FGTS), Bloco 2 (Abatimentos), Bloco 3 e Custo Empresa.',
+    verbas: ['proventos', 'bloco1TerceirosFgts', 'bloco2Abatimentos', 'circulacaoPagoMes', 'circulacaoMesAnterior', 'custoEmpresa', 'liquidoFolha'],
+    suggestedLayout: 'analytical',
+  },
+  {
+    id: 'excecoes_folha',
+    label: 'Exceções de Folha (Rescisão / Férias / Afast.)',
+    description: 'Auditoria de Bloco 3 (3A Pago no Mês & 3B Já Pago Antes), Afastamentos (988) e Estouro Mês Anterior (991).',
+    verbas: ['proventos', 'circulacaoPagoMes', 'circulacaoMesAnterior', 'descAfastamentos', 'descEstouroAnterior', 'custoEmpresa'],
     suggestedLayout: 'analytical',
   },
 ];
@@ -283,6 +298,14 @@ export function extractVerbaValue(
       return round2(fin.faltas);
     case 'descBenefFolha':
       return round2(fin.descBeneficiosFolha);
+    case 'descAfastamentos':
+      return round2(fin.descAfastamentos);
+    case 'descEstouroAnterior':
+      return round2(fin.descEstouroAnterior);
+    case 'circulacaoPagoMes':
+      return round2(fin.circulacaoPagoMes);
+    case 'circulacaoMesAnterior':
+      return round2(fin.circulacaoMesAnterior);
     case 'custoEmpresa':
       return round2(fin.custoEmpresaTotal);
     case 'liquidoFolha':

@@ -777,4 +777,94 @@ assert.strictEqual(fin3B.realTotal, 0, 'Não soma novamente quando já pago em m
 assert.strictEqual(fin3B.custoEmpresaTotal, 540, 'Apenas INSS (300) + FGTS (240) da competência');
 console.log('   OK!');
 
-console.log('\n✅ TODOS OS 22 CENÁRIOS DA AUDITORIA & CONCILIAÇÃO CLT MULTI-PDF PASSARAM COM SUCESSO!');
+// 23. Sub-rubricas divergentes na Folha Mensal mesmo quando Proventos empatam (Conciliar PDFs)
+console.log('23. Conciliação detecta conflito em sub-rubricas de Folha quando Proventos empatam...');
+const lorranEmp = [
+  {
+    id: 'emp-lorran-sub',
+    name: 'Lorran Rodrigues de Oliveira',
+    company: 'MarBR',
+    linkType: 'CLT',
+    document_id: '42687916803',
+  },
+];
+const lorranExistingCosts = [
+  {
+    id: 'cost-lorran-09',
+    employee_id: 'emp-lorran-sub',
+    competencia: '2026-09-01',
+    vinculo_tipo: 'CLT',
+    valor_fixo: 2366.39,
+    valor_holerite: 2366.39,
+    valor_vt: 250,
+    inss_empregado: 180,
+    valor_fgts: 189.31,
+    verbas_adicionais: {
+      inss_empregado: 180,
+      valor_fgts: 189.31,
+      desconto_vt: 0,
+    },
+  },
+];
+const lorranPlan = buildCltReconciliationPlan({
+  entries: [
+    {
+      layoutType: 'DOMINIO_EXTRATO',
+      category: 'FOLHA',
+      subSource: 'DOMINIO_MENSAL',
+      fileName: 'EXTRATOS_MAR_BRASIL.pdf',
+      pageNumber: 5,
+      competencia: '2026-09-01',
+      empresa: 'MarBR',
+      employeeName: 'Lorran Rodrigues de Oliveira',
+      cpf: '42687916803',
+      amount: 2366.39,
+      isAdditive: false,
+      payrollPayload: {
+        valor_holerite: 2366.39,
+        valor_salario_base: 2211.68,
+        valor_he_noturno: 0,
+        valor_decimo_ferias_rescisao: 0,
+        valor_adiantamento: 0,
+        inss_empregado: 180,
+        irrf_empregado: 0,
+        desconto_vt_6: 132.7,
+        valor_faltas: 0,
+        valor_consignado: 0,
+        valor_pensao_alimenticia: 0,
+        desconto_beneficios_folha: 0,
+        desconto_afastamentos: 0,
+        desconto_estouro_anterior: 0,
+        outros_abatimentos_custo: 0,
+        outros_retidos_terceiros: 0,
+        circulacao_pago_mes: 0,
+        circulacao_ja_pago_anterior: 0,
+        valor_fgts: 189.31,
+        valor_descontos: 312.7,
+        valor_folha_liquido: 2053.69,
+        retidos_terceiros_total: 180,
+        retidos_terceiros_com_fgts: 369.31,
+        descontos_abatimento_custo: 132.7,
+        custo_empresa_calculado: 2423.0,
+      },
+    },
+  ],
+  employees: lorranEmp,
+  existingCosts: lorranExistingCosts,
+  warnings: [],
+});
+assert.strictEqual(lorranPlan.rows.length, 1);
+const lorranFolhaCell = lorranPlan.rows[0].cells.FOLHA;
+assert.strictEqual(lorranFolhaCell.status, 'CONFLICT');
+assert.strictEqual(lorranFolhaCell.decision, 'PENDING_DIVERGENCE');
+assert.strictEqual(lorranFolhaCell.payrollSubDiffs.length, 1);
+assert.strictEqual(lorranFolhaCell.payrollSubDiffs[0].field, 'desconto_vt_6');
+
+const approvedLorranRow = updateCellDecision(lorranPlan.rows[0], 'FOLHA', { decision: 'USE_NEW' });
+const commitLorran = buildNonDestructiveCommitAndDivergences([approvedLorranRow], lorranExistingCosts, []);
+assert.strictEqual(commitLorran.commitPayloads.length, 1);
+assert.strictEqual(commitLorran.commitPayloads[0].verbas_adicionais.desconto_vt, 132.7);
+assert.strictEqual(commitLorran.commitPayloads[0].valor_vt, 250, 'Deve preservar valor_vt existente no banco');
+console.log('   OK!');
+
+console.log('\n✅ TODOS OS 23 CENÁRIOS DA AUDITORIA & CONCILIAÇÃO CLT MULTI-PDF PASSARAM COM SUCESSO!');

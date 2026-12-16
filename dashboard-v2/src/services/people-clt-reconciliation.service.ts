@@ -53,6 +53,14 @@ export interface CellCandidateOption {
   sources: CellSourceBreakdown[];
 }
 
+export interface ReconciliationSubDiff {
+  field: string;
+  label: string;
+  fileValue: number;
+  systemValue: number;
+  diffAmount: number;
+}
+
 export interface ReconciliationCell {
   category: CltAuditCategory;
   categoryLabel: string;
@@ -69,6 +77,7 @@ export interface ReconciliationCell {
   sources: CellSourceBreakdown[];
   nivelLabel?: string;
   payrollPayload?: CltPayrollPayload;
+  payrollSubDiffs?: ReconciliationSubDiff[];
   auditorNote?: string;
 }
 
@@ -266,6 +275,40 @@ function readExistingCategoryValue(
   }
 }
 
+function computePayrollSubDiffs(
+  payload: CltPayrollPayload,
+  existingCost: MonthlyCost
+): ReconciliationSubDiff[] {
+  const fin = calculateRowFinancials(existingCost, true);
+  const checks: Array<{ field: string; label: string; fileVal: number; sysVal: number }> = [
+    { field: 'inss_empregado', label: 'INSS Retido', fileVal: round2(payload.inss_empregado || 0), sysVal: round2(fin.inss) },
+    { field: 'irrf_empregado', label: 'IRRF Retido', fileVal: round2(payload.irrf_empregado || 0), sysVal: round2(fin.irrf) },
+    { field: 'desconto_vt_6', label: 'Desconto VT (6%)', fileVal: round2(payload.desconto_vt_6 || 0), sysVal: round2(fin.descVt) },
+    { field: 'valor_faltas', label: 'Faltas Descontadas', fileVal: round2(payload.valor_faltas || 0), sysVal: round2(fin.faltas) },
+    { field: 'valor_consignado', label: 'Consignado / Empréstimo', fileVal: round2(payload.valor_consignado || 0), sysVal: round2(fin.consig) },
+    { field: 'valor_pensao_alimenticia', label: 'Pensão / Outros Repasses', fileVal: round2(payload.valor_pensao_alimenticia || 0), sysVal: round2(fin.pensao) },
+    { field: 'desconto_beneficios_folha', label: 'Desc. VR/VA em Folha', fileVal: round2(payload.desconto_beneficios_folha || 0), sysVal: round2(fin.descBeneficiosFolha) },
+    { field: 'desconto_afastamentos', label: 'Afastamentos / Aviso (988)', fileVal: round2(payload.desconto_afastamentos || 0), sysVal: round2(fin.descAfastamentos) },
+    { field: 'desconto_estouro_anterior', label: 'Estouro Mês Anterior (991)', fileVal: round2(payload.desconto_estouro_anterior || 0), sysVal: round2(fin.descEstouroAnterior) },
+    { field: 'circulacao_pago_mes', label: 'Circulação Pago Mês (Resc./Fér.)', fileVal: round2(payload.circulacao_pago_mes || 0), sysVal: round2(fin.circulacaoPagoMes) },
+    { field: 'valor_fgts', label: 'FGTS (8%)', fileVal: round2(payload.valor_fgts || 0), sysVal: round2(fin.fgts) },
+  ];
+  const diffs: ReconciliationSubDiff[] = [];
+  for (const ch of checks) {
+    const d = round2(ch.fileVal - ch.sysVal);
+    if (Math.abs(d) > 0.01) {
+      diffs.push({
+        field: ch.field,
+        label: ch.label,
+        fileValue: ch.fileVal,
+        systemValue: ch.sysVal,
+        diffAmount: d,
+      });
+    }
+  }
+  return diffs;
+}
+
 function buildCellFromEntries(
   category: CltAuditCategory,
   entries: CltExtractedEntry[],
@@ -350,10 +393,22 @@ function buildCellFromEntries(
   const currentValue = readExistingCategoryValue(existingCost, category, hasValorNivelInRow);
   const diffFromCurrent = Math.abs(currentValue - proposedValue);
 
+  const selectedGroup = primaryGroups.get(selectedCandidate?.subSource || '');
+  const resolvedPayrollPayload =
+    selectedGroup?.payload || entries.find((e) => e.payrollPayload)?.payrollPayload;
+  const payrollSubDiffs =
+    category === 'FOLHA' && resolvedPayrollPayload && existingCost && currentValue > 0.01
+      ? computePayrollSubDiffs(resolvedPayrollPayload, existingCost)
+      : undefined;
+
   let status: ReconciliationCellStatus = 'MATCHED';
   let decision: CellResolutionDecision = 'KEEP_CURRENT';
 
-  if (hasSourceConflict || (currentValue > 0.01 && diffFromCurrent > 0.01)) {
+  if (
+    hasSourceConflict ||
+    (currentValue > 0.01 && diffFromCurrent > 0.01) ||
+    (currentValue > 0.01 && (payrollSubDiffs?.length || 0) > 0)
+  ) {
     status = 'CONFLICT';
     decision = 'PENDING_DIVERGENCE';
   } else if (currentValue <= 0.01 && proposedValue > 0.01) {
@@ -368,7 +423,6 @@ function buildCellFromEntries(
   const deltaAbs = round2(proposedValue - currentValue);
   const deltaPct = currentValue > 0.01 ? round2(((proposedValue - currentValue) / currentValue) * 100) : null;
 
-  const selectedGroup = primaryGroups.get(selectedCandidate?.subSource || '');
   return {
     category,
     categoryLabel: HR_CATEGORY_LABELS[category],
@@ -384,7 +438,8 @@ function buildCellFromEntries(
     candidateOptions,
     sources: selectedCandidate?.sources || additiveSources,
     nivelLabel: selectedGroup?.nivelLabel || entries.find((e) => e.nivelLabel)?.nivelLabel,
-    payrollPayload: selectedGroup?.payload || entries.find((e) => e.payrollPayload)?.payrollPayload,
+    payrollPayload: resolvedPayrollPayload,
+    payrollSubDiffs: payrollSubDiffs && payrollSubDiffs.length > 0 ? payrollSubDiffs : undefined,
   };
 }
 
@@ -650,6 +705,20 @@ export function updateCellDecision(
 
   const nextDecision = updates.decision ?? cell.decision;
   const nextEffective = computeCellEffectiveValue(nextDecision, cell.currentValue, nextProposed);
+  let nextSubDiffs = cell.payrollSubDiffs;
+  if (updates.overridePayrollPatch && nextPayrollPayload && cell.payrollSubDiffs) {
+    const updated = cell.payrollSubDiffs
+      .map((sd) => {
+        const patchMap = nextPayrollPayload as unknown as Record<string, unknown>;
+        const newFileVal = round2(Number(patchMap[sd.field] ?? sd.fileValue));
+        const d = round2(newFileVal - sd.systemValue);
+        return Math.abs(d) > 0.01
+          ? { ...sd, fileValue: newFileVal, diffAmount: d }
+          : null;
+      })
+      .filter((x): x is ReconciliationSubDiff => Boolean(x));
+    nextSubDiffs = updated.length > 0 ? updated : undefined;
+  }
 
   return {
     ...row,
@@ -668,6 +737,7 @@ export function updateCellDecision(
             ? round2(((nextProposed - cell.currentValue) / cell.currentValue) * 100)
             : null,
         payrollPayload: nextPayrollPayload,
+        payrollSubDiffs: nextSubDiffs,
         auditorNote: updates.auditorNote !== undefined ? updates.auditorNote : cell.auditorNote,
       },
     },
@@ -707,7 +777,16 @@ export function relinkReconciliationRow(
     let status: ReconciliationCellStatus = 'MATCHED';
     let decision: CellResolutionDecision = 'KEEP_CURRENT';
 
-    if (cell.hasSourceConflict || (currentValue > 0.01 && diff > 0.01)) {
+    const payrollSubDiffs =
+      k === 'FOLHA' && cell.payrollPayload && existingCost && currentValue > 0.01
+        ? computePayrollSubDiffs(cell.payrollPayload, existingCost)
+        : undefined;
+
+    if (
+      cell.hasSourceConflict ||
+      (currentValue > 0.01 && diff > 0.01) ||
+      (currentValue > 0.01 && (payrollSubDiffs?.length || 0) > 0)
+    ) {
       status = 'CONFLICT';
       decision = 'PENDING_DIVERGENCE';
     } else if (currentValue <= 0.01 && cell.proposedValue > 0.01) {
@@ -723,6 +802,7 @@ export function relinkReconciliationRow(
       effectiveNewValue: computeCellEffectiveValue(decision, currentValue, cell.proposedValue),
       deltaAbs: round2(cell.proposedValue - currentValue),
       deltaPct: currentValue > 0.01 ? round2(((cell.proposedValue - currentValue) / currentValue) * 100) : null,
+      payrollSubDiffs: payrollSubDiffs && payrollSubDiffs.length > 0 ? payrollSubDiffs : undefined,
     };
   }
 

@@ -34,6 +34,7 @@ import {
 import type {
   CltAuditCategory,
   CltBatchWarning,
+  CltExtractedEntry,
   CltParsedFileResult,
   CltPayrollExceptionRubrica,
   CltPayrollPayload,
@@ -54,6 +55,7 @@ import {
   generateRobotAuditReportHtml,
   runBidirectionalCltAudit,
   type RobotAcknowledgedDecision,
+  type RobotAuditItem,
   type RobotAuditItemStatus,
   type RobotAuditReport,
 } from "@/services/people-clt-robot-auditor.service";
@@ -138,6 +140,13 @@ export function CltBatchReconciliationModal({
   const [robotIsSavingDivs, setRobotIsSavingDivs] = useState(false);
   const [robotLoadedCosts, setRobotLoadedCosts] = useState<MonthlyCost[]>([]);
   const [robotAcknowledgedMap, setRobotAcknowledgedMap] = useState<Record<string, RobotAcknowledgedDecision>>({});
+  const [selectedRobotItem, setSelectedRobotItem] = useState<RobotAuditItem | null>(null);
+  const [robotDetailNote, setRobotDetailNote] = useState<string>("");
+  const [robotDetailManualAmount, setRobotDetailManualAmount] = useState<string>("");
+  const [robotDetailPersistDiv, setRobotDetailPersistDiv] = useState<boolean>(true);
+  const [robotDetailLinkEmpId, setRobotDetailLinkEmpId] = useState<string>("");
+  const [robotDetailBusy, setRobotDetailBusy] = useState<boolean>(false);
+  const [robotDetailError, setRobotDetailError] = useState<string | null>(null);
   const prevIsOpenRef = useRef(false);
   const prevInitialTabRef = useRef(initialTab);
 
@@ -729,7 +738,230 @@ export function CltBatchReconciliationModal({
     }
   };
 
-  const handleSendRobotToReconciliation = () => {
+  const refreshRobotAuditState = useCallback(
+    (
+      nextCosts: MonthlyCost[],
+      nextAckMap: Record<string, RobotAcknowledgedDecision>,
+      focusItemId?: string | null
+    ): RobotAuditReport | null => {
+      if (robotParsedFiles.length === 0) return null;
+      const entries = robotParsedFiles.flatMap((f) =>
+        f.entries.map((e) =>
+          e.payrollPayload
+            ? { ...e, payrollPayload: applyLearnedRulesToPayrollPayload(e.payrollPayload, learnedRubricaRules) }
+            : e
+        )
+      );
+      const warnings = robotParsedFiles.flatMap((f) => f.warnings);
+      const report = runBidirectionalCltAudit({
+        entries,
+        warnings,
+        employees,
+        existingCosts: nextCosts,
+        acknowledgedKeys: nextAckMap,
+      });
+      setRobotLoadedCosts(nextCosts);
+      setRobotReport(report);
+      if (focusItemId) {
+        const updatedItem = report.items.find((x) => x.id === focusItemId) || null;
+        setSelectedRobotItem(updatedItem);
+      }
+      return report;
+    },
+    [robotParsedFiles, learnedRubricaRules, employees]
+  );
+
+  const openRobotItemDetail = (item: RobotAuditItem) => {
+    setSelectedRobotItem(item);
+    setRobotDetailNote(item.acknowledgedNote || item.note || "");
+    setRobotDetailManualAmount(
+      String(item.fileValue > 0 ? item.fileValue.toFixed(2) : item.systemValue.toFixed(2))
+    );
+    setRobotDetailPersistDiv(true);
+    setRobotDetailLinkEmpId(item.employeeId || "");
+    setRobotDetailError(null);
+  };
+
+  const commitRobotSingleItemOverride = async (
+    item: RobotAuditItem,
+    mode: "USE_FILE" | "MANUAL_AMOUNT",
+    manualValue?: number
+  ) => {
+    const targetEmpId = item.employeeId || robotDetailLinkEmpId;
+    if (!targetEmpId) {
+      setRobotDetailError("Selecione o colaborador oficial para vincular antes de gravar no banco.");
+      return;
+    }
+    const targetEmp = employees.find((e) => e.id === targetEmpId);
+    if (!targetEmp) {
+      setRobotDetailError("Colaborador selecionado não encontrado no cadastro.");
+      return;
+    }
+
+    setRobotDetailBusy(true);
+    setRobotDetailError(null);
+    try {
+      const normalizedEntries: CltExtractedEntry[] =
+        item.entries.length > 0
+          ? item.entries.map((e) => ({
+              ...e,
+              payrollPayload: e.payrollPayload
+                ? applyLearnedRulesToPayrollPayload(e.payrollPayload, learnedRubricaRules)
+                : undefined,
+            }))
+          : [
+              {
+                id: `manual-${item.id}-${Date.now()}`,
+                layoutType: "PLANILHA_TABULAR",
+                category: item.category,
+                subSource: item.category,
+                fileName: "Ajuste Manual Auditor",
+                pageNumber: 1,
+                competencia: item.competencia,
+                empresa: item.company || targetEmp.company || "MAR BRASIL",
+                employeeName: targetEmp.name,
+                cpf: targetEmp.document_id || item.cpf || "",
+                amount: mode === "MANUAL_AMOUNT" ? Number(manualValue || 0) : item.fileValue,
+                isAdditive: false,
+              },
+            ];
+
+      const plan = buildCltReconciliationPlan({
+        entries: normalizedEntries,
+        employees,
+        existingCosts: robotLoadedCosts,
+        warnings: [],
+      });
+      if (plan.rows.length === 0) {
+        throw new Error("Não foi possível montar o plano de gravação para este apontamento.");
+      }
+
+      let row = plan.rows[0];
+      if (row.matchedEmployeeId !== targetEmp.id) {
+        row = relinkReconciliationRow(row, targetEmp, robotLoadedCosts);
+      }
+
+      row = updateCellDecision(row, item.category, {
+        decision: "USE_NEW",
+        overrideAmount: mode === "MANUAL_AMOUNT" ? manualValue : undefined,
+        auditorNote: robotDetailNote.trim() || undefined,
+      });
+
+      const { commitPayloads } = buildNonDestructiveCommitAndDivergences([row], robotLoadedCosts, []);
+      if (commitPayloads.length === 0) {
+        throw new Error("Nenhuma alteração pendente gerada para gravação.");
+      }
+
+      await PeopleHRService.saveMonthlyCostsBatch(commitPayloads);
+
+      const refreshedComp = await PeopleHRService.getMonthlyCostsByCompetencia(item.competencia).catch(
+        () => [] as MonthlyCost[]
+      );
+      const nextCosts = [
+        ...robotLoadedCosts.filter((c) => String(c.competencia || "").slice(0, 10) !== item.competencia),
+        ...refreshedComp,
+      ];
+      setCoverageCosts((prev) => [
+        ...prev.filter((c) => String(c.competencia || "").slice(0, 10) !== item.competencia),
+        ...refreshedComp,
+      ]);
+
+      const compYm = item.competencia.slice(0, 7);
+      const ackKey = `${targetEmp.id}::${compYm}::${item.category}`;
+      const nextAckMap = { ...robotAcknowledgedMap };
+      if (nextAckMap[ackKey]) {
+        delete nextAckMap[ackKey];
+        setRobotAcknowledgedMap(nextAckMap);
+      }
+
+      refreshRobotAuditState(nextCosts, nextAckMap);
+      setSelectedRobotItem(null);
+      setActionToast(
+        mode === "USE_FILE"
+          ? `${targetEmp.name} · ${item.categoryLabel} atualizado no banco (${formatCurrency(item.fileValue)}).`
+          : `${targetEmp.name} · ${item.categoryLabel} salvo manualmente (${formatCurrency(Number(manualValue || 0))}).`
+      );
+      onSuccess();
+    } catch (err) {
+      setRobotDetailError(err instanceof Error ? err.message : "Erro ao salvar apontamento no banco.");
+    } finally {
+      setRobotDetailBusy(false);
+    }
+  };
+
+  const handleRobotKeepCurrent = async (item: RobotAuditItem) => {
+    const targetEmpId = item.employeeId || robotDetailLinkEmpId;
+    if (!targetEmpId) {
+      setRobotDetailError("Selecione o colaborador oficial ou envie para a Conciliação.");
+      return;
+    }
+    const targetEmp = employees.find((e) => e.id === targetEmpId);
+    const compYm = item.competencia.slice(0, 7);
+    const ackKey = `${targetEmpId}::${compYm}::${item.category}`;
+    const noteText = robotDetailNote.trim();
+
+    setRobotDetailBusy(true);
+    setRobotDetailError(null);
+    try {
+      const nextAckMap: Record<string, RobotAcknowledgedDecision> = {
+        ...robotAcknowledgedMap,
+        [ackKey]: {
+          decision: "KEEP_CURRENT",
+          note: noteText || undefined,
+        },
+      };
+
+      if (robotDetailPersistDiv) {
+        const divItem: PendingDivergenceItem = {
+          id: `robot_keep_${item.id}_${Date.now()}`,
+          competencia: item.competencia,
+          empresa: item.company || targetEmp?.company || "",
+          employeeId: targetEmpId,
+          employeeName: targetEmp?.name || item.employeeName,
+          cpf: targetEmp?.document_id || item.cpf || "",
+          category: item.category,
+          categoryLabel: item.categoryLabel,
+          currentValue: item.systemValue,
+          reportedValue: item.fileValue,
+          deltaAbs: item.diffAmount,
+          deltaPct: item.diffPct,
+          decisionTaken: "KEEP_CURRENT",
+          reason: noteText || item.note || "Confirmado manter valor atual via Robô Auditor",
+          sourceSummary: item.sourceDetails || item.sourceFiles.join(", "),
+          auditorNote: noteText || undefined,
+          status: "PENDENTE",
+        };
+        await saveCltImportDivergences(
+          {
+            fileNames: robotFiles.map((f) => f.name),
+            competencias: [item.competencia],
+            batchNote: `Tratativa unitária via Robô Auditor (${targetEmp?.name || item.employeeName} · ${item.categoryLabel})`,
+          },
+          [divItem]
+        );
+        void loadDivergences();
+      }
+
+      setRobotAcknowledgedMap(nextAckMap);
+      refreshRobotAuditState(robotLoadedCosts, nextAckMap);
+      setSelectedRobotItem(null);
+      setActionToast(
+        `Mantido atual (${formatCurrency(item.systemValue)}) para ${targetEmp?.name || item.employeeName}${
+          robotDetailPersistDiv ? " e registrado em Divergências Pendentes." : "."
+        }`
+      );
+    } catch (err) {
+      setRobotDetailError(err instanceof Error ? err.message : "Erro ao confirmar tratativa.");
+    } finally {
+      setRobotDetailBusy(false);
+    }
+  };
+
+  const handleSendRobotToReconciliation = (focus?: {
+    searchQuery?: string;
+    compFilter?: string;
+    categoryFilter?: CltAuditCategory | "ALL";
+  }) => {
     if (robotParsedFiles.length === 0) return;
     const entries = robotParsedFiles.flatMap((f) =>
       f.entries.map((e) =>
@@ -749,14 +981,20 @@ export function CltBatchReconciliationModal({
     setExistingCosts(robotLoadedCosts);
     setAllWarnings(warnings);
     setRows(plan.rows);
-    setCompFilter("ALL");
+    setSearchQuery(focus?.searchQuery || "");
+    setCompFilter(focus?.compFilter || "ALL");
     setEmpresaFilter("ALL");
-    setCategoryFilter("ALL");
+    setCategoryFilter(focus?.categoryFilter || "ALL");
     setHideResolvedConflicts(false);
-    setStatusFilter(plan.stats.conflictCellsCount > 0 ? "CONFLICT" : "ALL");
+    setStatusFilter(focus?.searchQuery ? "ALL" : plan.stats.conflictCellsCount > 0 ? "CONFLICT" : "ALL");
     setStep("audit");
     setActiveTab("reconcile");
-    setActionToast("Arquivos transferidos para a Mesa de Conciliação!");
+    setSelectedRobotItem(null);
+    setActionToast(
+      focus?.searchQuery
+        ? `Abrindo ${focus.searchQuery} na Mesa de Conciliação!`
+        : "Arquivos transferidos para a Mesa de Conciliação!"
+    );
   };
 
   const handleRowCellUpdate = (
@@ -1010,9 +1248,13 @@ export function CltBatchReconciliationModal({
     competencia: string
   ) => {
     const normComp = competencia.slice(0, 7);
-    const existing = coverageCosts.find(
-      (c) => c.employee_id === employeeId && String(c.competencia || "").slice(0, 7) === normComp
-    );
+    const existing =
+      robotLoadedCosts.find(
+        (c) => c.employee_id === employeeId && String(c.competencia || "").slice(0, 7) === normComp
+      ) ||
+      coverageCosts.find(
+        (c) => c.employee_id === employeeId && String(c.competencia || "").slice(0, 7) === normComp
+      );
     const ad = (existing?.verbas_adicionais as Record<string, unknown> | undefined) || {};
     const vNivel = Number(ad.valor_nivel !== undefined ? ad.valor_nivel : existing?.valor_ajuda_custo || 0);
     const vAjudaExtra = Number(ad.ajuda_custo_extra || 0);
@@ -1151,6 +1393,23 @@ export function CltBatchReconciliationModal({
         }
         return [saved, ...prev];
       });
+
+      if (robotParsedFiles.length > 0) {
+        const nextRobotCosts = (() => {
+          const idx = robotLoadedCosts.findIndex(
+            (c) =>
+              c.employee_id === quickGapTarget.employeeId &&
+              String(c.competencia || "").slice(0, 7) === quickGapTarget.competencia.slice(0, 7)
+          );
+          if (idx >= 0) {
+            const next = [...robotLoadedCosts];
+            next[idx] = saved;
+            return next;
+          }
+          return [saved, ...robotLoadedCosts];
+        })();
+        refreshRobotAuditState(nextRobotCosts, robotAcknowledgedMap, selectedRobotItem?.id);
+      }
 
       setActionToast(
         `Lançamento salvo: ${quickGapTarget.employeeName} (${formatCompShort(quickGapTarget.competencia)}) — Com Repasses+FGTS: ${formatCurrency(quickGapPreview.custoEmpresaTotal)}`
@@ -2122,6 +2381,26 @@ export function CltBatchReconciliationModal({
                                           .join(" + ")}
                                       </div>
 
+                                      {/* Divergências detectadas em sub-rubricas da Folha mesmo quando Proventos empatam */}
+                                      {cell.payrollSubDiffs && cell.payrollSubDiffs.length > 0 && (
+                                        <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 space-y-1 text-[10px] text-amber-900 dark:text-amber-200">
+                                          <div className="font-black uppercase flex items-center gap-1">
+                                            <AlertTriangle size={12} className="text-amber-600 shrink-0" />
+                                            <span>
+                                              Sub-rubricas divergentes ({cell.payrollSubDiffs.length})
+                                            </span>
+                                          </div>
+                                          {cell.payrollSubDiffs.map((sd) => (
+                                            <div key={sd.field} className="flex items-center justify-between gap-2">
+                                              <span className="font-bold">{sd.label}</span>
+                                              <span className="tabular-nums">
+                                                Arq {formatCurrency(sd.fileValue)} × Sis {formatCurrency(sd.systemValue)}
+                                              </span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+
                                       {/* Quadro Contábil de 3 Blocos + Exceções para Folha Mensal (Proventos) */}
                                       {cell.category === "FOLHA" && cell.payrollPayload && (() => {
                                         const p = cell.payrollPayload;
@@ -2909,9 +3188,17 @@ export function CltBatchReconciliationModal({
 
               {robotReport && (
                 <div className="space-y-4">
-                  {/* KPIs de Conformidade */}
+                  {/* KPIs de Conformidade (Clicáveis para filtrar) */}
                   <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
-                    <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800">
+                    <button
+                      type="button"
+                      onClick={() => setRobotStatusFilter("MATCHED")}
+                      className={`text-left p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border transition-all cursor-pointer min-h-[44px] ${
+                        robotStatusFilter === "MATCHED"
+                          ? "border-emerald-600 ring-2 ring-emerald-500/30 shadow-sm"
+                          : "border-emerald-300 dark:border-emerald-800 hover:border-emerald-500"
+                      }`}
+                    >
                       <div className="text-[10px] font-black uppercase text-emerald-700 dark:text-emerald-300">Aderência</div>
                       <div className="text-xl font-black text-emerald-800 dark:text-emerald-200 tabular-nums">
                         {robotReport.summary.adherencePct.toFixed(1)}%
@@ -2920,29 +3207,61 @@ export function CltBatchReconciliationModal({
                         {robotReport.summary.matchedCount + robotReport.summary.acknowledgedCount} de {robotReport.summary.totalItems}
                         {robotReport.summary.acknowledgedCount > 0 ? ` (${robotReport.summary.acknowledgedCount} mant.)` : ""}
                       </div>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800">
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRobotStatusFilter("DIVERGENT")}
+                      className={`text-left p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border transition-all cursor-pointer min-h-[44px] ${
+                        robotStatusFilter === "DIVERGENT"
+                          ? "border-amber-600 ring-2 ring-amber-500/30 shadow-sm"
+                          : "border-amber-300 dark:border-amber-800 hover:border-amber-500"
+                      }`}
+                    >
                       <div className="text-[10px] font-black uppercase text-amber-700 dark:text-amber-300">Divergentes</div>
                       <div className="text-xl font-black text-amber-800 dark:text-amber-200 tabular-nums">
                         {robotReport.summary.divergentCount}
                       </div>
-                      <div className="text-[10px] text-amber-700/80">Valor diferente</div>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800">
+                      <div className="text-[10px] text-amber-700/80">Valor ou rubrica diferente</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRobotStatusFilter("ONLY_IN_SYSTEM")}
+                      className={`text-left p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border transition-all cursor-pointer min-h-[44px] ${
+                        robotStatusFilter === "ONLY_IN_SYSTEM"
+                          ? "border-rose-600 ring-2 ring-rose-500/30 shadow-sm"
+                          : "border-rose-300 dark:border-rose-800 hover:border-rose-500"
+                      }`}
+                    >
                       <div className="text-[10px] font-black uppercase text-rose-700 dark:text-rose-300">Só no Sistema</div>
                       <div className="text-xl font-black text-rose-800 dark:text-rose-200 tabular-nums">
                         {robotReport.summary.onlyInSystemCount}
                       </div>
                       <div className="text-[10px] text-rose-700/80">Ausente no arquivo</div>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/40 border border-sky-300 dark:border-sky-800">
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRobotStatusFilter("ONLY_IN_FILE")}
+                      className={`text-left p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/40 border transition-all cursor-pointer min-h-[44px] ${
+                        robotStatusFilter === "ONLY_IN_FILE"
+                          ? "border-sky-600 ring-2 ring-sky-500/30 shadow-sm"
+                          : "border-sky-300 dark:border-sky-800 hover:border-sky-500"
+                      }`}
+                    >
                       <div className="text-[10px] font-black uppercase text-sky-700 dark:text-sky-300">Só no Arquivo</div>
                       <div className="text-xl font-black text-sky-800 dark:text-sky-200 tabular-nums">
                         {robotReport.summary.onlyInFileCount}
                       </div>
                       <div className="text-[10px] text-sky-700/80">Faltando no banco</div>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRobotStatusFilter("ALL")}
+                      className={`text-left p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border transition-all cursor-pointer min-h-[44px] ${
+                        robotStatusFilter === "ALL"
+                          ? "border-slate-700 ring-2 ring-slate-400/30 shadow-sm"
+                          : "border-slate-200 dark:border-slate-700 hover:border-slate-400"
+                      }`}
+                    >
                       <div className="text-[10px] font-black uppercase text-slate-500">Total Arquivo</div>
                       <div className="text-sm sm:text-base font-black text-slate-900 dark:text-white tabular-nums mt-0.5">
                         {formatCurrency(robotReport.summary.totalFileAmount)}
@@ -2950,8 +3269,20 @@ export function CltBatchReconciliationModal({
                       <div className="text-[10px] text-slate-500">
                         Sistema: {formatCurrency(robotReport.summary.totalSystemAmount)}
                       </div>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-800">
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRobotStatusFilter(
+                          robotReport.summary.unmatchedCount > 0 ? "UNMATCHED" : "ISSUES"
+                        )
+                      }
+                      className={`text-left p-3 rounded-2xl bg-slate-900 dark:bg-slate-800 text-white border transition-all cursor-pointer min-h-[44px] ${
+                        robotStatusFilter === "UNMATCHED" || robotStatusFilter === "ISSUES"
+                          ? "border-amber-400 ring-2 ring-amber-400/30 shadow-sm"
+                          : "border-slate-800 hover:border-slate-600"
+                      }`}
+                    >
                       <div className="text-[10px] font-black uppercase text-slate-400">Δ Líquido</div>
                       <div className="text-sm sm:text-base font-black tabular-nums mt-0.5">
                         {robotReport.summary.netDiffAmount > 0 ? "+" : ""}
@@ -2960,7 +3291,7 @@ export function CltBatchReconciliationModal({
                       <div className="text-[10px] text-slate-400">
                         Não ident.: {robotReport.summary.unmatchedCount}
                       </div>
-                    </div>
+                    </button>
                   </div>
 
                   {/* Ações Rápidas do Laudo & Pontes Opcionais */}
@@ -3007,7 +3338,7 @@ export function CltBatchReconciliationModal({
                       )}
                       <button
                         type="button"
-                        onClick={handleSendRobotToReconciliation}
+                        onClick={() => handleSendRobotToReconciliation()}
                         className="min-h-[40px] sm:min-h-[34px] px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
                       >
                         <span>Enviar p/ Conciliação</span>
@@ -3094,10 +3425,14 @@ export function CltBatchReconciliationModal({
                         Nenhum apontamento encontrado neste filtro.
                       </div>
                     ) : (
-                      robotFilteredItems.map((it) => (
+                      robotFilteredItems.map((it) => {
+                        const hasSubDiffOnly =
+                          Math.abs(it.diffAmount) <= 0.01 && (it.subDiffsAbsTotal || 0) > 0.01;
+                        return (
                         <div
                           key={it.id}
-                          className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2"
+                          onClick={() => openRobotItemDetail(it)}
+                          className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-400 space-y-2 cursor-pointer transition-colors"
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div>
@@ -3140,16 +3475,29 @@ export function CltBatchReconciliationModal({
                                 {formatCompShort(it.competencia)} · {it.company} · {it.categoryLabel}
                               </p>
                             </div>
-                            <span
-                              className={`text-xs font-black tabular-nums ${
-                                Math.abs(it.diffAmount) <= 0.01
-                                  ? "text-emerald-700"
-                                  : "text-rose-700"
-                              }`}
-                            >
-                              {it.diffAmount > 0 ? "+" : ""}
-                              {formatCurrency(it.diffAmount)}
-                            </span>
+                            <div className="text-right">
+                              {hasSubDiffOnly ? (
+                                <div>
+                                  <span className="inline-block px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-black uppercase">
+                                    Sub-rubricas
+                                  </span>
+                                  <div className="text-xs font-black text-amber-700 tabular-nums mt-0.5">
+                                    Δ {formatCurrency(it.subDiffsAbsTotal || 0)}
+                                  </div>
+                                </div>
+                              ) : (
+                                <span
+                                  className={`text-xs font-black tabular-nums ${
+                                    Math.abs(it.diffAmount) <= 0.01
+                                      ? "text-emerald-700"
+                                      : "text-rose-700"
+                                  }`}
+                                >
+                                  {it.diffAmount > 0 ? "+" : ""}
+                                  {formatCurrency(it.diffAmount)}
+                                </span>
+                              )}
+                            </div>
                           </div>
                           <div className="grid grid-cols-2 gap-2 text-[11px] bg-slate-50 dark:bg-slate-800/60 p-2 rounded-xl">
                             <div>
@@ -3171,8 +3519,19 @@ export function CltBatchReconciliationModal({
                               ))}
                             </div>
                           )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openRobotItemDetail(it);
+                            }}
+                            className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-black text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5"
+                          >
+                            <Edit3 size={13} /> Detalhar / Conciliar
+                          </button>
                         </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
 
@@ -3190,18 +3549,26 @@ export function CltBatchReconciliationModal({
                           <th className="px-3 py-2.5 text-right text-[10px] font-black uppercase">Sistema</th>
                           <th className="px-3 py-2.5 text-right text-[10px] font-black uppercase">Diferença (Δ)</th>
                           <th className="px-3 py-2.5 text-left text-[10px] font-black uppercase">Diagnóstico</th>
+                          <th className="px-3 py-2.5 text-right text-[10px] font-black uppercase">Ação</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                         {robotFilteredItems.length === 0 ? (
                           <tr>
-                            <td colSpan={9} className="p-8 text-center text-slate-500">
+                            <td colSpan={10} className="p-8 text-center text-slate-500">
                               Nenhum apontamento encontrado neste filtro.
                             </td>
                           </tr>
                         ) : (
-                          robotFilteredItems.map((it) => (
-                            <tr key={it.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 align-top">
+                          robotFilteredItems.map((it) => {
+                            const hasSubDiffOnly =
+                              Math.abs(it.diffAmount) <= 0.01 && (it.subDiffsAbsTotal || 0) > 0.01;
+                            return (
+                            <tr
+                              key={it.id}
+                              onClick={() => openRobotItemDetail(it)}
+                              className="hover:bg-emerald-50/50 dark:hover:bg-slate-800/70 align-top cursor-pointer transition-colors"
+                            >
                               <td className="px-3 py-2 whitespace-nowrap">
                                 <span
                                   className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
@@ -3236,7 +3603,7 @@ export function CltBatchReconciliationModal({
                               </td>
                               <td className="px-2.5 py-2 whitespace-nowrap">{it.company}</td>
                               <td className="px-3 py-2">
-                                <div className="font-bold">
+                                <div className="font-bold hover:text-emerald-700">
                                   {it.employeeName}
                                   {it.isInactiveEmployee && (
                                     <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black uppercase">
@@ -3254,23 +3621,37 @@ export function CltBatchReconciliationModal({
                                 {formatCurrency(it.systemValue)}
                               </td>
                               <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">
-                                <span
-                                  className={`font-black ${
-                                    Math.abs(it.diffAmount) <= 0.01
-                                      ? "text-emerald-700"
-                                      : it.diffAmount > 0
-                                      ? "text-sky-700"
-                                      : "text-rose-700"
-                                  }`}
-                                >
-                                  {it.diffAmount > 0 ? "+" : ""}
-                                  {formatCurrency(it.diffAmount)}
-                                </span>
-                                {it.diffPct !== null && Math.abs(it.diffAmount) > 0.01 && (
-                                  <div className="text-[10px] text-slate-400">
-                                    {it.diffPct > 0 ? "+" : ""}
-                                    {it.diffPct.toFixed(1)}%
+                                {hasSubDiffOnly ? (
+                                  <div>
+                                    <span className="inline-block px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-black uppercase">
+                                      Sub-rubricas
+                                    </span>
+                                    <div className="font-black text-amber-700 dark:text-amber-400 mt-0.5">
+                                      Δ {formatCurrency(it.subDiffsAbsTotal || 0)}
+                                    </div>
+                                    <div className="text-[9px] text-slate-400">Proventos OK</div>
                                   </div>
+                                ) : (
+                                  <>
+                                    <span
+                                      className={`font-black ${
+                                        Math.abs(it.diffAmount) <= 0.01
+                                          ? "text-emerald-700"
+                                          : it.diffAmount > 0
+                                          ? "text-sky-700"
+                                          : "text-rose-700"
+                                      }`}
+                                    >
+                                      {it.diffAmount > 0 ? "+" : ""}
+                                      {formatCurrency(it.diffAmount)}
+                                    </span>
+                                    {it.diffPct !== null && Math.abs(it.diffAmount) > 0.01 && (
+                                      <div className="text-[10px] text-slate-400">
+                                        {it.diffPct > 0 ? "+" : ""}
+                                        {it.diffPct.toFixed(1)}%
+                                      </div>
+                                    )}
+                                  </>
                                 )}
                               </td>
                               <td className="px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 max-w-xs">
@@ -3285,8 +3666,21 @@ export function CltBatchReconciliationModal({
                                   </div>
                                 )}
                               </td>
+                              <td className="px-3 py-2 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openRobotItemDetail(it);
+                                  }}
+                                  className="min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-emerald-600 hover:text-white hover:border-emerald-600 text-[10px] font-black transition-colors cursor-pointer"
+                                >
+                                  Detalhar
+                                </button>
+                              </td>
                             </tr>
-                          ))
+                            );
+                          })
                         )}
                       </tbody>
                     </table>
@@ -3600,9 +3994,313 @@ export function CltBatchReconciliationModal({
         )}
       </div>
 
+      {/* SUB-MODAL DETALHAMENTO & CONCILIAÇÃO DE APONTAMENTO DO ROBÔ AUDITOR */}
+      {selectedRobotItem && (() => {
+        const item = selectedRobotItem;
+        const resolvedEmpId = item.employeeId || robotDetailLinkEmpId;
+        const compYm = item.competencia.slice(0, 7);
+        const sysCost = resolvedEmpId
+          ? robotLoadedCosts.find(
+              (c) => c.employee_id === resolvedEmpId && String(c.competencia || "").slice(0, 7) === compYm
+            )
+          : undefined;
+        const sysFin = sysCost ? calculateRowFinancials(sysCost, true) : null;
+        const latestPayload = [...item.entries].reverse().find((e) => Boolean(e.payrollPayload))?.payrollPayload;
+        const effectivePayload = latestPayload
+          ? applyLearnedRulesToPayrollPayload(latestPayload, learnedRubricaRules)
+          : undefined;
+        const hasSubDiffOnly = Math.abs(item.diffAmount) <= 0.01 && (item.subDiffsAbsTotal || 0) > 0.01;
+        const parsedManualVal = parseFloat(robotDetailManualAmount.replace(",", "."));
+        const isManualValid = Number.isFinite(parsedManualVal) && parsedManualVal >= 0;
+
+        const compareRows: Array<{ label: string; arq: number; sis: number }> =
+          item.category === "FOLHA" && effectivePayload
+            ? [
+                { label: "Proventos (Folha Mensal)", arq: effectivePayload.valor_holerite || 0, sis: sysFin?.proventosFolha || 0 },
+                { label: "Bloco 1: INSS Retido", arq: effectivePayload.inss_empregado || 0, sis: sysFin?.inss || 0 },
+                { label: "Bloco 1: IRRF Retido", arq: effectivePayload.irrf_empregado || 0, sis: sysFin?.irrf || 0 },
+                { label: "Bloco 1: Consignado / Empréstimo", arq: effectivePayload.valor_consignado || 0, sis: sysFin?.consig || 0 },
+                { label: "Bloco 1: Pensão / Outros Repasses", arq: effectivePayload.valor_pensao_alimenticia || 0, sis: sysFin?.pensao || 0 },
+                { label: "Bloco 1: FGTS (8%)", arq: effectivePayload.valor_fgts || 0, sis: sysFin?.fgts || 0 },
+                { label: "Bloco 2: Desconto VT (6%)", arq: effectivePayload.desconto_vt_6 || 0, sis: sysFin?.descVt || 0 },
+                { label: "Bloco 2: Faltas Descontadas", arq: effectivePayload.valor_faltas || 0, sis: sysFin?.faltas || 0 },
+                { label: "Bloco 2: Desc. VR/VA em Folha", arq: effectivePayload.desconto_beneficios_folha || 0, sis: sysFin?.descBeneficiosFolha || 0 },
+                { label: "Bloco 2: Afastamentos (988)", arq: effectivePayload.desconto_afastamentos || 0, sis: sysFin?.descAfastamentos || 0 },
+                { label: "Bloco 2: Estouro Ant. (991)", arq: effectivePayload.desconto_estouro_anterior || 0, sis: sysFin?.descEstouroAnterior || 0 },
+                { label: "Bloco 3A: Circulação Pago Mês", arq: effectivePayload.circulacao_pago_mes || 0, sis: sysFin?.circulacaoPagoMes || 0 },
+                { label: "Bloco 3B: Circulação Já Pago Antes", arq: effectivePayload.circulacao_ja_pago_anterior || 0, sis: sysFin?.circulacaoMesAnterior || 0 },
+              ]
+            : [];
+
+        return (
+          <div className="fixed inset-0 z-[80] flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-sm">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-2xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+              <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                    <span className="px-2 py-0.5 rounded bg-slate-900 text-white text-[10px] font-mono font-bold">
+                      {formatCompShort(item.competencia)}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-bold">
+                      {item.company}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-black">
+                      {item.categoryLabel}
+                    </span>
+                    {hasSubDiffOnly && (
+                      <span className="px-2 py-0.5 rounded bg-amber-200 text-amber-900 text-[10px] font-black uppercase">
+                        Divergência em Sub-rubricas
+                      </span>
+                    )}
+                  </div>
+                  <h4 className="text-sm sm:text-base font-black text-slate-900 dark:text-white truncate">
+                    {item.employeeName}
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    {item.cpf ? `CPF ${item.cpf} · ` : ""}
+                    {item.sourceDetails || "Sem origem de arquivo associada"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedRobotItem(null)}
+                  className="p-2 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="p-4 overflow-y-auto space-y-4 text-xs">
+                {robotDetailError && (
+                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 text-rose-800 dark:text-rose-200 font-bold">
+                    {robotDetailError}
+                  </div>
+                )}
+
+                {/* Resumo Principal Arquivo vs Sistema */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800">
+                    <div className="text-[10px] font-black uppercase text-sky-700 dark:text-sky-300">Valor no Arquivo</div>
+                    <div className="text-lg font-black text-slate-900 dark:text-white tabular-nums mt-0.5">
+                      {formatCurrency(item.fileValue)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                    <div className="text-[10px] font-black uppercase text-slate-500">Valor Atual no Sistema</div>
+                    <div className="text-lg font-black text-slate-900 dark:text-white tabular-nums mt-0.5">
+                      {formatCurrency(item.systemValue)}
+                    </div>
+                  </div>
+                  <div
+                    className={`p-3 rounded-2xl border ${
+                      hasSubDiffOnly
+                        ? "bg-amber-50 dark:bg-amber-950/30 border-amber-300"
+                        : Math.abs(item.diffAmount) <= 0.01
+                        ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200"
+                        : "bg-rose-50 dark:bg-rose-950/30 border-rose-200"
+                    }`}
+                  >
+                    <div className="text-[10px] font-black uppercase text-slate-600 dark:text-slate-300">
+                      {hasSubDiffOnly ? "Diferença em Sub-rubricas" : "Diferença (Δ)"}
+                    </div>
+                    <div
+                      className={`text-lg font-black tabular-nums mt-0.5 ${
+                        hasSubDiffOnly
+                          ? "text-amber-700"
+                          : Math.abs(item.diffAmount) <= 0.01
+                          ? "text-emerald-700"
+                          : "text-rose-700"
+                      }`}
+                    >
+                      {hasSubDiffOnly
+                        ? `Δ ${formatCurrency(item.subDiffsAbsTotal || 0)}`
+                        : `${item.diffAmount > 0 ? "+" : ""}${formatCurrency(item.diffAmount)}`}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Vinculação se Colaborador Não Identificado */}
+                {!item.employeeId && (
+                  <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 space-y-2">
+                    <div className="text-[11px] font-black uppercase text-amber-900 dark:text-amber-200">
+                      Colaborador Não Identificado Automaticamente — Vincular Cadastro Oficial
+                    </div>
+                    <select
+                      value={robotDetailLinkEmpId}
+                      onChange={(e) => setRobotDetailLinkEmpId(e.target.value)}
+                      className="w-full min-h-[44px] px-3 rounded-xl border border-amber-400 bg-white dark:bg-slate-900 text-xs font-bold"
+                    >
+                      <option value="">-- Selecionar colaborador CLT oficial --</option>
+                      {cltEmployees.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.name} ({emp.company || "N/A"})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Comparativo Detalhado dos 3 Blocos quando Folha Mensal */}
+                {compareRows.length > 0 && (
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+                    <div className="px-3 py-2 bg-slate-900 text-white text-[10px] font-black uppercase">
+                      Conferência Campo a Campo da Folha (Proventos + Blocos 1, 2 e 3)
+                    </div>
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-56 overflow-y-auto">
+                      {compareRows
+                        .filter((cr) => cr.arq > 0.01 || cr.sis > 0.01)
+                        .map((cr) => {
+                          const delta = Math.round((cr.arq - cr.sis) * 100) / 100;
+                          const isDiff = Math.abs(delta) > 0.01;
+                          return (
+                            <div
+                              key={cr.label}
+                              className={`px-3 py-1.5 grid grid-cols-12 items-center gap-2 text-[11px] ${
+                                isDiff ? "bg-amber-50/80 dark:bg-amber-950/30 font-bold" : ""
+                              }`}
+                            >
+                              <div className="col-span-5 text-slate-800 dark:text-slate-200">{cr.label}</div>
+                              <div className="col-span-2 text-right tabular-nums">{formatCurrency(cr.arq)}</div>
+                              <div className="col-span-2 text-right tabular-nums text-slate-500">
+                                {formatCurrency(cr.sis)}
+                              </div>
+                              <div
+                                className={`col-span-3 text-right tabular-nums font-black ${
+                                  isDiff ? "text-amber-700 dark:text-amber-300" : "text-emerald-700"
+                                }`}
+                              >
+                                {isDiff ? `${delta > 0 ? "+" : ""}${formatCurrency(delta)}` : "OK"}
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Edição Manual + Observação */}
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[10px] font-black uppercase text-slate-600 dark:text-slate-300 block mb-1">
+                        Editar Valor da Verba Manualmente (R$)
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={robotDetailManualAmount}
+                          onChange={(e) => setRobotDetailManualAmount(e.target.value)}
+                          className="flex-1 min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 font-black tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          disabled={robotDetailBusy || !isManualValid || (item.status === "ONLY_IN_SYSTEM" && !resolvedEmpId)}
+                          onClick={() => commitRobotSingleItemOverride(item, "MANUAL_AMOUNT", parsedManualVal)}
+                          className="min-h-[44px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-black cursor-pointer"
+                        >
+                          Salvar Manual
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-black uppercase text-slate-600 dark:text-slate-300 block mb-1">
+                        Justificativa / Nota de Auditoria
+                      </label>
+                      <input
+                        type="text"
+                        value={robotDetailNote}
+                        onChange={(e) => setRobotDetailNote(e.target.value)}
+                        placeholder="Ex.: Desconto 6% ajustado, tratado com RH..."
+                        className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-semibold"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={robotDetailPersistDiv}
+                      onChange={(e) => setRobotDetailPersistDiv(e.target.checked)}
+                      className="rounded"
+                    />
+                    <span>Ao clicar em &quot;Manter Atual&quot;, também gravar no Histórico de Divergências Pendentes</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-col sm:flex-row flex-wrap gap-2 justify-between">
+                <div className="flex flex-wrap gap-2">
+                  {resolvedEmpId && (
+                    <button
+                      type="button"
+                      disabled={robotDetailBusy}
+                      onClick={() => {
+                        const empObj = employees.find((e) => e.id === resolvedEmpId);
+                        openQuickGapEditor(
+                          resolvedEmpId,
+                          empObj?.name || item.employeeName,
+                          item.company || empObj?.company || "",
+                          item.competencia
+                        );
+                      }}
+                      className="min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Edit3 size={14} /> Editor 3 Blocos
+                    </button>
+                  )}
+                  {item.entries.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={robotDetailBusy}
+                      onClick={() =>
+                        handleSendRobotToReconciliation({
+                          searchQuery: item.employeeName,
+                          compFilter: item.competencia,
+                          categoryFilter: item.category,
+                        })
+                      }
+                      className="min-h-[44px] px-3 rounded-xl border border-sky-300 bg-sky-50 text-sky-900 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowRight size={14} /> Abrir na Conciliação
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <button
+                    type="button"
+                    disabled={robotDetailBusy}
+                    onClick={() => handleRobotKeepCurrent(item)}
+                    className="min-h-[44px] px-4 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Check size={14} /> Manter Atual (Confirmar)
+                  </button>
+                  {item.status !== "ONLY_IN_SYSTEM" && (
+                    <button
+                      type="button"
+                      disabled={robotDetailBusy}
+                      onClick={() => commitRobotSingleItemOverride(item, "USE_FILE")}
+                      className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {robotDetailBusy ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <Save size={14} />
+                      )}
+                      <span>Aplicar Arquivo no Banco Agora</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* SUB-MODAL LANÇAMENTO RÁPIDO CLT NA LACUNA */}
       {quickGapTarget && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[90] flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-sm">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-2xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
             <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-2">
               <div>

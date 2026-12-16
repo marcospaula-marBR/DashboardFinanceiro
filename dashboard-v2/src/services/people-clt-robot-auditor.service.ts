@@ -67,6 +67,7 @@ export interface RobotAuditItem {
   acknowledgedNote?: string;
   note?: string;
   subFieldDiffs?: RobotAuditSubDiff[];
+  subDiffsAbsTotal?: number;
   entries: CltExtractedEntry[];
 }
 
@@ -602,6 +603,9 @@ function buildPayrollSubDiffs(
     { field: 'valor_consignado', label: 'Consignado / Empréstimo', fileVal: round2(payload.valor_consignado), sysVal: round2(fin.consig) },
     { field: 'valor_pensao_alimenticia', label: 'Pensão / Outros Repasses', fileVal: round2(payload.valor_pensao_alimenticia), sysVal: round2(fin.pensao) },
     { field: 'desconto_beneficios_folha', label: 'Desc. VR/VA em Folha', fileVal: round2(payload.desconto_beneficios_folha), sysVal: round2(fin.descBeneficiosFolha) },
+    { field: 'desconto_afastamentos', label: 'Afastamentos / Aviso (988)', fileVal: round2(payload.desconto_afastamentos || 0), sysVal: round2(fin.descAfastamentos) },
+    { field: 'desconto_estouro_anterior', label: 'Estouro Mês Anterior (991)', fileVal: round2(payload.desconto_estouro_anterior || 0), sysVal: round2(fin.descEstouroAnterior) },
+    { field: 'circulacao_pago_mes', label: 'Circulação Pago Mês (Resc./Fér.)', fileVal: round2(payload.circulacao_pago_mes || 0), sysVal: round2(fin.circulacaoPagoMes) },
     { field: 'valor_fgts', label: 'FGTS (8%)', fileVal: round2(payload.valor_fgts), sysVal: round2(fin.fgts) },
   ];
 
@@ -765,10 +769,14 @@ export function runBidirectionalCltAudit(params: {
       systemValue > 0 ? round2((diffAmount / systemValue) * 100) : null;
 
     let subFieldDiffs: RobotAuditSubDiff[] | undefined;
+    let subDiffsAbsTotal = 0;
     const latestPayrollEntry = [...g.entries].reverse().find((e) => Boolean(e.payrollPayload));
     if (g.category === 'FOLHA' && latestPayrollEntry?.payrollPayload && systemCost) {
       const diffs = buildPayrollSubDiffs(latestPayrollEntry.payrollPayload, systemCost, tolerance);
-      if (diffs.length > 0) subFieldDiffs = diffs;
+      if (diffs.length > 0) {
+        subFieldDiffs = diffs;
+        subDiffsAbsTotal = round2(diffs.reduce((s, d) => s + Math.abs(d.diffAmount), 0));
+      }
     }
 
     let status: RobotAuditItemStatus;
@@ -827,6 +835,7 @@ export function runBidirectionalCltAudit(params: {
       acknowledgedNote,
       note,
       subFieldDiffs,
+      subDiffsAbsTotal: subDiffsAbsTotal > 0 ? subDiffsAbsTotal : undefined,
       entries: g.entries,
     });
   }
@@ -1146,7 +1155,11 @@ export function generateRobotAuditReportHtml(
             <td>${escapeHtml(it.categoryLabel)}</td>
             <td class="num">${escapeHtml(formatBrMoney(it.fileValue))}</td>
             <td class="num">${escapeHtml(formatBrMoney(it.systemValue))}</td>
-            <td class="num"><strong>${escapeHtml(formatBrMoney(it.diffAmount))}</strong>${it.diffPct !== null ? `<div class="sub">${it.diffPct > 0 ? '+' : ''}${it.diffPct.toFixed(1)}%</div>` : ''}</td>
+            <td class="num">${
+              Math.abs(it.diffAmount) <= 0.01 && (it.subDiffsAbsTotal || 0) > 0.01
+                ? `<strong style="color:#b45309">Sub-rubricas: Δ ${escapeHtml(formatBrMoney(it.subDiffsAbsTotal || 0))}</strong><div class="sub">Proventos OK</div>`
+                : `<strong>${escapeHtml(formatBrMoney(it.diffAmount))}</strong>${it.diffPct !== null ? `<div class="sub">${it.diffPct > 0 ? '+' : ''}${it.diffPct.toFixed(1)}%</div>` : ''}`
+            }</td>
             <td>
               <div>${escapeHtml(it.note || it.sourceDetails || '-')}</div>
               ${

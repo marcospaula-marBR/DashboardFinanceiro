@@ -578,7 +578,110 @@ assert.strictEqual(sanitizeAuditRecordId(null), null);
   assert.strictEqual(olavoCsv.split('\r\n').length, 1, 'onlyIssues=true não deve listar itens ACKNOWLEDGED');
   console.log('   OK!');
 
-  console.log('\n✅ TODOS OS 14 CENÁRIOS DE RELATÓRIOS POR VERBAS, ROBÔ AUDITOR E AUDITORIA PASSARAM COM SUCESSO!');
+  // 15. Novos campos de Bloco 3 / Exceções em Verbas + Sub-rubricas no Robô Auditor (sem R$ 0,00 enganoso)
+  console.log('15. Relatório Verbas (Bloco 3 & Exceções) + Sub-rubricas no Robô Auditor...');
+  assert.strictEqual(
+    verbasSvc.VERBA_REPORT_PRESETS.some((p) => p.id === 'excecoes_folha'),
+    true,
+    'Preset excecoes_folha deve estar registrado'
+  );
+  const excCost = {
+    employee_id: 'e2',
+    competencia: '2026-11-01',
+    vinculo_tipo: 'CLT',
+    valor_fixo: 9270.97,
+    valor_holerite: 9270.97,
+    valor_fgts: 1576.11,
+    valor_descontos: 9270.97,
+    verbas_adicionais: {
+      desconto_afastamentos: 368.61,
+      desconto_estouro_anterior: 151.79,
+      circulacao_pago_mes: 6251.43,
+      circulacao_ja_pago_anterior: 200,
+    },
+  };
+  assert.strictEqual(extractVerbaValue(excCost, true, 'descAfastamentos'), 368.61);
+  assert.strictEqual(extractVerbaValue(excCost, true, 'descEstouroAnterior'), 151.79);
+  assert.strictEqual(extractVerbaValue(excCost, true, 'circulacaoPagoMes'), 6251.43);
+  assert.strictEqual(extractVerbaValue(excCost, true, 'circulacaoMesAnterior'), 200);
+
+  const subDiffReport = runBidirectionalCltAudit({
+    entries: [
+      {
+        layoutType: 'DOMINIO_EXTRATO',
+        category: 'FOLHA',
+        subSource: 'DOMINIO_MENSAL',
+        fileName: 'EXTRATOS_MAR_BRASIL.pdf',
+        pageNumber: 3,
+        competencia: '2026-09-01',
+        empresa: 'MarBR',
+        employeeName: 'Lorran Oliveira',
+        cpf: '55566677788',
+        amount: 2366.39,
+        isAdditive: false,
+        payrollPayload: {
+          valor_holerite: 2366.39,
+          valor_salario_base: 2211.68,
+          valor_he_noturno: 0,
+          valor_decimo_ferias_rescisao: 0,
+          valor_adiantamento: 0,
+          inss_empregado: 180,
+          irrf_empregado: 0,
+          desconto_vt_6: 132.7,
+          valor_faltas: 0,
+          valor_consignado: 0,
+          valor_pensao_alimenticia: 0,
+          desconto_beneficios_folha: 0,
+          desconto_afastamentos: 0,
+          desconto_estouro_anterior: 0,
+          outros_abatimentos_custo: 0,
+          outros_retidos_terceiros: 0,
+          circulacao_pago_mes: 0,
+          circulacao_ja_pago_anterior: 0,
+          valor_fgts: 189.31,
+          valor_descontos: 312.7,
+          valor_folha_liquido: 2053.69,
+          retidos_terceiros_total: 180,
+          retidos_terceiros_com_fgts: 369.31,
+          descontos_abatimento_custo: 132.7,
+          custo_empresa_calculado: 2423.0,
+        },
+      },
+    ],
+    warnings: [],
+    employees,
+    existingCosts: [
+      {
+        id: 'c-subdiff-lorran',
+        employee_id: 'e2',
+        competencia: '2026-09-01',
+        vinculo_tipo: 'CLT',
+        valor_holerite: 2366.39,
+        valor_fixo: 2366.39,
+        inss_empregado: 180,
+        valor_fgts: 189.31,
+        verbas_adicionais: {
+          inss_empregado: 180,
+          valor_fgts: 189.31,
+          desconto_vt: 0,
+        },
+      },
+    ],
+  });
+  const subDiffItem = subDiffReport.items.find((it) => it.category === 'FOLHA');
+  assert.ok(subDiffItem);
+  assert.strictEqual(subDiffItem.status, 'DIVERGENT');
+  assert.strictEqual(subDiffItem.diffAmount, 0);
+  assert.strictEqual(subDiffItem.subDiffsAbsTotal, 132.7);
+  assert.strictEqual(subDiffItem.subFieldDiffs.length, 1);
+  assert.strictEqual(subDiffItem.subFieldDiffs[0].field, 'desconto_vt_6');
+
+  const subDiffHtml = generateRobotAuditReportHtml(subDiffReport, { onlyIssues: true });
+  assert.strictEqual(subDiffHtml.includes('Sub-rubricas: Δ'), true);
+  assert.strictEqual(/purple|violet|indigo|#8b5cf6|#7c3aed/i.test(subDiffHtml), false);
+  console.log('   OK!');
+
+  console.log('\n✅ TODOS OS 15 CENÁRIOS DE RELATÓRIOS POR VERBAS, ROBÔ AUDITOR E AUDITORIA PASSARAM COM SUCESSO!');
 })().catch((err) => {
   console.error(err);
   process.exit(1);
