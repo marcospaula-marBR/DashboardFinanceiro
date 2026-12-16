@@ -502,7 +502,83 @@ assert.strictEqual(sanitizeAuditRecordId(null), null);
   assert.strictEqual(snapInsert.rows[0].record_id, null, 'record_id deve ser null em vez de data YYYY-MM-DD');
   assert.strictEqual(snapInsert.rows[0].new_data.competencia, '2026-07-01');
   console.log('   OK!');
-  console.log('\n✅ TODOS OS 13 CENÁRIOS DE RELATÓRIOS POR VERBAS, ROBÔ AUDITOR E AUDITORIA PASSARAM COM SUCESSO!');
+
+  // 14. Regressão fluxo Robô -> Conciliação (Manter Atual) -> Homologar: status ACKNOWLEDGED
+  console.log('14. Regressão ACKNOWLEDGED após "Manter Atual" (caso Olavo VT 408 vs 435,20)...');
+  const olavoEmps = [
+    { id: 'e-olavo', name: 'OLAVO CARVALHO DE JESUS MONTTE CARL', company: 'DZM', linkType: 'CLT', status: 'Ativo', document_id: '519.533.498-62' },
+  ];
+  const olavoCosts = [
+    { id: 'c-olavo', employee_id: 'e-olavo', competencia: '2026-07-01', vinculo_tipo: 'CLT', valor_vt: 408 },
+  ];
+  const olavoEntries = [
+    {
+      id: 'ol-1',
+      fileName: 'VT Consolidado DZM.pdf',
+      pageNumber: 19,
+      layoutType: 'VT_FLASH_DZM',
+      subSource: 'VT DZM Dif',
+      empresa: 'DZM',
+      competencia: '2026-07-01',
+      category: 'VT',
+      employeeName: 'Olavo Carvalho de Jesus Montte Carlos',
+      cpf: '',
+      amount: 27.20,
+      isAdditive: true,
+    },
+    {
+      id: 'ol-2',
+      fileName: 'VT Consolidado DZM.pdf',
+      pageNumber: 21,
+      layoutType: 'VT_FLASH_DZM',
+      subSource: 'VT DZM',
+      empresa: 'DZM',
+      competencia: '2026-07-01',
+      category: 'VT',
+      employeeName: 'Olavo Carvalho de Jesus Montte Carlos',
+      cpf: '',
+      amount: 408,
+      isAdditive: true,
+    },
+  ];
+
+  const olavoBefore = runBidirectionalCltAudit({
+    entries: olavoEntries,
+    employees: olavoEmps,
+    existingCosts: olavoCosts,
+  });
+  assert.strictEqual(olavoBefore.summary.divergentCount, 1);
+  assert.strictEqual(olavoBefore.summary.issuesCount, 1);
+  assert.strictEqual(olavoBefore.items[0].status, 'DIVERGENT');
+  assert.strictEqual(olavoBefore.items[0].fileValue, 435.20);
+  assert.strictEqual(olavoBefore.items[0].systemValue, 408);
+
+  const olavoAfter = runBidirectionalCltAudit({
+    entries: olavoEntries,
+    employees: olavoEmps,
+    existingCosts: olavoCosts,
+    acknowledgedKeys: {
+      'e-olavo::2026-07::VT': { decision: 'KEEP_CURRENT', note: 'Manter 408 conforme contrato' },
+    },
+  });
+  assert.strictEqual(olavoAfter.summary.divergentCount, 0);
+  assert.strictEqual(olavoAfter.summary.acknowledgedCount, 1);
+  assert.strictEqual(olavoAfter.summary.issuesCount, 0);
+  assert.strictEqual(olavoAfter.summary.adherencePct, 100);
+  assert.strictEqual(olavoAfter.items[0].status, 'ACKNOWLEDGED');
+  assert.strictEqual(olavoAfter.items[0].fileValue, 435.20);
+  assert.strictEqual(olavoAfter.items[0].systemValue, 408);
+  assert.strictEqual(olavoAfter.items[0].diffAmount, 27.20);
+  assert.strictEqual(buildPendingDivergencesFromAuditReport(olavoAfter).length, 0, 'Não deve duplicar pendências para itens já mantidos');
+
+  const olavoHtml = generateRobotAuditReportHtml(olavoAfter, { onlyIssues: false });
+  assert.strictEqual(olavoHtml.includes('Mantido (Tratativa)'), true);
+  assert.strictEqual(/purple|violet|indigo|#8b5cf6|#7c3aed/i.test(olavoHtml), false);
+  const olavoCsv = generateRobotAuditReportCsv(olavoAfter, { onlyIssues: true });
+  assert.strictEqual(olavoCsv.split('\r\n').length, 1, 'onlyIssues=true não deve listar itens ACKNOWLEDGED');
+  console.log('   OK!');
+
+  console.log('\n✅ TODOS OS 14 CENÁRIOS DE RELATÓRIOS POR VERBAS, ROBÔ AUDITOR E AUDITORIA PASSARAM COM SUCESSO!');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

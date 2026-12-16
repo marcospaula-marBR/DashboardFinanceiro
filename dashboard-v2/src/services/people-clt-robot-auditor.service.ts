@@ -18,10 +18,16 @@ import type { Employee, MonthlyCost } from '@/types/loans';
 
 export type RobotAuditItemStatus =
   | 'MATCHED'
+  | 'ACKNOWLEDGED'
   | 'DIVERGENT'
   | 'ONLY_IN_FILE'
   | 'ONLY_IN_SYSTEM'
   | 'UNMATCHED';
+
+export interface RobotAcknowledgedDecision {
+  decision: 'KEEP_CURRENT' | 'PENDING_DIVERGENCE';
+  note?: string;
+}
 
 export interface RobotAuditSubDiff {
   field: string;
@@ -58,6 +64,7 @@ export interface RobotAuditItem {
   sourceFiles: string[];
   sourceDetails: string;
   hasMultipleFileSources?: boolean;
+  acknowledgedNote?: string;
   note?: string;
   subFieldDiffs?: RobotAuditSubDiff[];
   entries: CltExtractedEntry[];
@@ -68,6 +75,7 @@ export interface RobotAuditCategorySummary {
   categoryLabel: string;
   totalItems: number;
   matchedCount: number;
+  acknowledgedCount: number;
   divergentCount: number;
   onlyInFileCount: number;
   onlyInSystemCount: number;
@@ -90,6 +98,7 @@ export interface RobotAuditCompetenciaSummary {
 export interface RobotAuditSummaryStats {
   totalItems: number;
   matchedCount: number;
+  acknowledgedCount: number;
   divergentCount: number;
   onlyInFileCount: number;
   onlyInSystemCount: number;
@@ -140,7 +149,8 @@ const STATUS_SEVERITY_ORDER: Record<RobotAuditItemStatus, number> = {
   ONLY_IN_SYSTEM: 1,
   ONLY_IN_FILE: 2,
   UNMATCHED: 3,
-  MATCHED: 4,
+  ACKNOWLEDGED: 4,
+  MATCHED: 5,
 };
 
 function round2(n: unknown): number {
@@ -633,6 +643,7 @@ export function runBidirectionalCltAudit(params: {
   employees: Employee[];
   existingCosts: MonthlyCost[];
   tolerance?: number;
+  acknowledgedKeys?: Record<string, RobotAcknowledgedDecision>;
 }): RobotAuditReport {
   const tolerance = params.tolerance ?? 0.01;
   const cltEmployees = (params.employees || []).filter((e) => isCltOrEstagioEmployee(e));
@@ -761,6 +772,7 @@ export function runBidirectionalCltAudit(params: {
     }
 
     let status: RobotAuditItemStatus;
+    let acknowledgedNote: string | undefined;
     if (!g.employee) {
       status = 'UNMATCHED';
     } else if (systemValue <= tolerance && fileValue > tolerance) {
@@ -771,6 +783,19 @@ export function runBidirectionalCltAudit(params: {
       status = 'DIVERGENT';
       if (!note && Math.abs(diffAmount) <= tolerance && subFieldDiffs && subFieldDiffs.length > 0) {
         note = `Proventos conferem, mas há ${subFieldDiffs.length} divergência(s) em descontos/FGTS.`;
+      }
+    }
+
+    if (g.employee && (status === 'DIVERGENT' || status === 'ONLY_IN_FILE')) {
+      const ackKey = `${g.employee.id}::${compYm}::${g.category}`;
+      const ack = params.acknowledgedKeys?.[ackKey];
+      if (ack?.decision === 'KEEP_CURRENT') {
+        status = 'ACKNOWLEDGED';
+        acknowledgedNote = ack.note?.trim() || undefined;
+        const ackSummary = acknowledgedNote
+          ? `Valor atual do sistema mantido por decisão do auditor e enviado para Divergências Pendentes (${acknowledgedNote}).`
+          : 'Valor atual do sistema mantido por decisão do auditor e enviado para Divergências Pendentes.';
+        note = note ? `${ackSummary} · ${note}` : ackSummary;
       }
     }
 
@@ -799,6 +824,7 @@ export function runBidirectionalCltAudit(params: {
       sourceFiles,
       sourceDetails,
       hasMultipleFileSources,
+      acknowledgedNote,
       note,
       subFieldDiffs,
       entries: g.entries,
@@ -864,6 +890,7 @@ export function runBidirectionalCltAudit(params: {
 
   // Summary metrics
   let matchedCount = 0;
+  let acknowledgedCount = 0;
   let divergentCount = 0;
   let onlyInFileCount = 0;
   let onlyInSystemCount = 0;
@@ -877,6 +904,7 @@ export function runBidirectionalCltAudit(params: {
 
   for (const item of items) {
     if (item.status === 'MATCHED') matchedCount += 1;
+    else if (item.status === 'ACKNOWLEDGED') acknowledgedCount += 1;
     else if (item.status === 'DIVERGENT') divergentCount += 1;
     else if (item.status === 'ONLY_IN_FILE') onlyInFileCount += 1;
     else if (item.status === 'ONLY_IN_SYSTEM') onlyInSystemCount += 1;
@@ -893,6 +921,7 @@ export function runBidirectionalCltAudit(params: {
         categoryLabel: item.categoryLabel,
         totalItems: 0,
         matchedCount: 0,
+        acknowledgedCount: 0,
         divergentCount: 0,
         onlyInFileCount: 0,
         onlyInSystemCount: 0,
@@ -905,6 +934,7 @@ export function runBidirectionalCltAudit(params: {
     }
     catSum.totalItems += 1;
     if (item.status === 'MATCHED') catSum.matchedCount += 1;
+    if (item.status === 'ACKNOWLEDGED') catSum.acknowledgedCount += 1;
     if (item.status === 'DIVERGENT') catSum.divergentCount += 1;
     if (item.status === 'ONLY_IN_FILE') catSum.onlyInFileCount += 1;
     if (item.status === 'ONLY_IN_SYSTEM') catSum.onlyInSystemCount += 1;
@@ -927,7 +957,7 @@ export function runBidirectionalCltAudit(params: {
       compSummaryMap.set(item.competencia, compSum);
     }
     compSum.totalItems += 1;
-    if (item.status === 'MATCHED') compSum.matchedCount += 1;
+    if (item.status === 'MATCHED' || item.status === 'ACKNOWLEDGED') compSum.matchedCount += 1;
     else compSum.issuesCount += 1;
     compSum.totalFileAmount = round2(compSum.totalFileAmount + item.fileValue);
     compSum.totalSystemAmount = round2(compSum.totalSystemAmount + item.systemValue);
@@ -935,13 +965,14 @@ export function runBidirectionalCltAudit(params: {
   }
 
   const totalItems = items.length;
-  const issuesCount = totalItems - matchedCount;
-  const adherencePct = totalItems > 0 ? round2((matchedCount / totalItems) * 100) : 100;
+  const issuesCount = divergentCount + onlyInFileCount + onlyInSystemCount + unmatchedCount;
+  const adherencePct = totalItems > 0 ? round2(((matchedCount + acknowledgedCount) / totalItems) * 100) : 100;
 
   return {
     summary: {
       totalItems,
       matchedCount,
+      acknowledgedCount,
       divergentCount,
       onlyInFileCount,
       onlyInSystemCount,
@@ -970,7 +1001,7 @@ export function runBidirectionalCltAudit(params: {
 export function buildPendingDivergencesFromAuditReport(
   report: RobotAuditReport
 ): PendingDivergenceItem[] {
-  const statusReasonMap: Record<Exclude<RobotAuditItemStatus, 'MATCHED'>, string> = {
+  const statusReasonMap: Record<Exclude<RobotAuditItemStatus, 'MATCHED' | 'ACKNOWLEDGED'>, string> = {
     DIVERGENT: 'Divergência entre relatório externo e sistema (Robô Auditor)',
     ONLY_IN_FILE: 'Lançamento presente no arquivo, ausente no sistema',
     ONLY_IN_SYSTEM: 'Lançamento ativo no sistema, ausente no relatório enviado',
@@ -978,7 +1009,10 @@ export function buildPendingDivergencesFromAuditReport(
   };
 
   return (report.items || [])
-    .filter((it): it is RobotAuditItem & { status: Exclude<RobotAuditItemStatus, 'MATCHED'> } => it.status !== 'MATCHED')
+    .filter(
+      (it): it is RobotAuditItem & { status: Exclude<RobotAuditItemStatus, 'MATCHED' | 'ACKNOWLEDGED'> } =>
+        it.status !== 'MATCHED' && it.status !== 'ACKNOWLEDGED'
+    )
     .map((it) => ({
       id: `robot-div-${it.id}`,
       competencia: it.competencia,
@@ -1002,6 +1036,7 @@ export function buildPendingDivergencesFromAuditReport(
 
 const STATUS_BADGE_LABELS: Record<RobotAuditItemStatus, string> = {
   MATCHED: 'Conferido',
+  ACKNOWLEDGED: 'Mantido (Tratativa)',
   DIVERGENT: 'Divergente',
   ONLY_IN_FILE: 'Só no Arquivo',
   ONLY_IN_SYSTEM: 'Só no Sistema',
@@ -1017,7 +1052,7 @@ export function generateRobotAuditReportHtml(
 ): string {
   const onlyIssues = Boolean(meta?.onlyIssues);
   const rows = onlyIssues
-    ? report.items.filter((i) => i.status !== 'MATCHED')
+    ? report.items.filter((i) => i.status !== 'MATCHED' && i.status !== 'ACKNOWLEDGED')
     : report.items;
   const title = meta?.title || 'Laudo de Auditoria Bidirecional CLT (Arquivo × Sistema)';
   const generatedAt = new Date().toLocaleString('pt-BR');
@@ -1050,6 +1085,7 @@ export function generateRobotAuditReportHtml(
     .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 9px; font-weight: 800; text-transform: uppercase; }
     .b-MATCHED { background: #dcfce7; color: #166534; }
+    .b-ACKNOWLEDGED { background: #ccfbf1; color: #0f766e; }
     .b-DIVERGENT { background: #fef3c7; color: #92400e; }
     .b-ONLY_IN_FILE { background: #e0f2fe; color: #075985; }
     .b-ONLY_IN_SYSTEM { background: #ffe4e6; color: #9f1239; }
@@ -1142,7 +1178,7 @@ export function generateRobotAuditReportCsv(
   opts?: { onlyIssues?: boolean }
 ): string {
   const rows = opts?.onlyIssues
-    ? report.items.filter((i) => i.status !== 'MATCHED')
+    ? report.items.filter((i) => i.status !== 'MATCHED' && i.status !== 'ACKNOWLEDGED')
     : report.items;
   const esc = (v: string | number) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const fmtNum = (n: number) => round2(n).toFixed(2).replace('.', ',');

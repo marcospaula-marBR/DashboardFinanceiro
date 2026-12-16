@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
@@ -41,6 +41,7 @@ import {
   generateRobotAuditReportCsv,
   generateRobotAuditReportHtml,
   runBidirectionalCltAudit,
+  type RobotAcknowledgedDecision,
   type RobotAuditItemStatus,
   type RobotAuditReport,
 } from "@/services/people-clt-robot-auditor.service";
@@ -124,6 +125,9 @@ export function CltBatchReconciliationModal({
   const [robotSearch, setRobotSearch] = useState<string>("");
   const [robotIsSavingDivs, setRobotIsSavingDivs] = useState(false);
   const [robotLoadedCosts, setRobotLoadedCosts] = useState<MonthlyCost[]>([]);
+  const [robotAcknowledgedMap, setRobotAcknowledgedMap] = useState<Record<string, RobotAcknowledgedDecision>>({});
+  const prevIsOpenRef = useRef(false);
+  const prevInitialTabRef = useRef(initialTab);
 
   // Etapa 1: Upload Multi-PDF
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -255,17 +259,27 @@ export function CltBatchReconciliationModal({
   }, [propMonthlyCosts]);
 
   useEffect(() => {
+    const justOpened = isOpen && !prevIsOpenRef.current;
+    const initialTabChangedWhileOpen = isOpen && prevInitialTabRef.current !== initialTab;
+    prevIsOpenRef.current = isOpen;
+    prevInitialTabRef.current = initialTab;
+
     if (!isOpen) return;
-    setActiveTab(initialTab);
-    if (propMonthlyCosts) {
+    if (justOpened || initialTabChangedWhileOpen) {
+      setActiveTab(initialTab);
+      if (initialTab === "divergences") {
+        void loadDivergences();
+      } else if (initialTab === "coverage") {
+        void loadCoverageCosts();
+      }
+    }
+  }, [isOpen, initialTab, loadDivergences, loadCoverageCosts]);
+
+  useEffect(() => {
+    if (isOpen && propMonthlyCosts) {
       setCoverageCosts(propMonthlyCosts);
     }
-    if (initialTab === "divergences") {
-      void loadDivergences();
-    } else if (initialTab === "coverage") {
-      void loadCoverageCosts();
-    }
-  }, [isOpen, initialTab, propMonthlyCosts, loadDivergences, loadCoverageCosts]);
+  }, [isOpen, propMonthlyCosts]);
 
   useEffect(() => {
     if (isOpen && activeTab === "divergences" && divergenceBatches.length === 0) {
@@ -495,7 +509,9 @@ export function CltBatchReconciliationModal({
     if (!robotReport) return [];
     const q = robotSearch.trim().toLowerCase();
     return robotReport.items.filter((it) => {
-      if (robotStatusFilter === "ISSUES" && it.status === "MATCHED") return false;
+      if (robotStatusFilter === "ISSUES" && (it.status === "MATCHED" || it.status === "ACKNOWLEDGED")) {
+        return false;
+      }
       if (
         robotStatusFilter !== "ALL" &&
         robotStatusFilter !== "ISSUES" &&
@@ -603,6 +619,7 @@ export function CltBatchReconciliationModal({
         warnings,
         employees,
         existingCosts: loadedExisting,
+        acknowledgedKeys: robotAcknowledgedMap,
       });
 
       setRobotParsedFiles(filesRes);
@@ -1060,6 +1077,46 @@ export function CltBatchReconciliationModal({
         snapshotCount,
       });
       setStep("done");
+
+      // Atualiza o mapa de decisões "Manter Atual" e reexecuta o Robô Auditor em segundo plano (sem mudar de aba)
+      const nextAckMap: Record<string, RobotAcknowledgedDecision> = { ...robotAcknowledgedMap };
+      for (const r of rows) {
+        if (!r.matchedEmployeeId || r.isIgnored) continue;
+        const compYm = String(r.competencia || "").slice(0, 7);
+        if (!compYm) continue;
+        for (const cat of ALL_AUDIT_CATEGORIES) {
+          const cell = r.cells[cat];
+          if (cell && cell.decision === "KEEP_CURRENT") {
+            nextAckMap[`${r.matchedEmployeeId}::${compYm}::${cat}`] = {
+              decision: "KEEP_CURRENT",
+              note: cell.auditorNote,
+            };
+          }
+        }
+      }
+      setRobotAcknowledgedMap(nextAckMap);
+
+      if (robotParsedFiles.length > 0) {
+        const robotEntries = robotParsedFiles.flatMap((f) => f.entries);
+        const robotWarnings = robotParsedFiles.flatMap((f) => f.warnings);
+        const robotComps = Array.from(new Set(robotParsedFiles.flatMap((f) => f.competencias))).sort();
+        const refreshedArrays = await Promise.all(
+          robotComps.map((comp) =>
+            PeopleHRService.getMonthlyCostsByCompetencia(comp).catch(() => [] as MonthlyCost[])
+          )
+        );
+        const refreshedCosts = refreshedArrays.flat();
+        const refreshedReport = runBidirectionalCltAudit({
+          entries: robotEntries,
+          warnings: robotWarnings,
+          employees,
+          existingCosts: refreshedCosts,
+          acknowledgedKeys: nextAckMap,
+        });
+        setRobotLoadedCosts(refreshedCosts);
+        setRobotReport(refreshedReport);
+      }
+
       if (commitPayloads.length > 0) {
         onSuccess();
       }
@@ -2521,7 +2578,8 @@ export function CltBatchReconciliationModal({
                         {robotReport.summary.adherencePct.toFixed(1)}%
                       </div>
                       <div className="text-[10px] text-emerald-700/80 dark:text-emerald-400">
-                        {robotReport.summary.matchedCount} de {robotReport.summary.totalItems}
+                        {robotReport.summary.matchedCount + robotReport.summary.acknowledgedCount} de {robotReport.summary.totalItems}
+                        {robotReport.summary.acknowledgedCount > 0 ? ` (${robotReport.summary.acknowledgedCount} mant.)` : ""}
                       </div>
                     </div>
                     <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800">
@@ -2628,6 +2686,9 @@ export function CltBatchReconciliationModal({
                           { k: "DIVERGENT", label: `Divergentes (${robotReport.summary.divergentCount})` },
                           { k: "ONLY_IN_SYSTEM", label: `Só Sistema (${robotReport.summary.onlyInSystemCount})` },
                           { k: "ONLY_IN_FILE", label: `Só Arquivo (${robotReport.summary.onlyInFileCount})` },
+                          ...(robotReport.summary.acknowledgedCount > 0
+                            ? [{ k: "ACKNOWLEDGED" as const, label: `Mantidos (${robotReport.summary.acknowledgedCount})` }]
+                            : []),
                           { k: "MATCHED", label: `Conferidos (${robotReport.summary.matchedCount})` },
                           { k: "ALL", label: `Todos (${robotReport.summary.totalItems})` },
                         ] as const
@@ -2705,6 +2766,8 @@ export function CltBatchReconciliationModal({
                                 className={`inline-block px-2 py-0.5 rounded text-[10px] font-black uppercase ${
                                   it.status === "MATCHED"
                                     ? "bg-emerald-100 text-emerald-800"
+                                    : it.status === "ACKNOWLEDGED"
+                                    ? "bg-teal-100 text-teal-800"
                                     : it.status === "DIVERGENT"
                                     ? "bg-amber-100 text-amber-800"
                                     : it.status === "ONLY_IN_SYSTEM"
@@ -2716,6 +2779,8 @@ export function CltBatchReconciliationModal({
                               >
                                 {it.status === "MATCHED"
                                   ? "Conferido"
+                                  : it.status === "ACKNOWLEDGED"
+                                  ? "Mantido (Tratativa)"
                                   : it.status === "DIVERGENT"
                                   ? "Divergente"
                                   : it.status === "ONLY_IN_SYSTEM"
@@ -2803,6 +2868,8 @@ export function CltBatchReconciliationModal({
                                   className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
                                     it.status === "MATCHED"
                                       ? "bg-emerald-100 text-emerald-800"
+                                      : it.status === "ACKNOWLEDGED"
+                                      ? "bg-teal-100 text-teal-800"
                                       : it.status === "DIVERGENT"
                                       ? "bg-amber-100 text-amber-800"
                                       : it.status === "ONLY_IN_SYSTEM"
@@ -2814,6 +2881,8 @@ export function CltBatchReconciliationModal({
                                 >
                                   {it.status === "MATCHED"
                                     ? "Conferido"
+                                    : it.status === "ACKNOWLEDGED"
+                                    ? "Mantido (Tratativa)"
                                     : it.status === "DIVERGENT"
                                     ? "Divergente"
                                     : it.status === "ONLY_IN_SYSTEM"
