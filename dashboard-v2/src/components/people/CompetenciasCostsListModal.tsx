@@ -7,7 +7,7 @@ import {
   Printer, FileText, CheckSquare, Square, Check, SlidersHorizontal, Eye, Lock, Layers, Save, Coins, Receipt, Info, Sparkles, GitCompare
 } from 'lucide-react';
 import { Employee, MonthlyCost } from '@/types/loans';
-import { PeopleHRService, calculateRowFinancials, RowFinancials } from '@/services/people-hr.service';
+import { PeopleHRService, calculateRowFinancials, resolveCltCostTotal, RowFinancials } from '@/services/people-hr.service';
 import { formatCurrency } from '@/services/loans.service';
 import {
   buildCompetenciasCostsPdfHtml,
@@ -93,6 +93,7 @@ export function CompetenciasCostsListModal({
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isCltMultiBatchModalOpen, setIsCltMultiBatchModalOpen] = useState(false);
   const [isCopilotModalOpen, setIsCopilotModalOpen] = useState(false);
+  const [includeThirdPartyAndFgts, setIncludeThirdPartyAndFgts] = useState(true);
 
   // Estados de Seleção em Lote (Checkboxes para Extra-Folha)
   const [selectedCostIds, setSelectedCostIds] = useState<Set<string>>(new Set());
@@ -409,8 +410,17 @@ export function CompetenciasCostsListModal({
     let totalPjDeducoesGlosas = 0;
     let totalPjLiquido = 0;
 
+    let totalFgts = 0;
+    let totalRetidosTerceiros = 0;
+    let totalRetidosTerceirosComFgts = 0;
+    let totalAbatimentosCusto = 0;
+    let totalCustoEmpresaClt = 0;
+
     filteredRows.forEach(r => {
-      totalGeral += r.realTotal;
+      const displayedRowTotal = r.isCLT
+        ? resolveCltCostTotal(r.financials, includeThirdPartyAndFgts)
+        : r.realTotal;
+      totalGeral += displayedRowTotal;
 
       if (r.isCLT) {
         const f = r.financials;
@@ -429,6 +439,12 @@ export function CompetenciasCostsListModal({
         totalConsignado += f.consig;
         totalPensaoOutros += f.pensao + Math.max(0, f.descontosFolha - (f.inss + f.irrf + f.descVt + f.descAdt + f.faltas + f.consig + f.pensao));
         totalDescontosFolha += f.descontosFolha;
+
+        totalFgts += f.fgts;
+        totalRetidosTerceiros += f.retidosTerceiros;
+        totalRetidosTerceirosComFgts += f.retidosTerceirosComFgts;
+        totalAbatimentosCusto += f.descontosAbatimentoCusto;
+        totalCustoEmpresaClt += f.custoEmpresaTotal;
 
         totalAdiantamentoSalarial += f.adiantamento;
         totalVtRecarga += f.vt;
@@ -465,7 +481,7 @@ export function CompetenciasCostsListModal({
       totalOutrosProventos,
       totalDecimoFeriasRescisao,
       totalProventosBrutos,
-      // Descontos
+      // Descontos & Blocos Contábeis
       totalInss,
       totalIrrf,
       totalDescontoVt,
@@ -475,6 +491,11 @@ export function CompetenciasCostsListModal({
       totalPensaoOutros,
       totalDescontosFolha,
       folhaLiquidaClt,
+      totalFgts,
+      totalRetidosTerceiros,
+      totalRetidosTerceirosComFgts,
+      totalAbatimentosCusto,
+      totalCustoEmpresaClt,
       // Extra-folha
       totalAdiantamentoSalarial,
       totalVtRecarga,
@@ -493,7 +514,7 @@ export function CompetenciasCostsListModal({
       totalPremiacao: totalAjudaCusto,
       totalAdiantamento: totalAdiantamentoSalarial,
     };
-  }, [filteredRows]);
+  }, [filteredRows, includeThirdPartyAndFgts]);
 
   // Verifica se há qualquer filtro ativo
   const hasActiveModalFilters = (
@@ -1435,16 +1456,51 @@ export function CompetenciasCostsListModal({
               )}
             </div>
 
-            {/* BOTÃO PRINCIPAL DE TRANSPARÊNCIA: COMPOSIÇÃO DAS VERBAS */}
-            <button
-              type="button"
-              onClick={() => setIsSummaryVerbasModalOpen(true)}
-              className="flex items-center gap-2 px-3.5 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer group"
-              title="Clique para ver o relatório executivo completo de cada verba e valor que formam os totalizadores"
-            >
-              <Layers size={14} className="group-hover:rotate-12 transition-transform" />
-              <span>Ver Composição Detalhada dos Totalizadores</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {!isPjOnlyView && !isEstagioOnlyView && summaryTotals.countClt > 0 && (
+                <div
+                  className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700"
+                  role="group"
+                  aria-label="Visão contábil CLT (Repasses a Terceiros e FGTS)"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setIncludeThirdPartyAndFgts(true)}
+                    className={`min-h-[44px] sm:min-h-[30px] px-2.5 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer ${
+                      includeThirdPartyAndFgts
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                    }`}
+                    title="Custo Empresa: Proventos − (VT 6% + Faltas + Desc. Benefícios) + FGTS + Benefícios. Mantém INSS, IRRF, Pensão e Empréstimos como custo."
+                  >
+                    Com Repasses + FGTS
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIncludeThirdPartyAndFgts(false)}
+                    className={`min-h-[44px] sm:min-h-[30px] px-2.5 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer ${
+                      !includeThirdPartyAndFgts
+                        ? 'bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                    }`}
+                    title="Visão Líquido Folha: subtrai todos os descontos do holerite e não soma FGTS."
+                  >
+                    Sem Repasses / FGTS
+                  </button>
+                </div>
+              )}
+
+              {/* BOTÃO PRINCIPAL DE TRANSPARÊNCIA: COMPOSIÇÃO DAS VERBAS */}
+              <button
+                type="button"
+                onClick={() => setIsSummaryVerbasModalOpen(true)}
+                className="flex items-center gap-2 px-3.5 py-1.5 min-h-[44px] sm:min-h-[34px] bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer group"
+                title="Clique para ver o relatório executivo completo de cada verba e valor que formam os totalizadores"
+              >
+                <Layers size={14} className="group-hover:rotate-12 transition-transform" />
+                <span>Ver Composição Detalhada dos Totalizadores</span>
+              </button>
+            </div>
           </div>
 
           {/* Faixa Executiva de Segregação por Natureza Jurídica (quando múltiplos regimes estão visíveis) */}
@@ -1638,11 +1694,34 @@ export function CompetenciasCostsListModal({
               </div>
 
               <div className="p-2 bg-emerald-100/80 dark:bg-emerald-950/80 rounded-xl border-2 border-emerald-500 dark:border-emerald-600 shadow-sm">
-                <span className="text-[9px] font-black text-emerald-800 dark:text-emerald-300 uppercase block truncate">{isMixedRegimeView ? '= Total Grupo' : '= Líquido'}</span>
+                <span className="text-[9px] font-black text-emerald-800 dark:text-emerald-300 uppercase block truncate">
+                  {isMixedRegimeView
+                    ? (includeThirdPartyAndFgts ? '= Grupo c/ Rep+FGTS' : '= Total Grupo Líq.')
+                    : (includeThirdPartyAndFgts ? '= Custo Empresa CLT' : '= Líquido Folha')}
+                </span>
                 <span className="text-xs sm:text-sm font-black text-emerald-900 dark:text-emerald-200 tabular-nums block truncate">
                   {showValues ? formatCurrency(summaryTotals.totalGeral) : '••••'}
                 </span>
               </div>
+            </div>
+          )}
+
+          {!isPjOnlyView && !isEstagioOnlyView && summaryTotals.countClt > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-[10px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2 py-0.5 rounded-lg bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-sky-900 dark:text-sky-200 font-bold tabular-nums">
+                  Bloco 1 — Retidos p/ Terceiros + FGTS (custo empresa): {showValues ? formatCurrency(summaryTotals.totalRetidosTerceirosComFgts) : '••••'}
+                  <span className="font-normal opacity-80 ml-1">
+                    (Terceiros {showValues ? formatCurrency(summaryTotals.totalRetidosTerceiros) : '••'} + FGTS {showValues ? formatCurrency(summaryTotals.totalFgts) : '••'})
+                  </span>
+                </span>
+                <span className="px-2 py-0.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200 font-bold tabular-nums">
+                  Bloco 2 — Abatimentos Reais de Custo (VT 6% / Faltas / Desc. Benef.): −{showValues ? formatCurrency(summaryTotals.totalAbatimentosCusto) : '••••'}
+                </span>
+              </div>
+              <span className="font-semibold text-slate-500 dark:text-slate-400">
+                Base Folha: Proventos · Visão ativa: {includeThirdPartyAndFgts ? 'Com Repasses + FGTS' : 'Sem Repasses / FGTS'}
+              </span>
             </div>
           )}
         </div>
@@ -1892,7 +1971,7 @@ export function CompetenciasCostsListModal({
                         className="px-3 py-3 text-[10px] font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-300 text-right bg-emerald-500/20 cursor-pointer select-none whitespace-nowrap"
                       >
                         <div className="flex items-center justify-end gap-1.5">
-                          = Líquido
+                          {includeThirdPartyAndFgts ? '= Custo / Líq.' : '= Líquido'}
                           <ArrowUpDown size={12} className={sortField === 'total' ? 'text-emerald-600' : 'opacity-40'} />
                         </div>
                       </th>
@@ -2297,10 +2376,15 @@ export function CompetenciasCostsListModal({
                             )}
                           </td>
 
-                          {/* = Líquido (Subtotal - Descontos + Adiantamento) */}
+                          {/* = Líquido ou Custo Empresa CLT conforme toggle */}
                           <td className="px-3 py-3 align-middle text-right tabular-nums bg-emerald-500/15 whitespace-nowrap">
-                            <span className="inline-block px-2.5 py-1 rounded-xl bg-emerald-100 dark:bg-emerald-950/80 border border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200 font-black text-xs shadow-2xs">
-                              {showValues ? formatCurrency(realTotal) : '••••••'}
+                            <span
+                              className="inline-block px-2.5 py-1 rounded-xl bg-emerald-100 dark:bg-emerald-950/80 border border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200 font-black text-xs shadow-2xs"
+                              title={includeThirdPartyAndFgts
+                                ? `Custo Empresa (c/ Terceiros + FGTS): ${formatCurrency(financials.custoEmpresaTotal)} | Líquido Folha: ${formatCurrency(realTotal)}`
+                                : `Líquido Folha (s/ Repasses/FGTS): ${formatCurrency(realTotal)} | Custo Empresa: ${formatCurrency(financials.custoEmpresaTotal)}`}
+                            >
+                              {showValues ? formatCurrency(resolveCltCostTotal(financials, includeThirdPartyAndFgts)) : '••••••'}
                             </span>
                           </td>
 

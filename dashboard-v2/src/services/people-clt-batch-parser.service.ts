@@ -78,6 +78,7 @@ export interface CltPayrollPayload {
   inss_empregado: number;
   irrf_empregado: number;
   desconto_vt_6: number;
+  desconto_beneficios_folha: number;
   valor_adiantamento: number;
   valor_faltas: number;
   dias_faltas: number;
@@ -85,6 +86,9 @@ export interface CltPayrollPayload {
   valor_pensao_alimenticia: number;
   valor_fgts: number;
   valor_folha_liquido: number;
+  retidos_terceiros_total: number;
+  retidos_terceiros_com_fgts: number;
+  descontos_abatimento_custo: number;
   rubricas_proventos: ParsedRubrica[];
   rubricas_descontos: ParsedRubrica[];
 }
@@ -631,7 +635,16 @@ function classifyDominioRubricas(
   descontos: ParsedRubrica[],
   valorHolerite: number,
   salarioContrato: number
-): Omit<CltPayrollPayload, 'valor_holerite' | 'valor_descontos' | 'valor_folha_liquido' | 'valor_fgts' | 'rubricas_proventos' | 'rubricas_descontos'> {
+): Omit<
+  CltPayrollPayload,
+  | 'valor_holerite'
+  | 'valor_descontos'
+  | 'valor_folha_liquido'
+  | 'valor_fgts'
+  | 'retidos_terceiros_com_fgts'
+  | 'rubricas_proventos'
+  | 'rubricas_descontos'
+> {
   let valorFixo = 0;
   let valorHe = 0;
   let valorNoturno = 0;
@@ -687,6 +700,7 @@ function classifyDominioRubricas(
   let inss = 0;
   let irrf = 0;
   let descVt6 = 0;
+  let descBenefFolha = 0;
   let adiant = 0;
   let faltas = 0;
   let consig = 0;
@@ -702,6 +716,12 @@ function classifyDominioRubricas(
       irrf = round2(irrf + r.valor);
     } else if (['48', '217', '304'].includes(cod) || desc.includes('VALE TRANSPORTE')) {
       descVt6 = round2(descVt6 + r.valor);
+    } else if (
+      ['311', '9383'].includes(cod) ||
+      desc.includes('VALE REFEI') ||
+      desc.includes('VALE ALIMENTA')
+    ) {
+      descBenefFolha = round2(descBenefFolha + r.valor);
     } else if (isAdiantamentoSalarialRubrica(cod, r.descricao)) {
       adiant = round2(adiant + r.valor);
     } else if (['8792', '8794'].includes(cod) || desc.includes('FALTA')) {
@@ -725,6 +745,9 @@ function classifyDominioRubricas(
     }
   }
 
+  const retidosTerceirosTotal = round2(inss + irrf + consig + pensao);
+  const descontosAbatimentoCusto = round2(descVt6 + faltas + descBenefFolha);
+
   return {
     valor_fixo: valorFixo,
     valor_hora_extra: valorHe,
@@ -737,11 +760,14 @@ function classifyDominioRubricas(
     inss_empregado: inss,
     irrf_empregado: irrf,
     desconto_vt_6: descVt6,
+    desconto_beneficios_folha: descBenefFolha,
     valor_adiantamento: adiant,
     valor_faltas: faltas,
     dias_faltas: 0,
     valor_consignado: consig,
     valor_pensao_alimenticia: pensao,
+    retidos_terceiros_total: retidosTerceirosTotal,
+    descontos_abatimento_custo: descontosAbatimentoCusto,
   };
 }
 
@@ -878,6 +904,7 @@ function parseDominioPages(
         valor_descontos: valorDescontos,
         valor_folha_liquido: valorLiquido,
         valor_fgts: valorFgts,
+        retidos_terceiros_com_fgts: round2(classified.retidos_terceiros_total + valorFgts),
         rubricas_proventos: proventos,
         rubricas_descontos: descontos,
       };

@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { BarChart, Bar, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList, CartesianGrid } from 'recharts';
 import { Employee, EmploymentContract, MonthlyCost, getRemunerationLabel, AuditIssue, RelationshipNature, EmployeeSystemAccess, SystemItem, inferEntityType, resolveIsPjEmployment } from "@/types/loans";
 import { PeopleService } from "@/services/people.service";
-import { PeopleHRService, calculateRowFinancials } from "@/services/people-hr.service";
+import { PeopleHRService, calculateRowFinancials, resolveCltCostTotal } from "@/services/people-hr.service";
 import {
   buildCompetenciaMilestoneMap,
   classifyHistoryEventCategory,
@@ -235,6 +235,7 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
   const [isSavingBond, setIsSavingBond] = useState(false);
   const [editingHistoryItem, setEditingHistoryItem] = useState<Partial<HistoryItem> | null>(null);
   const [isSavingHistoryItem, setIsSavingHistoryItem] = useState(false);
+  const [includeThirdPartyAndFgts, setIncludeThirdPartyAndFgts] = useState(true);
 
   const handleSaveBond = async (bondData: Partial<EmploymentContract>) => {
     if (!profile.id) {
@@ -5174,6 +5175,39 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
 
                                     {/* Alternador de Modo de Visualização e Detalhamento */}
                                     <div className="flex items-center gap-1.5 flex-wrap">
+                                      {profile?.linkType === 'CLT' && (
+                                        <div
+                                          className="flex items-center gap-0.5 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl border border-slate-200 dark:border-slate-700"
+                                          role="group"
+                                          aria-label="Incluir repasses a terceiros e FGTS no custo histórico CLT"
+                                        >
+                                          <button
+                                            type="button"
+                                            onClick={() => setIncludeThirdPartyAndFgts(true)}
+                                            className={`min-h-[40px] sm:min-h-[28px] px-2.5 py-1 text-[10px] font-black rounded-lg transition-all cursor-pointer ${
+                                              includeThirdPartyAndFgts
+                                                ? 'bg-emerald-600 text-white shadow-2xs'
+                                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                                            }`}
+                                            title="Custo Empresa: mantém INSS, IRRF, Pensão, Consignados + FGTS e abate apenas VT 6%, Faltas e Desc. Benefícios."
+                                          >
+                                            Com Repasses + FGTS
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setIncludeThirdPartyAndFgts(false)}
+                                            className={`min-h-[40px] sm:min-h-[28px] px-2.5 py-1 text-[10px] font-black rounded-lg transition-all cursor-pointer ${
+                                              !includeThirdPartyAndFgts
+                                                ? 'bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900 shadow-2xs'
+                                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                                            }`}
+                                            title="Líquido Folha: subtrai todos os descontos do holerite e não soma FGTS."
+                                          >
+                                            Sem Repasses/FGTS
+                                          </button>
+                                        </div>
+                                      )}
+
                                       <button
                                         type="button"
                                         onClick={() => setShowDetailedVerbas(prev => !prev)}
@@ -5238,19 +5272,21 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
                                                       <th className="px-3 py-2.5 text-[10px] font-black uppercase tracking-wider text-slate-500 text-right">Descontos</th>
                                                     </>
                                                   )}
-                                                  <th className="px-3.5 py-2.5 text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400 text-right">Total Real</th>
+                                                  <th className="px-3.5 py-2.5 text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400 text-right">
+                                                    {profile?.linkType === 'CLT' && includeThirdPartyAndFgts ? 'Custo Empresa' : 'Total Real'}
+                                                  </th>
                                                 </>
                                               ) : (
                                                 /* VISÃO EXECUTIVA DOS 3 PILARES */
                                                 <>
                                                   <th className="px-3.5 py-2.5 text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400 text-right">
-                                                    1. Total Recebido
+                                                    {profile?.linkType === 'CLT' && includeThirdPartyAndFgts ? '1. Proventos + Benef. + FGTS' : '1. Total Recebido'}
                                                   </th>
                                                   <th className="px-3.5 py-2.5 text-[10px] font-black uppercase tracking-wider text-rose-600 dark:text-rose-400 text-right">
-                                                    2. Total Descontado
+                                                    {profile?.linkType === 'CLT' && includeThirdPartyAndFgts ? '2. Abatimentos Custo' : '2. Total Descontado'}
                                                   </th>
                                                   <th className="px-3.5 py-2.5 text-[10px] font-black uppercase tracking-wider text-teal-700 dark:text-teal-300 text-right">
-                                                    3. Valor Líquido Real
+                                                    {profile?.linkType === 'CLT' && includeThirdPartyAndFgts ? '3. Custo Empresa CLT' : '3. Valor Líquido Real'}
                                                   </th>
                                                 </>
                                               )}
@@ -5266,11 +5302,16 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
                                                 : (c.valor_liquido - ((c.valor_bonus || 0) + (c.valor_comissao || 0)));
                                               const isCLT = c.vinculo_tipo === 'CLT';
                                               const fin = calculateRowFinancials(c, isCLT);
-                                              const realTotal = fin.realTotal;
+                                              const realTotal = isCLT ? resolveCltCostTotal(fin, includeThirdPartyAndFgts) : fin.realTotal;
                                               const beneficios = fin.beneficios;
                                               const heNoturno = fin.heNoturno;
                                               const decimoFerias = fin.decimoFerias;
-                                              const totalRecebidoRow = realTotal + fin.descontosFolha;
+                                              const totalRecebidoRow = isCLT && includeThirdPartyAndFgts
+                                                ? (fin.proventosFolha + fin.beneficios + fin.fgts)
+                                                : (fin.realTotal + fin.descontosFolha);
+                                              const totalDeduzidoRow = isCLT && includeThirdPartyAndFgts
+                                                ? fin.descontosAbatimentoCusto
+                                                : (c.valor_descontos || 0);
 
                                               return (
                                                 <tr key={c.id || i} className="hover:bg-slate-50/70 dark:hover:bg-slate-900/50 transition-colors">
@@ -5328,7 +5369,7 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
                                                         {formatCurrency(totalRecebidoRow)}
                                                       </td>
                                                       <td className="px-3.5 py-2.5 align-middle text-right tabular-nums font-bold text-rose-600 dark:text-rose-400">
-                                                        -{formatCurrency(c.valor_descontos || 0)}
+                                                        -{formatCurrency(totalDeduzidoRow)}
                                                       </td>
                                                       <td className="px-3.5 py-2.5 align-middle text-right tabular-nums whitespace-nowrap">
                                                         <span className="inline-block px-2.5 py-0.5 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 font-black text-xs">
@@ -5414,9 +5455,11 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
                                               </div>
                                               <div className="flex items-center gap-3">
                                                 <div className="flex items-center gap-2">
-                                                  <span className="text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase">Total:</span>
+                                                  <span className="text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase">
+                                                    {c.vinculo_tipo === 'CLT' && includeThirdPartyAndFgts ? 'Custo Empresa:' : 'Total:'}
+                                                  </span>
                                                   <span className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                                                    {formatCurrency(calculateRowFinancials(c, c.vinculo_tipo === 'CLT').realTotal)}
+                                                    {formatCurrency(resolveCltCostTotal(calculateRowFinancials(c, c.vinculo_tipo === 'CLT'), includeThirdPartyAndFgts))}
                                                   </span>
                                                 </div>
                                                 {onOpenCompetenciasList ? (
@@ -5536,44 +5579,93 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
                                                   ) : null)}
                                                 </div>
 
-                                                {/* Coluna de Descontos */}
-                                                <div className="space-y-1 bg-red-50/10 dark:bg-red-950/5 p-2 rounded-lg border border-red-100/20 text-left">
-                                                  <span className="text-[9px] font-black text-red-700 dark:text-red-400 uppercase tracking-wider block border-b border-red-100/20 pb-0.5 mb-1.5 font-sans">Descontos / Retenções</span>
-                                                  
-                                                  {!!c.valor_faltas && (
-                                                    <div className="flex justify-between items-center py-0.5">
-                                                      <span className="text-slate-500 font-semibold">Faltas {c.dias_faltas ? `(${c.dias_faltas.toFixed(1)}d)` : ''}:</span>
-                                                      <span className="text-red-650 dark:text-red-405 font-extrabold tabular-nums">-{formatCurrency(c.valor_faltas)}</span>
+                                                {/* Coluna de Descontos (2 Blocos Contábeis) */}
+                                                {(() => {
+                                                  const discFin = calculateRowFinancials(c, true);
+                                                  return (
+                                                    <div className="space-y-1.5 bg-red-50/10 dark:bg-red-950/5 p-2 rounded-lg border border-red-100/20 text-left">
+                                                      <span className="text-[9px] font-black text-red-700 dark:text-red-400 uppercase tracking-wider block border-b border-red-100/20 pb-0.5 font-sans">Descontos & Encargos (2 Blocos)</span>
+
+                                                      {/* Bloco 1: Retidos para Terceiros + FGTS */}
+                                                      <div className="p-1.5 rounded bg-sky-50/60 dark:bg-sky-950/20 border border-sky-200/60 dark:border-sky-800/40 space-y-0.5">
+                                                        <div className="flex justify-between items-center text-[9px] font-black text-sky-800 dark:text-sky-300 uppercase">
+                                                          <span>Bloco 1 · Terceiros + FGTS</span>
+                                                          <span className="tabular-nums">{formatCurrency(discFin.retidosTerceirosComFgts)}</span>
+                                                        </div>
+                                                        {discFin.inss > 0 && (
+                                                          <div className="flex justify-between items-center text-[10px]">
+                                                            <span className="text-slate-500">INSS Retido:</span>
+                                                            <span className="text-sky-700 dark:text-sky-300 font-bold tabular-nums">-{formatCurrency(discFin.inss)}</span>
+                                                          </div>
+                                                        )}
+                                                        {discFin.irrf > 0 && (
+                                                          <div className="flex justify-between items-center text-[10px]">
+                                                            <span className="text-slate-500">IRRF Retido:</span>
+                                                            <span className="text-sky-700 dark:text-sky-300 font-bold tabular-nums">-{formatCurrency(discFin.irrf)}</span>
+                                                          </div>
+                                                        )}
+                                                        {discFin.consig > 0 && (
+                                                          <div className="flex justify-between items-center text-[10px]">
+                                                            <span className="text-slate-500">Emprést. / Consignado:</span>
+                                                            <span className="text-sky-700 dark:text-sky-300 font-bold tabular-nums">-{formatCurrency(discFin.consig)}</span>
+                                                          </div>
+                                                        )}
+                                                        {discFin.pensao > 0 && (
+                                                          <div className="flex justify-between items-center text-[10px]">
+                                                            <span className="text-slate-500">Pensão / Outros Rep.:</span>
+                                                            <span className="text-sky-700 dark:text-sky-300 font-bold tabular-nums">-{formatCurrency(discFin.pensao)}</span>
+                                                          </div>
+                                                        )}
+                                                        {discFin.fgts > 0 && (
+                                                          <div className="flex justify-between items-center text-[10px]">
+                                                            <span className="text-slate-500">FGTS (Encargo 8%):</span>
+                                                            <span className="text-sky-700 dark:text-sky-300 font-bold tabular-nums">+{formatCurrency(discFin.fgts)}</span>
+                                                          </div>
+                                                        )}
+                                                      </div>
+
+                                                      {/* Bloco 2: Descontos reais que abatem custo da empresa */}
+                                                      <div className="p-1.5 rounded bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200/70 dark:border-rose-800/40 space-y-0.5">
+                                                        <div className="flex justify-between items-center text-[9px] font-black text-rose-800 dark:text-rose-300 uppercase">
+                                                          <span>Bloco 2 · Abatimentos Custo</span>
+                                                          <span className="tabular-nums">-{formatCurrency(discFin.descontosAbatimentoCusto)}</span>
+                                                        </div>
+                                                        {discFin.descVt > 0 && (
+                                                          <div className="flex justify-between items-center text-[10px]">
+                                                            <span className="text-slate-500">Desc. VT (6%):</span>
+                                                            <span className="text-rose-600 dark:text-rose-400 font-bold tabular-nums">-{formatCurrency(discFin.descVt)}</span>
+                                                          </div>
+                                                        )}
+                                                        {discFin.faltas > 0 && (
+                                                          <div className="flex justify-between items-center text-[10px]">
+                                                            <span className="text-slate-500">Faltas {c.dias_faltas ? `(${c.dias_faltas.toFixed(1)}d)` : ''}:</span>
+                                                            <span className="text-rose-600 dark:text-rose-400 font-bold tabular-nums">-{formatCurrency(discFin.faltas)}</span>
+                                                          </div>
+                                                        )}
+                                                        {discFin.descBeneficiosFolha > 0 && (
+                                                          <div className="flex justify-between items-center text-[10px]">
+                                                            <span className="text-slate-500">Desc. VR / VA Folha:</span>
+                                                            <span className="text-rose-600 dark:text-rose-400 font-bold tabular-nums">-{formatCurrency(discFin.descBeneficiosFolha)}</span>
+                                                          </div>
+                                                        )}
+                                                      </div>
+
+                                                      {c.verbas_adicionais && Object.entries(c.verbas_adicionais).map(([name, val]) => val < 0 ? (
+                                                        <div key={name} className="flex justify-between items-center py-0.5 border-t border-dashed border-slate-200/50 text-[10px]">
+                                                          <span className="text-rose-600 dark:text-rose-400 font-semibold">{name}:</span>
+                                                          <span className="text-rose-600 dark:text-rose-400 font-extrabold tabular-nums">-{formatCurrency(Math.abs(val))}</span>
+                                                        </div>
+                                                      ) : null)}
+
+                                                      {!!c.banco_horas && (
+                                                        <div className="flex justify-between items-center py-0.5 border-t border-dashed border-slate-200/50 mt-1 pt-1 text-[10px]">
+                                                          <span className="text-sky-600 dark:text-sky-400 font-semibold">Banco de Horas:</span>
+                                                          <span className="text-sky-600 dark:text-sky-400 font-extrabold tabular-nums">{c.banco_horas > 0 ? `+` : ''}{c.banco_horas}h</span>
+                                                        </div>
+                                                      )}
                                                     </div>
-                                                  )}
-                                                  {!!c.valor_consignado && (
-                                                    <div className="flex justify-between items-center py-0.5">
-                                                      <span className="text-slate-500 font-semibold">Consignados / Emprést.:</span>
-                                                      <span className="text-red-655 dark:text-red-405 font-extrabold tabular-nums">-{formatCurrency(c.valor_consignado)}</span>
-                                                    </div>
-                                                  )}
-                                                  {!!((c.valor_descontos || 0) - (c.valor_faltas || 0) - (c.valor_consignado || 0)) && (
-                                                    <div className="flex justify-between items-center py-0.5">
-                                                      <span className="text-slate-500 font-semibold">INSS, IRRF & Outros:</span>
-                                                      <span className="text-red-650 dark:text-red-405 font-extrabold tabular-nums">
-                                                        -{formatCurrency((c.valor_descontos || 0) - (c.valor_faltas || 0) - (c.valor_consignado || 0))}
-                                                      </span>
-                                                    </div>
-                                                  )}
-                                                  {c.verbas_adicionais && Object.entries(c.verbas_adicionais).map(([name, val]) => val < 0 ? (
-                                                    <div key={name} className="flex justify-between items-center py-0.5 border-t border-dashed border-slate-200/50">
-                                                      <span className="text-red-650 dark:text-red-450 font-semibold">{name}:</span>
-                                                      <span className="text-red-650 dark:text-red-450 font-extrabold tabular-nums">-{formatCurrency(Math.abs(val))}</span>
-                                                    </div>
-                                                  ) : null)}
-                                                  
-                                                  {!!c.banco_horas && (
-                                                    <div className="flex justify-between items-center py-0.5 border-t border-dashed border-slate-200/50 mt-1.5 pt-1">
-                                                      <span className="text-sky-600 dark:text-sky-400 font-semibold">Banco de Horas:</span>
-                                                      <span className="text-sky-650 dark:text-sky-400 font-extrabold tabular-nums">{c.banco_horas > 0 ? `+` : ''}{c.banco_horas}h</span>
-                                                    </div>
-                                                  )}
-                                                </div>
+                                                  );
+                                                })()}
                                               </div>
                                             ) : (
                                               <div className="flex flex-wrap gap-x-4 gap-y-2 pt-1.5 border-t border-slate-100/50 dark:border-slate-800/50 text-[10px]">
@@ -5641,7 +5733,7 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
                                   .sort((a, b) => a.competencia.localeCompare(b.competencia))
                                   .map(c => {
                                     const isCLT = c.vinculo_tipo === 'CLT';
-                                    const realCost = calculateRowFinancials(c, isCLT).realTotal;
+                                    const realCost = resolveCltCostTotal(calculateRowFinancials(c, isCLT), includeThirdPartyAndFgts);
                                     const compParts = c.competencia.split('-');
                                     const monthsShort = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
                                     const mName = monthsShort[parseInt(compParts[1] || '1', 10) - 1];

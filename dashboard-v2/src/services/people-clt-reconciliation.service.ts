@@ -590,6 +590,8 @@ export function updateCellDecision(
     decision?: CellResolutionDecision;
     selectedCandidateId?: string;
     auditorNote?: string;
+    overrideAmount?: number;
+    overridePayrollPatch?: Partial<CltPayrollPayload>;
   }
 ): ReconciliationRow {
   const cell = row.cells[category];
@@ -598,6 +600,7 @@ export function updateCellDecision(
   let nextProposed = cell.proposedValue;
   let nextSources = cell.sources;
   let nextCandidateId = cell.selectedCandidateId;
+  let nextPayrollPayload = cell.payrollPayload ? { ...cell.payrollPayload } : undefined;
 
   if (updates.selectedCandidateId && updates.selectedCandidateId !== cell.selectedCandidateId) {
     const foundCand = cell.candidateOptions.find((c) => c.id === updates.selectedCandidateId);
@@ -605,6 +608,38 @@ export function updateCellDecision(
       nextCandidateId = foundCand.id;
       nextProposed = round2(foundCand.amount);
       nextSources = foundCand.sources;
+    }
+  }
+
+  if (updates.overridePayrollPatch && nextPayrollPayload) {
+    nextPayrollPayload = {
+      ...nextPayrollPayload,
+      ...updates.overridePayrollPatch,
+    };
+    const nextRetidos = round2(
+      (nextPayrollPayload.inss_empregado || 0) +
+        (nextPayrollPayload.irrf_empregado || 0) +
+        (nextPayrollPayload.valor_consignado || 0) +
+        (nextPayrollPayload.valor_pensao_alimenticia || 0)
+    );
+    const nextAbatimentos = round2(
+      (nextPayrollPayload.desconto_vt_6 || 0) +
+        (nextPayrollPayload.valor_faltas || 0) +
+        (nextPayrollPayload.desconto_beneficios_folha || 0)
+    );
+    nextPayrollPayload.retidos_terceiros_total = nextRetidos;
+    nextPayrollPayload.retidos_terceiros_com_fgts = round2(nextRetidos + (nextPayrollPayload.valor_fgts || 0));
+    nextPayrollPayload.descontos_abatimento_custo = nextAbatimentos;
+    nextProposed = round2(nextPayrollPayload.valor_holerite || nextProposed);
+  }
+
+  if (updates.overrideAmount !== undefined) {
+    nextProposed = round2(Math.max(0, updates.overrideAmount));
+    if (category === 'FOLHA' && nextPayrollPayload) {
+      nextPayrollPayload.valor_holerite = nextProposed;
+      nextPayrollPayload.valor_folha_liquido = round2(
+        Math.max(0, nextProposed - (nextPayrollPayload.valor_descontos || 0))
+      );
     }
   }
 
@@ -627,6 +662,7 @@ export function updateCellDecision(
           cell.currentValue > 0.01
             ? round2(((nextProposed - cell.currentValue) / cell.currentValue) * 100)
             : null,
+        payrollPayload: nextPayrollPayload,
         auditorNote: updates.auditorNote !== undefined ? updates.auditorNote : cell.auditorNote,
       },
     },
@@ -933,6 +969,10 @@ export function buildNonDestructiveCommitAndDivergences(
           merged.valor_pensao_alimenticia = baseAdd(merged.valor_pensao_alimenticia, p.valor_pensao_alimenticia);
           merged.valor_fgts = baseAdd(merged.valor_fgts, p.valor_fgts);
           baseAdicionais.desconto_vt = baseAdd(Number(baseAdicionais.desconto_vt || 0), p.desconto_vt_6);
+          baseAdicionais.desconto_beneficios_folha = baseAdd(
+            Number(baseAdicionais.desconto_beneficios_folha || 0),
+            p.desconto_beneficios_folha || 0
+          );
           baseAdicionais.desconto_adiantamento = merged.valor_adiantamento;
         }
       }

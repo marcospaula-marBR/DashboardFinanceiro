@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  Edit3,
   FileCheck2,
   FileText,
   GitCompare,
@@ -19,6 +20,7 @@ import {
   Plus,
   Printer,
   RefreshCw,
+  Save,
   Search,
   ShieldCheck,
   Table,
@@ -30,6 +32,7 @@ import type {
   CltAuditCategory,
   CltBatchWarning,
   CltParsedFileResult,
+  CltPayrollPayload,
 } from "@/services/people-clt-batch-parser.service";
 import {
   ALL_AUDIT_CATEGORIES,
@@ -61,7 +64,7 @@ import {
   CltGapType,
   generateCoverageGapsCsv,
 } from "@/services/people-clt-coverage-audit.service";
-import { PeopleHRService } from "@/services/people-hr.service";
+import { calculateRowFinancials, PeopleHRService } from "@/services/people-hr.service";
 import { formatCurrency } from "@/services/loans.service";
 import type { Employee, MonthlyCost } from "@/types/loans";
 
@@ -110,12 +113,53 @@ export function CltBatchReconciliationModal({
   const [actionToast, setActionToast] = useState<string | null>(null);
   const [hideResolvedConflicts, setHideResolvedConflicts] = useState(false);
 
-  // Aba 3: Cobertura & Lacunas CLT
+  // Edição inline rápida na Mesa de Auditoria
+  const [editingCellKey, setEditingCellKey] = useState<string | null>(null);
+  const [editCellAmount, setEditCellAmount] = useState<string>("");
+  const [editPayrollDraft, setEditPayrollDraft] = useState<{
+    inss: string;
+    irrf: string;
+    consig: string;
+    pensao: string;
+    fgts: string;
+    descVt6: string;
+    faltas: string;
+    descBenef: string;
+    adiant: string;
+  } | null>(null);
+
+  // Aba 3: Cobertura & Lacunas CLT + Lançamento Rápido em Lacunas
   const [coverageCosts, setCoverageCosts] = useState<MonthlyCost[]>(propMonthlyCosts || []);
   const [isLoadingCoverage, setIsLoadingCoverage] = useState(false);
   const [covSearch, setCovSearch] = useState("");
   const [covEmpresa, setCovEmpresa] = useState<string>("ALL");
   const [covGapFilter, setCovGapFilter] = useState<"ALL" | "WITH_GAPS" | CltGapType>("WITH_GAPS");
+  const [quickGapTarget, setQuickGapTarget] = useState<{
+    employeeId: string;
+    employeeName: string;
+    empresa: string;
+    competencia: string;
+    existingCostId?: string;
+  } | null>(null);
+  const [quickGapDraft, setQuickGapDraft] = useState({
+    valor_holerite: 0,
+    valor_adiantamento: 0,
+    inss_empregado: 0,
+    irrf_empregado: 0,
+    valor_consignado: 0,
+    valor_pensao_alimenticia: 0,
+    valor_fgts: 0,
+    desconto_vt: 0,
+    valor_faltas: 0,
+    desconto_beneficios_folha: 0,
+    valor_vt: 0,
+    valor_vr: 0,
+    valor_cesta: 0,
+    valor_nivel: 0,
+    valor_bonus: 0,
+    ajuda_custo_extra: 0,
+  });
+  const [isSavingQuickGap, setIsSavingQuickGap] = useState(false);
 
   // Filtros de Auditoria
   const [searchQuery, setSearchQuery] = useState("");
@@ -413,7 +457,13 @@ export function CltBatchReconciliationModal({
   const handleRowCellUpdate = (
     rowId: string,
     category: CltAuditCategory,
-    updates: { decision?: CellResolutionDecision; selectedCandidateId?: string; auditorNote?: string }
+    updates: {
+      decision?: CellResolutionDecision;
+      selectedCandidateId?: string;
+      auditorNote?: string;
+      overrideAmount?: number;
+      overridePayrollPatch?: Partial<CltPayrollPayload>;
+    }
   ) => {
     let feedbackMsg = "";
     setRows((prev) =>
@@ -421,13 +471,13 @@ export function CltBatchReconciliationModal({
         if (r.rowId !== rowId) return r;
         const nextRow = updateCellDecision(r, category, updates);
         const updatedCell = nextRow.cells[category];
-        if (updates.decision && updatedCell) {
+        if ((updates.decision || updates.overrideAmount !== undefined) && updatedCell) {
           const verb =
-            updates.decision === "USE_NEW"
+            updatedCell.decision === "USE_NEW"
               ? `Usar Novo (${formatCurrency(updatedCell.effectiveNewValue)} pronto p/ homologar)`
-              : updates.decision === "ADD_COMPLEMENT"
+              : updatedCell.decision === "ADD_COMPLEMENT"
                 ? `Somar (${formatCurrency(updatedCell.effectiveNewValue)} pronto p/ homologar)`
-                : updates.decision === "KEEP_CURRENT"
+                : updatedCell.decision === "KEEP_CURRENT"
                   ? "Manter Atual (registrará divergência)"
                   : "Pendência (irá p/ relatório de tratativas)";
           feedbackMsg = `${r.matchedEmployeeName} • ${updatedCell.categoryLabel} → ${verb}`;
@@ -436,6 +486,228 @@ export function CltBatchReconciliationModal({
       })
     );
     if (feedbackMsg) setActionToast(feedbackMsg);
+  };
+
+  const openInlineCellEditor = (rowId: string, cell: ReconciliationCell) => {
+    setEditingCellKey(`${rowId}__${cell.category}`);
+    setEditCellAmount(String(cell.proposedValue || 0));
+    if (cell.category === "FOLHA" && cell.payrollPayload) {
+      const p = cell.payrollPayload;
+      setEditPayrollDraft({
+        inss: String(p.inss_empregado || 0),
+        irrf: String(p.irrf_empregado || 0),
+        consig: String(p.valor_consignado || 0),
+        pensao: String(p.valor_pensao_alimenticia || 0),
+        fgts: String(p.valor_fgts || 0),
+        descVt6: String(p.desconto_vt_6 || 0),
+        faltas: String(p.valor_faltas || 0),
+        descBenef: String(p.desconto_beneficios_folha || 0),
+        adiant: String(p.valor_adiantamento || 0),
+      });
+    } else {
+      setEditPayrollDraft(null);
+    }
+  };
+
+  const applyInlineCellEdit = (rowId: string, cell: ReconciliationCell) => {
+    const parsedAmt = Math.max(0, parseFloat(editCellAmount.replace(",", ".")) || 0);
+    let payrollPatch: Partial<CltPayrollPayload> | undefined;
+    if (cell.category === "FOLHA" && editPayrollDraft) {
+      const n = (s: string) => Math.max(0, parseFloat(String(s).replace(",", ".")) || 0);
+      const inss = n(editPayrollDraft.inss);
+      const irrf = n(editPayrollDraft.irrf);
+      const consig = n(editPayrollDraft.consig);
+      const pensao = n(editPayrollDraft.pensao);
+      const fgts = n(editPayrollDraft.fgts);
+      const descVt6 = n(editPayrollDraft.descVt6);
+      const faltas = n(editPayrollDraft.faltas);
+      const descBenef = n(editPayrollDraft.descBenef);
+      const adiant = n(editPayrollDraft.adiant);
+      const totalDesc = Math.round((inss + irrf + consig + pensao + descVt6 + faltas + descBenef + adiant) * 100) / 100;
+      payrollPatch = {
+        valor_holerite: parsedAmt,
+        inss_empregado: inss,
+        irrf_empregado: irrf,
+        valor_consignado: consig,
+        valor_pensao_alimenticia: pensao,
+        valor_fgts: fgts,
+        desconto_vt_6: descVt6,
+        valor_faltas: faltas,
+        desconto_beneficios_folha: descBenef,
+        valor_adiantamento: adiant,
+        valor_descontos: totalDesc,
+        valor_folha_liquido: Math.max(0, Math.round((parsedAmt - totalDesc) * 100) / 100),
+      };
+    }
+
+    handleRowCellUpdate(rowId, cell.category, {
+      overrideAmount: parsedAmt,
+      overridePayrollPatch: payrollPatch,
+      decision: "USE_NEW",
+    });
+    setEditingCellKey(null);
+    setEditPayrollDraft(null);
+  };
+
+  const openQuickGapEditor = (
+    employeeId: string,
+    employeeName: string,
+    empresa: string,
+    competencia: string
+  ) => {
+    const normComp = competencia.slice(0, 7);
+    const existing = coverageCosts.find(
+      (c) => c.employee_id === employeeId && String(c.competencia || "").slice(0, 7) === normComp
+    );
+    const ad = (existing?.verbas_adicionais as Record<string, unknown> | undefined) || {};
+    const vNivel = Number(ad.valor_nivel !== undefined ? ad.valor_nivel : existing?.valor_ajuda_custo || 0);
+    const vAjudaExtra = Number(ad.ajuda_custo_extra || 0);
+
+    setQuickGapTarget({
+      employeeId,
+      employeeName,
+      empresa,
+      competencia: `${normComp}-01`,
+      existingCostId: existing?.id,
+    });
+    setQuickGapDraft({
+      valor_holerite: Number(existing?.valor_holerite || existing?.valor_fixo || 0),
+      valor_adiantamento: Number(existing?.valor_adiantamento || 0),
+      inss_empregado: Number(existing?.inss_empregado || ad.inss_empregado || 0),
+      irrf_empregado: Number(existing?.irrf_empregado || ad.irrf_empregado || 0),
+      valor_consignado: Number(existing?.valor_consignado || ad.valor_consignado || 0),
+      valor_pensao_alimenticia: Number(existing?.valor_pensao_alimenticia || ad.valor_pensao_alimenticia || 0),
+      valor_fgts: Number(existing?.valor_fgts || ad.valor_fgts || 0),
+      desconto_vt: Number(ad.desconto_vt || 0),
+      valor_faltas: Number(existing?.valor_faltas || ad.valor_faltas || 0),
+      desconto_beneficios_folha: Number(ad.desconto_beneficios_folha || 0),
+      valor_vt: Number(existing?.valor_vt || 0),
+      valor_vr: Number(existing?.valor_vr || 0),
+      valor_cesta: Number(existing?.valor_cesta || 0),
+      valor_nivel: vNivel,
+      valor_bonus: Number(existing?.valor_bonus || 0),
+      ajuda_custo_extra: vAjudaExtra,
+    });
+  };
+
+  const quickGapPreview = useMemo(() => {
+    const d = quickGapDraft;
+    const totalDescontos =
+      d.inss_empregado +
+      d.irrf_empregado +
+      d.valor_consignado +
+      d.valor_pensao_alimenticia +
+      d.desconto_vt +
+      d.valor_faltas +
+      d.desconto_beneficios_folha +
+      d.valor_adiantamento;
+    return calculateRowFinancials(
+      {
+        valor_fixo: d.valor_holerite,
+        valor_holerite: d.valor_holerite,
+        valor_adiantamento: d.valor_adiantamento,
+        inss_empregado: d.inss_empregado,
+        irrf_empregado: d.irrf_empregado,
+        valor_consignado: d.valor_consignado,
+        valor_pensao_alimenticia: d.valor_pensao_alimenticia,
+        valor_fgts: d.valor_fgts,
+        valor_faltas: d.valor_faltas,
+        valor_descontos: Math.round(totalDescontos * 100) / 100,
+        valor_vt: d.valor_vt,
+        valor_vr: d.valor_vr,
+        valor_cesta: d.valor_cesta,
+        valor_bonus: d.valor_bonus,
+        valor_ajuda_custo: Math.round((d.valor_nivel + d.ajuda_custo_extra) * 100) / 100,
+        verbas_adicionais: {
+          desconto_vt: d.desconto_vt,
+          desconto_beneficios_folha: d.desconto_beneficios_folha,
+          desconto_adiantamento: d.valor_adiantamento,
+        },
+      },
+      true
+    );
+  }, [quickGapDraft]);
+
+  const handleSaveQuickGap = async () => {
+    if (!quickGapTarget) return;
+    setIsSavingQuickGap(true);
+    try {
+      const d = quickGapDraft;
+      const totalDescontos =
+        Math.round(
+          (d.inss_empregado +
+            d.irrf_empregado +
+            d.valor_consignado +
+            d.valor_pensao_alimenticia +
+            d.desconto_vt +
+            d.valor_faltas +
+            d.desconto_beneficios_folha +
+            d.valor_adiantamento) *
+            100
+        ) / 100;
+
+      const saved = await PeopleHRService.upsertMonthlyCost({
+        employee_id: quickGapTarget.employeeId,
+        competencia: quickGapTarget.competencia,
+        vinculo_tipo: "CLT",
+        valor_fixo: d.valor_holerite,
+        valor_holerite: d.valor_holerite,
+        valor_adiantamento: d.valor_adiantamento,
+        inss_empregado: d.inss_empregado,
+        irrf_empregado: d.irrf_empregado,
+        valor_consignado: d.valor_consignado,
+        valor_pensao_alimenticia: d.valor_pensao_alimenticia,
+        valor_fgts: d.valor_fgts,
+        valor_faltas: d.valor_faltas,
+        valor_descontos: totalDescontos,
+        valor_vt: d.valor_vt,
+        valor_vr: d.valor_vr,
+        valor_cesta: d.valor_cesta,
+        valor_bonus: d.valor_bonus,
+        valor_incentivos: 0,
+        valor_ajuda_custo: Math.round((d.valor_nivel + d.ajuda_custo_extra) * 100) / 100,
+        valor_liquido: quickGapPreview.realTotal,
+        origem: "manual",
+        observacao: `Lançamento rápido via Auditoria de Cobertura (${formatCompShort(quickGapTarget.competencia)})`,
+        verbas_adicionais: {
+          valor_nivel: d.valor_nivel,
+          ajuda_custo_extra: d.ajuda_custo_extra,
+          desconto_vt: d.desconto_vt,
+          desconto_beneficios_folha: d.desconto_beneficios_folha,
+          desconto_adiantamento: d.valor_adiantamento,
+          inss_empregado: d.inss_empregado,
+          irrf_empregado: d.irrf_empregado,
+          valor_consignado: d.valor_consignado,
+          valor_pensao_alimenticia: d.valor_pensao_alimenticia,
+          valor_fgts: d.valor_fgts,
+          valor_faltas: d.valor_faltas,
+        },
+      });
+
+      setCoverageCosts((prev) => {
+        const idx = prev.findIndex(
+          (c) =>
+            c.employee_id === quickGapTarget.employeeId &&
+            String(c.competencia || "").slice(0, 7) === quickGapTarget.competencia.slice(0, 7)
+        );
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = saved;
+          return next;
+        }
+        return [saved, ...prev];
+      });
+
+      setActionToast(
+        `Lançamento salvo: ${quickGapTarget.employeeName} (${formatCompShort(quickGapTarget.competencia)}) — Com Repasses+FGTS: ${formatCurrency(quickGapPreview.custoEmpresaTotal)}`
+      );
+      setQuickGapTarget(null);
+      onSuccess();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Erro ao salvar lançamento rápido CLT.");
+    } finally {
+      setIsSavingQuickGap(false);
+    }
   };
 
   const handleRelinkRow = (rowId: string, employeeId: string) => {
@@ -1219,23 +1491,41 @@ export function CltBatchReconciliationModal({
                                           {cell.categoryLabel}
                                           {cell.nivelLabel ? ` (${cell.nivelLabel})` : ""}
                                         </span>
-                                        <span
-                                          className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
-                                            isConflict && isApprovedNew
-                                              ? "bg-emerald-600 text-white"
-                                              : isConflict && isApprovedSum
-                                                ? "bg-sky-600 text-white"
-                                                : isKeptCurrent
-                                                  ? "bg-slate-700 text-white"
-                                                  : isConflict
-                                                    ? "bg-amber-200/80 text-amber-900"
-                                                    : isNew
-                                                      ? "bg-emerald-200/80 text-emerald-900"
-                                                      : "bg-slate-200 text-slate-700"
-                                          }`}
-                                        >
-                                          {badgeText}
-                                        </span>
+                                        <div className="flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              if (editingCellKey === `${row.rowId}__${cell.category}`) {
+                                                setEditingCellKey(null);
+                                              } else {
+                                                openInlineCellEditor(row.rowId, cell);
+                                              }
+                                            }}
+                                            className="min-h-[26px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-700 flex items-center gap-1 cursor-pointer"
+                                            title="Ajustar valor antes de homologar"
+                                          >
+                                            <Edit3 size={10} />
+                                            <span>Editar</span>
+                                          </button>
+                                          <span
+                                            className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                                              isConflict && isApprovedNew
+                                                ? "bg-emerald-600 text-white"
+                                                : isConflict && isApprovedSum
+                                                  ? "bg-sky-600 text-white"
+                                                  : isKeptCurrent
+                                                    ? "bg-slate-700 text-white"
+                                                    : isConflict
+                                                      ? "bg-amber-200/80 text-amber-900"
+                                                      : isNew
+                                                        ? "bg-emerald-200/80 text-emerald-900"
+                                                        : "bg-slate-200 text-slate-700"
+                                            }`}
+                                          >
+                                            {badgeText}
+                                          </span>
+                                        </div>
                                       </div>
 
                                       {/* Comparação Atual x Relatório x Delta */}
@@ -1300,6 +1590,116 @@ export function CltBatchReconciliationModal({
                                           .map((s) => `${s.fileName} p.${s.pageNumber} (${formatCurrency(s.amount)})`)
                                           .join(" + ")}
                                       </div>
+
+                                      {/* Quadro Contábil de 2 Blocos para Folha Mensal (Proventos) */}
+                                      {cell.category === "FOLHA" && cell.payrollPayload && (() => {
+                                        const p = cell.payrollPayload;
+                                        const bl1 = p.retidos_terceiros_com_fgts ?? ((p.inss_empregado || 0) + (p.irrf_empregado || 0) + (p.valor_consignado || 0) + (p.valor_pensao_alimenticia || 0) + (p.valor_fgts || 0));
+                                        const bl2 = p.descontos_abatimento_custo ?? ((p.desconto_vt_6 || 0) + (p.valor_faltas || 0) + (p.desconto_beneficios_folha || 0));
+                                        const folhaComRepassesFgts = Math.max(0, (p.valor_holerite || 0) - bl2) + (p.valor_fgts || 0);
+                                        const folhaSemRepasses = (p.valor_folha_liquido || 0) + (p.valor_adiantamento || 0);
+
+                                        return (
+                                          <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2 space-y-1.5 text-[10px]">
+                                            <div className="flex items-center justify-between font-bold text-slate-800 dark:text-slate-100 border-b border-slate-100 dark:border-slate-800 pb-1">
+                                              <span>Proventos (Folha Mensal):</span>
+                                              <span className="tabular-nums">{formatCurrency(p.valor_holerite)}</span>
+                                            </div>
+                                            <div className="grid grid-cols-1 gap-1">
+                                              <div className="p-1.5 rounded bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-800">
+                                                <div className="flex justify-between font-black text-sky-900 dark:text-sky-200">
+                                                  <span>Bloco 1 — Retidos Terceiros + FGTS</span>
+                                                  <span className="tabular-nums">{formatCurrency(bl1)}</span>
+                                                </div>
+                                                <div className="text-[9px] text-sky-800/80 dark:text-sky-300/80 flex flex-wrap gap-x-2">
+                                                  <span>INSS {formatCurrency(p.inss_empregado)}</span>
+                                                  {p.irrf_empregado > 0 && <span>IRRF {formatCurrency(p.irrf_empregado)}</span>}
+                                                  {p.valor_consignado > 0 && <span>Empr./Consig. {formatCurrency(p.valor_consignado)}</span>}
+                                                  {p.valor_pensao_alimenticia > 0 && <span>Pensão {formatCurrency(p.valor_pensao_alimenticia)}</span>}
+                                                  <span>FGTS {formatCurrency(p.valor_fgts)}</span>
+                                                </div>
+                                              </div>
+                                              <div className="p-1.5 rounded bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200/70 dark:border-rose-800">
+                                                <div className="flex justify-between font-black text-rose-900 dark:text-rose-200">
+                                                  <span>Bloco 2 — Abatimentos Reais de Custo</span>
+                                                  <span className="tabular-nums">-{formatCurrency(bl2)}</span>
+                                                </div>
+                                                <div className="text-[9px] text-rose-800/80 dark:text-rose-300/80 flex flex-wrap gap-x-2">
+                                                  <span>VT 6% {formatCurrency(p.desconto_vt_6)}</span>
+                                                  {p.valor_faltas > 0 && <span>Faltas {formatCurrency(p.valor_faltas)}</span>}
+                                                  {(p.desconto_beneficios_folha || 0) > 0 && <span>Desc. Benef. {formatCurrency(p.desconto_beneficios_folha)}</span>}
+                                                </div>
+                                              </div>
+                                            </div>
+                                            <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5 text-[9px] font-bold text-slate-600 dark:text-slate-300">
+                                              <span>Custo Folha c/ Repasses+FGTS: <strong className="text-emerald-700 dark:text-emerald-400">{formatCurrency(folhaComRepassesFgts)}</strong></span>
+                                              <span>s/ Repasses: <strong>{formatCurrency(folhaSemRepasses)}</strong></span>
+                                            </div>
+                                          </div>
+                                        );
+                                      })()}
+
+                                      {/* Editor Inline de Revisão Rápida */}
+                                      {editingCellKey === `${row.rowId}__${cell.category}` && (
+                                        <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border-2 border-emerald-400 space-y-2 text-[10px]">
+                                          <div>
+                                            <label className="font-bold text-slate-600 dark:text-slate-300 block mb-0.5">
+                                              {cell.category === "FOLHA" ? "Proventos (Folha Mensal) R$" : `Novo valor (${cell.categoryLabel}) R$`}
+                                            </label>
+                                            <input
+                                              type="number"
+                                              step="0.01"
+                                              value={editCellAmount}
+                                              onChange={(e) => setEditCellAmount(e.target.value)}
+                                              className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-black text-slate-900 dark:text-white"
+                                            />
+                                          </div>
+                                          {editPayrollDraft && (
+                                            <div className="grid grid-cols-3 gap-1.5">
+                                              <div>
+                                                <label className="text-[9px] font-bold text-sky-700 block">INSS</label>
+                                                <input type="number" step="0.01" value={editPayrollDraft.inss} onChange={(e) => setEditPayrollDraft({ ...editPayrollDraft, inss: e.target.value })} className="w-full px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-bold" />
+                                              </div>
+                                              <div>
+                                                <label className="text-[9px] font-bold text-sky-700 block">Empr./Consig.</label>
+                                                <input type="number" step="0.01" value={editPayrollDraft.consig} onChange={(e) => setEditPayrollDraft({ ...editPayrollDraft, consig: e.target.value })} className="w-full px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-bold" />
+                                              </div>
+                                              <div>
+                                                <label className="text-[9px] font-bold text-sky-700 block">FGTS</label>
+                                                <input type="number" step="0.01" value={editPayrollDraft.fgts} onChange={(e) => setEditPayrollDraft({ ...editPayrollDraft, fgts: e.target.value })} className="w-full px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-bold" />
+                                              </div>
+                                              <div>
+                                                <label className="text-[9px] font-bold text-rose-700 block">VT 6%</label>
+                                                <input type="number" step="0.01" value={editPayrollDraft.descVt6} onChange={(e) => setEditPayrollDraft({ ...editPayrollDraft, descVt6: e.target.value })} className="w-full px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-bold" />
+                                              </div>
+                                              <div>
+                                                <label className="text-[9px] font-bold text-rose-700 block">Faltas</label>
+                                                <input type="number" step="0.01" value={editPayrollDraft.faltas} onChange={(e) => setEditPayrollDraft({ ...editPayrollDraft, faltas: e.target.value })} className="w-full px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-bold" />
+                                              </div>
+                                              <div>
+                                                <label className="text-[9px] font-bold text-slate-600 block">Adiant.</label>
+                                                <input type="number" step="0.01" value={editPayrollDraft.adiant} onChange={(e) => setEditPayrollDraft({ ...editPayrollDraft, adiant: e.target.value })} className="w-full px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-bold" />
+                                              </div>
+                                            </div>
+                                          )}
+                                          <div className="flex justify-end gap-1.5 pt-1">
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditingCellKey(null)}
+                                              className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 text-[10px] font-bold text-slate-600 cursor-pointer"
+                                            >
+                                              Cancelar
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => applyInlineCellEdit(row.rowId, cell)}
+                                              className="min-h-[32px] px-3 rounded-lg bg-emerald-600 text-white text-[10px] font-black cursor-pointer"
+                                            >
+                                              Aplicar Ajuste
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
 
                                       {/* Decisão explícita campo-a-campo */}
                                       {cell.status !== "MATCHED" && (
@@ -1788,9 +2188,11 @@ export function CltBatchReconciliationModal({
                             if (!cell) return null;
                             const hasGap = cell.gaps.length > 0;
                             return (
-                              <div
+                              <button
+                                type="button"
                                 key={comp}
-                                className={`p-2 rounded-xl border text-[10px] ${
+                                onClick={() => openQuickGapEditor(r.employeeId, r.employeeName, r.empresa, comp)}
+                                className={`p-2 rounded-xl border text-[10px] text-left cursor-pointer transition-all hover:ring-2 hover:ring-emerald-400 ${
                                   hasGap
                                     ? "bg-amber-50/70 border-amber-200 text-amber-900"
                                     : cell.hasFolha
@@ -1798,15 +2200,18 @@ export function CltBatchReconciliationModal({
                                       : "bg-slate-50 border-slate-200 text-slate-500"
                                 }`}
                               >
-                                <div className="font-black">{formatCompShort(comp)}</div>
+                                <div className="font-black flex items-center justify-between gap-1">
+                                  <span>{formatCompShort(comp)}</span>
+                                  <Edit3 size={10} className="opacity-60" />
+                                </div>
                                 <div>
                                   {cell.gaps.length > 0
                                     ? cell.gaps.map((g) => CLT_GAP_LABELS[g]).join(" • ")
                                     : cell.hasFolha
                                       ? `Folha ${formatCurrency(cell.folhaAmount)}`
-                                      : "Sem dados"}
+                                      : "Lançar mês"}
                                 </div>
-                              </div>
+                              </button>
                             );
                           })}
                         </div>
@@ -1872,16 +2277,18 @@ export function CltBatchReconciliationModal({
                                 .join(" | ");
 
                               return (
-                                <td key={comp} className="p-1.5 text-center" title={tooltip}>
-                                  <div
-                                    className={`inline-flex flex-col items-center justify-center px-2 py-1 rounded-lg text-[10px] font-bold min-w-[74px] ${
+                                <td key={comp} className="p-1.5 text-center" title={`${tooltip} | Clique para lançar/editar`}>
+                                  <button
+                                    type="button"
+                                    onClick={() => openQuickGapEditor(r.employeeId, r.employeeName, r.empresa, comp)}
+                                    className={`inline-flex flex-col items-center justify-center px-2 py-1 rounded-lg text-[10px] font-bold min-w-[74px] cursor-pointer transition-all hover:ring-2 hover:ring-emerald-500 ${
                                       isSevere
                                         ? "bg-rose-100 text-rose-900 border border-rose-200"
                                         : isWarn
                                           ? "bg-amber-100 text-amber-900 border border-amber-200"
                                           : ok
                                             ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
-                                            : "bg-slate-100 text-slate-400"
+                                            : "bg-slate-100 text-slate-500 hover:text-slate-800"
                                     }`}
                                   >
                                     {cell.gaps.length > 0 ? (
@@ -1897,9 +2304,9 @@ export function CltBatchReconciliationModal({
                                     ) : ok ? (
                                       <span>OK</span>
                                     ) : (
-                                      <span>—</span>
+                                      <span>+ Lançar</span>
                                     )}
-                                  </div>
+                                  </button>
                                 </td>
                               );
                             })}
@@ -1956,6 +2363,174 @@ export function CltBatchReconciliationModal({
           </div>
         )}
       </div>
+
+      {/* SUB-MODAL LANÇAMENTO RÁPIDO CLT NA LACUNA */}
+      {quickGapTarget && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-sm">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-2xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-2">
+              <div>
+                <h4 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
+                  Lançamento Rápido CLT — {quickGapTarget.employeeName}
+                </h4>
+                <p className="text-xs text-slate-500">
+                  {quickGapTarget.empresa} • Competência {formatCompShort(quickGapTarget.competencia)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickGapTarget(null)}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
+                <div>
+                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-slate-300 block mb-1">
+                    Folha Mensal (Proventos) R$
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={quickGapDraft.valor_holerite}
+                    onChange={(e) => setQuickGapDraft((p) => ({ ...p, valor_holerite: parseFloat(e.target.value) || 0 }))}
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-black"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-slate-300 block mb-1">
+                    Adiantamento Salarial (dia 20) R$
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={quickGapDraft.valor_adiantamento}
+                    onChange={(e) => setQuickGapDraft((p) => ({ ...p, valor_adiantamento: parseFloat(e.target.value) || 0 }))}
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-sky-50/70 dark:bg-sky-950/20 border border-sky-200 dark:border-sky-800 space-y-2">
+                <div className="text-[11px] font-black uppercase text-sky-900 dark:text-sky-200">
+                  Bloco 1 — Retidos p/ Repasse a Terceiros + FGTS (mantém como custo)
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">INSS</label>
+                    <input type="number" step="0.01" value={quickGapDraft.inss_empregado} onChange={(e) => setQuickGapDraft((p) => ({ ...p, inss_empregado: parseFloat(e.target.value) || 0 }))} className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 bg-white dark:bg-slate-900 font-bold" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">IRRF</label>
+                    <input type="number" step="0.01" value={quickGapDraft.irrf_empregado} onChange={(e) => setQuickGapDraft((p) => ({ ...p, irrf_empregado: parseFloat(e.target.value) || 0 }))} className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 bg-white dark:bg-slate-900 font-bold" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">Empréstimos</label>
+                    <input type="number" step="0.01" value={quickGapDraft.valor_consignado} onChange={(e) => setQuickGapDraft((p) => ({ ...p, valor_consignado: parseFloat(e.target.value) || 0 }))} className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 bg-white dark:bg-slate-900 font-bold" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">Pensão</label>
+                    <input type="number" step="0.01" value={quickGapDraft.valor_pensao_alimenticia} onChange={(e) => setQuickGapDraft((p) => ({ ...p, valor_pensao_alimenticia: parseFloat(e.target.value) || 0 }))} className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 bg-white dark:bg-slate-900 font-bold" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">FGTS (8%)</label>
+                    <input type="number" step="0.01" value={quickGapDraft.valor_fgts} onChange={(e) => setQuickGapDraft((p) => ({ ...p, valor_fgts: parseFloat(e.target.value) || 0 }))} className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 bg-white dark:bg-slate-900 font-bold" />
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-800 space-y-2">
+                <div className="text-[11px] font-black uppercase text-rose-900 dark:text-rose-200">
+                  Bloco 2 — Descontos que Abatem Custo (deixa de ser custo da empresa)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">VT 6% (Folha)</label>
+                    <input type="number" step="0.01" value={quickGapDraft.desconto_vt} onChange={(e) => setQuickGapDraft((p) => ({ ...p, desconto_vt: parseFloat(e.target.value) || 0 }))} className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 bg-white dark:bg-slate-900 font-bold" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">Faltas / Atrasos</label>
+                    <input type="number" step="0.01" value={quickGapDraft.valor_faltas} onChange={(e) => setQuickGapDraft((p) => ({ ...p, valor_faltas: parseFloat(e.target.value) || 0 }))} className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 bg-white dark:bg-slate-900 font-bold" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">Desc. VR/VA (Folha)</label>
+                    <input type="number" step="0.01" value={quickGapDraft.desconto_beneficios_folha} onChange={(e) => setQuickGapDraft((p) => ({ ...p, desconto_beneficios_folha: parseFloat(e.target.value) || 0 }))} className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 bg-white dark:bg-slate-900 font-bold" />
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800 space-y-2">
+                <div className="text-[11px] font-black uppercase text-emerald-900 dark:text-emerald-200">
+                  Benefícios &amp; Verbas RH
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">Vale Transporte (VT)</label>
+                    <input type="number" step="0.01" value={quickGapDraft.valor_vt} onChange={(e) => setQuickGapDraft((p) => ({ ...p, valor_vt: parseFloat(e.target.value) || 0 }))} className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 bg-white dark:bg-slate-900 font-bold" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">Vale Refeição (VR)</label>
+                    <input type="number" step="0.01" value={quickGapDraft.valor_vr} onChange={(e) => setQuickGapDraft((p) => ({ ...p, valor_vr: parseFloat(e.target.value) || 0 }))} className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 bg-white dark:bg-slate-900 font-bold" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">VA / Cesta / Flash</label>
+                    <input type="number" step="0.01" value={quickGapDraft.valor_cesta} onChange={(e) => setQuickGapDraft((p) => ({ ...p, valor_cesta: parseFloat(e.target.value) || 0 }))} className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 bg-white dark:bg-slate-900 font-bold" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">Valor Nível</label>
+                    <input type="number" step="0.01" value={quickGapDraft.valor_nivel} onChange={(e) => setQuickGapDraft((p) => ({ ...p, valor_nivel: parseFloat(e.target.value) || 0 }))} className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 bg-white dark:bg-slate-900 font-bold" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">Bonificação</label>
+                    <input type="number" step="0.01" value={quickGapDraft.valor_bonus} onChange={(e) => setQuickGapDraft((p) => ({ ...p, valor_bonus: parseFloat(e.target.value) || 0 }))} className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 bg-white dark:bg-slate-900 font-bold" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 block">Ajuda de Custo Extra</label>
+                    <input type="number" step="0.01" value={quickGapDraft.ajuda_custo_extra} onChange={(e) => setQuickGapDraft((p) => ({ ...p, ajuda_custo_extra: parseFloat(e.target.value) || 0 }))} className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 bg-white dark:bg-slate-900 font-bold" />
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-3 rounded-2xl bg-slate-900 text-white">
+                <div>
+                  <div className="text-[10px] uppercase font-bold text-slate-400">Com Repasses + FGTS (Custo Empresa)</div>
+                  <div className="text-base font-black text-emerald-400 tabular-nums">
+                    {formatCurrency(quickGapPreview.custoEmpresaTotal)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase font-bold text-slate-400">Sem Repasses/FGTS (Líquido Folha)</div>
+                  <div className="text-base font-black text-sky-300 tabular-nums">
+                    {formatCurrency(quickGapPreview.realTotal)}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setQuickGapTarget(null)}
+                className="min-h-[44px] px-4 rounded-2xl border border-slate-300 text-xs font-bold text-slate-700"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isSavingQuickGap}
+                onClick={handleSaveQuickGap}
+                className="min-h-[44px] px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-black flex items-center gap-2 cursor-pointer"
+              >
+                {isSavingQuickGap ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
+                <span>Salvar Lançamento</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

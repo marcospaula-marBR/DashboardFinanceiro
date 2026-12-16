@@ -19,7 +19,7 @@ import { BatchReplicateCostsModal } from "@/components/people/BatchReplicateCost
 import { BprCockpitModal } from "@/components/people/BprCockpitModal";
 import { CompetenciasCostsListModal } from "@/components/people/CompetenciasCostsListModal";
 import { ProfileExportModal } from "@/components/people/ProfileExportModal";
-import { PeopleHRService } from "@/services/people-hr.service";
+import { PeopleHRService, calculateRowFinancials, resolveCltCostTotal } from "@/services/people-hr.service";
 import { buildCompactExecutiveContext } from "@/services/people-costs-analytics.service";
 import { PeopleService } from "@/services/people.service";
 import { PjAdditiveService } from "@/services/pj-additive.service";
@@ -152,6 +152,7 @@ export default function PeoplePage() {
   const [isCompetenciasCostsModalOpen, setIsCompetenciasCostsModalOpen] = useState(false);
   const [compListSearch, setCompListSearch] = useState<string>('');
   const [compListCompetencia, setCompListCompetencia] = useState<string>('all');
+  const [includeCltThirdPartyAndFgts, setIncludeCltThirdPartyAndFgts] = useState<boolean>(true);
   const [isImportMenuOpen, setIsImportMenuOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   
@@ -542,6 +543,8 @@ export default function PeoplePage() {
     let totalBeneficios = 0;
     let totalDecimoFerias = 0;
     let totalGeral = 0;
+    let totalRetidosTerceirosComFgts = 0;
+    let totalAbatimentosCusto = 0;
 
     filteredEmployees.forEach(emp => {
       const empCosts = monthlyCostsByEmployeeMap.get(emp.id) || [];
@@ -552,7 +555,18 @@ export default function PeoplePage() {
         totalBonus += (stats.bonusTotal || 0) + (stats.commissionTotal || 0) + (stats.incentivosTotal || 0);
         totalBeneficios += (stats.beneficiosTotal || 0) + (emp.remuneration_connectivity || 0);
         totalDecimoFerias += (stats.decimoTerceiroTotal || 0) + (stats.feriasTotal || 0) + (stats.rescisaoTotal || 0);
-        totalGeral += (stats.total || 0);
+
+        empCosts.forEach(c => {
+          const isCLT = c.vinculo_tipo === 'CLT' || emp.linkType === 'CLT';
+          const fin = calculateRowFinancials(c, isCLT);
+          totalGeral += isCLT
+            ? resolveCltCostTotal(fin, includeCltThirdPartyAndFgts)
+            : fin.realTotal;
+          if (isCLT) {
+            totalRetidosTerceirosComFgts += fin.retidosTerceirosComFgts;
+            totalAbatimentosCusto += fin.descontosAbatimentoCusto;
+          }
+        });
       } else {
         totalBeneficios += (emp.remuneration_connectivity || 0);
       }
@@ -565,10 +579,12 @@ export default function PeoplePage() {
       totalBeneficios,    avgBeneficios: totalBeneficios / count,
       totalDecimoFerias,  avgDecimoFerias: totalDecimoFerias / count,
       totalGeral,         avgGeral: totalGeral / count,
+      totalRetidosTerceirosComFgts,
+      totalAbatimentosCusto,
       count,
       recordCount: filteredEmployees.length,
     };
-  }, [filteredEmployees, monthlyCostsByEmployeeMap]);
+  }, [filteredEmployees, monthlyCostsByEmployeeMap, includeCltThirdPartyAndFgts]);
 
   const inactiveInFilteredCount = useMemo(() => {
     return filteredEmployees.filter(e => {
@@ -2217,6 +2233,39 @@ export default function PeoplePage() {
                 />
               </button>
 
+              {activeScope === 'rh_clt' && (
+                <div
+                  className="inline-flex items-center p-1 rounded-2xl bg-slate-100 border border-slate-200 shadow-sm shrink-0"
+                  role="group"
+                  aria-label="Incluir repasses a terceiros e FGTS no custo histórico CLT"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setIncludeCltThirdPartyAndFgts(true)}
+                    className={`min-h-[44px] sm:min-h-[40px] px-3 py-2 rounded-xl text-[11px] font-black transition-all cursor-pointer ${
+                      includeCltThirdPartyAndFgts
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                    }`}
+                    title="Custo Empresa: mantém INSS, IRRF, Consignado, Pensão + FGTS e abate apenas VT 6%, Faltas e Desc. Benefícios."
+                  >
+                    Com Repasses + FGTS
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIncludeCltThirdPartyAndFgts(false)}
+                    className={`min-h-[44px] sm:min-h-[40px] px-3 py-2 rounded-xl text-[11px] font-black transition-all cursor-pointer ${
+                      !includeCltThirdPartyAndFgts
+                        ? 'bg-slate-900 text-white shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                    }`}
+                    title="Visão Líquido Folha: subtrai todos os descontos e não soma FGTS."
+                  >
+                    Sem Repasses / FGTS
+                  </button>
+                </div>
+              )}
+
               <button
                 onClick={() => setIsCompetenciasCostsModalOpen(true)}
                 className="flex items-center justify-center gap-2 px-5 py-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white border border-slate-800 hover:border-slate-700 shadow-sm transition-all text-xs font-black uppercase tracking-wider shrink-0 active:scale-98"
@@ -2226,6 +2275,22 @@ export default function PeoplePage() {
                 <span>Ver Competências em Lista</span>
               </button>
             </div>
+
+            {isCostSectionOpen && activeScope === 'rh_clt' && (historicalCostsSummary.totalRetidosTerceirosComFgts > 0 || historicalCostsSummary.totalAbatimentosCusto > 0) && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 px-4 py-2 rounded-xl bg-slate-50 border border-slate-200 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200 text-sky-900 font-bold tabular-nums">
+                    Bloco 1 — Retidos p/ Terceiros + FGTS: {showValues ? formatCurrency(historicalCostsSummary.totalRetidosTerceirosComFgts) : '••••••'}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 font-bold tabular-nums">
+                    Bloco 2 — Abatimentos Reais de Custo (VT 6% / Faltas / Desc. Benef.): −{showValues ? formatCurrency(historicalCostsSummary.totalAbatimentosCusto) : '••••••'}
+                  </span>
+                </div>
+                <span className="font-semibold text-slate-500">
+                  Visão: {includeCltThirdPartyAndFgts ? 'Com Repasses + FGTS (Custo Empresa)' : 'Sem Repasses / FGTS (Líquido Folha)'}
+                </span>
+              </div>
+            )}
 
             {isCostSectionOpen && (
               <div className="mt-3 grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
@@ -2324,7 +2389,11 @@ export default function PeoplePage() {
                     <div className="w-11 h-11 rounded-xl flex items-center justify-center bg-emerald-200 text-emerald-700 shrink-0">
                       <Wallet size={20} />
                     </div>
-                    <p className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider">Total Geral</p>
+                    <p className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider">
+                      {activeScope === 'rh_clt'
+                        ? (includeCltThirdPartyAndFgts ? 'Total Geral (c/ Rep+FGTS)' : 'Total Geral (Líquido)')
+                        : 'Total Geral'}
+                    </p>
                   </div>
                   <p className="text-2xl font-black leading-tight text-emerald-700">
                     {showValues ? formatCurrency(historicalCostsSummary.totalGeral) : '••••••'}
@@ -2370,7 +2439,11 @@ export default function PeoplePage() {
                     const totalBonusEmp      = (stats?.bonusTotal || 0) + (stats?.commissionTotal || 0) + (stats?.incentivosTotal || 0);
                     const totalBeneficiosEmp = (stats?.beneficiosTotal || 0) + (emp.remuneration_connectivity || 0);
                     const totalDecimoEmp     = (stats?.decimoTerceiroTotal || 0) + (stats?.feriasTotal || 0) + (stats?.rescisaoTotal || 0);
-                    const totalGeralEmp      = stats?.total || 0;
+                    const totalGeralEmp      = empCosts.reduce((sum, c) => {
+                      const isCLT = c.vinculo_tipo === 'CLT' || emp.linkType === 'CLT';
+                      const fin = calculateRowFinancials(c, isCLT);
+                      return sum + (isCLT ? resolveCltCostTotal(fin, includeCltThirdPartyAndFgts) : fin.realTotal);
+                    }, 0);
 
                     const value = costDetailMode === 'fixo'          ? totalFixoEmp
                                 : costDetailMode === 'extras'        ? totalExtrasEmp

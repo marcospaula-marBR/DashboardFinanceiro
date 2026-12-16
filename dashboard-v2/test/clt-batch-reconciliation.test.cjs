@@ -480,4 +480,141 @@ assert.strictEqual(covCsv.includes('Sem VT lançado'), true);
 assert.strictEqual(covCsv.includes('Benefício sem Folha'), true);
 console.log('   OK!');
 
-console.log('\n✅ TODOS OS 16 CENÁRIOS DA AUDITORIA & CONCILIAÇÃO CLT MULTI-PDF PASSARAM COM SUCESSO!');
+// 17. Motor contábil 2 Blocos CLT (Retidos p/ Terceiros + FGTS vs Abatimentos Reais de Custo) — Caso Lorran
+console.log('17. calculateRowFinancials & resolveCltCostTotal (2 Blocos Contábeis CLT — Caso Lorran)...');
+const { calculateRowFinancials, resolveCltCostTotal } = peopleHrSvc;
+const lorranCost = {
+  id: 'lorran-2026-07',
+  employee_id: 'emp-lorran',
+  competencia: '2026-07-01',
+  vinculo_tipo: 'CLT',
+  valor_holerite: 2211.68,
+  inss_empregado: 174.73,
+  valor_pensao_alimenticia: 509.24,
+  desconto_vt: 132.70,
+  desconto_adiantamento: 884.67,
+  valor_adiantamento: 884.67,
+  valor_descontos: 1701.34,
+  valor_fgts: 176.93,
+  valor_vt: 284.00,
+  valor_vr: 551.00,
+  valor_cesta: 315.00,
+  valor_fixo: 2211.68,
+};
+const lorranFin = calculateRowFinancials(lorranCost, true);
+assert.strictEqual(lorranFin.retidosTerceiros, 683.97, 'INSS 174.73 + Pensão 509.24 = 683.97');
+assert.strictEqual(lorranFin.retidosTerceirosComFgts, 860.90, 'Terceiros 683.97 + FGTS 176.93 = 860.90');
+assert.strictEqual(lorranFin.descontosAbatimentoCusto, 132.70, 'Apenas VT 6% (132.70) abate custo empresa');
+assert.strictEqual(lorranFin.realTotal, 2545.01, 'Líquido Folha (Sem Repasses/FGTS) = 2545.01');
+assert.strictEqual(lorranFin.custoEmpresaTotal, 3405.91, 'Custo Empresa (Com Repasses+FGTS) = 3405.91');
+assert.strictEqual(resolveCltCostTotal(lorranFin, true), 3405.91);
+assert.strictEqual(resolveCltCostTotal(lorranFin, false), 2545.01);
+assert.strictEqual(Math.round((lorranFin.custoEmpresaTotal - lorranFin.realTotal) * 100) / 100, 860.90);
+console.log('   OK!');
+
+// 18. Edição inline na auditoria (overrideAmount + overridePayrollPatch) e desconto VR/VA em folha (rubrica 311/9383)
+console.log('18. updateCellDecision (overrideAmount + overridePayrollPatch) e desconto_beneficios_folha (311/9383)...');
+const costComDescBenef = {
+  ...lorranCost,
+  valor_descontos: 1766.34,
+  verbas_adicionais: { desconto_beneficios_folha: 65.00 },
+};
+const finComDescBenef = calculateRowFinancials(costComDescBenef, true);
+assert.strictEqual(finComDescBenef.descBeneficiosFolha, 65.00);
+assert.strictEqual(finComDescBenef.descontosAbatimentoCusto, 197.70, 'VT 132.70 + Desc. VR/VA 65.00 = 197.70');
+assert.strictEqual(finComDescBenef.custoEmpresaTotal, 3340.91, '3405.91 - 65.00 = 3340.91');
+
+const folhaPlan = buildCltReconciliationPlan({
+  entries: [
+    {
+      id: 'entry-folha-inline',
+      sourceType: 'EXTRATO_DOMINIO',
+      category: 'FOLHA',
+      company: 'MarBR',
+      competencia: '2026-08-01',
+      employeeName: 'Flavio Pereira da Silva',
+      cpf: '22233344455',
+      amount: 2200,
+      sourceFile: 'EXTRATOS_MAR_BRASIL.pdf',
+      sourcePage: 1,
+      rawSummary: 'Folha Agosto',
+      payrollPayload: {
+        valor_holerite: 2200,
+        valor_fixo: 2200,
+        valor_hora_extra: 0,
+        valor_adicional_not: 0,
+        salario_familia: 0,
+        valor_ferias: 0,
+        valor_decimo_terceiro: 0,
+        valor_rescisao: 0,
+        valor_outros_recebidos: 0,
+        inss_empregado: 175,
+        irrf_empregado: 0,
+        desconto_vt_6: 132,
+        valor_adiantamento: 0,
+        valor_faltas: 0,
+        dias_faltas: 0,
+        valor_consignado: 0,
+        valor_pensao_alimenticia: 0,
+        desconto_beneficios_folha: 40,
+        valor_descontos: 347,
+        valor_fgts: 176,
+        retidos_terceiros_total: 175,
+        retidos_terceiros_com_fgts: 351,
+        descontos_abatimento_custo: 172,
+      },
+    },
+  ],
+  employees,
+  existingCosts: [],
+});
+assert.strictEqual(folhaPlan.rows.length, 1);
+const folhaRowEdited = updateCellDecision(folhaPlan.rows[0], 'FOLHA', {
+  decision: 'USE_NEW',
+  overrideAmount: 2500,
+  overridePayrollPatch: { valor_fgts: 200, desconto_vt_6: 150 },
+});
+assert.strictEqual(folhaRowEdited.cells.FOLHA.effectiveNewValue, 2500);
+assert.strictEqual(folhaRowEdited.cells.FOLHA.payrollPayload.valor_fgts, 200);
+assert.strictEqual(folhaRowEdited.cells.FOLHA.payrollPayload.desconto_vt_6, 150);
+
+const editedCommitOut = buildNonDestructiveCommitAndDivergences([folhaRowEdited], [], []);
+assert.strictEqual(editedCommitOut.commitPayloads.length, 1);
+assert.strictEqual(editedCommitOut.commitPayloads[0].valor_holerite, 2500);
+assert.strictEqual(editedCommitOut.commitPayloads[0].valor_fgts, 200);
+assert.strictEqual(editedCommitOut.commitPayloads[0].verbas_adicionais.desconto_vt, 150);
+assert.strictEqual(editedCommitOut.commitPayloads[0].verbas_adicionais.desconto_beneficios_folha, 40);
+console.log('   OK!');
+
+// 19. Caso CLT sem FGTS/sem repasses (custoEmpresaTotal === realTotal) e Caso PJ (toggle inalterado)
+console.log('19. Caso CLT zerado sem FGTS/terceiros e Caso PJ inalterado...');
+const cltSemEncargos = calculateRowFinancials({
+  id: 'clt-zero-enc',
+  employee_id: 'emp-flavio',
+  competencia: '2026-08-01',
+  vinculo_tipo: 'CLT',
+  valor_holerite: 2000,
+  desconto_vt: 120,
+  valor_descontos: 120,
+  valor_fgts: 0,
+  inss_empregado: 0,
+}, true);
+assert.strictEqual(cltSemEncargos.retidosTerceirosComFgts, 0);
+assert.strictEqual(cltSemEncargos.custoEmpresaTotal, 1880);
+assert.strictEqual(cltSemEncargos.realTotal, 1880);
+
+const pjFin = calculateRowFinancials({
+  id: 'pj-row',
+  employee_id: 'pj-1',
+  competencia: '2026-08-01',
+  vinculo_tipo: 'PJ',
+  valor_fixo: 5000,
+  valor_bonus: 500,
+  valor_glosa_base: 200,
+}, false);
+assert.strictEqual(resolveCltCostTotal(pjFin, true), pjFin.realTotal);
+assert.strictEqual(resolveCltCostTotal(pjFin, false), pjFin.realTotal);
+assert.strictEqual(pjFin.realTotal, 5300);
+console.log('   OK!');
+
+console.log('\n✅ TODOS OS 19 CENÁRIOS DA AUDITORIA & CONCILIAÇÃO CLT MULTI-PDF PASSARAM COM SUCESSO!');

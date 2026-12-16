@@ -97,7 +97,21 @@ export interface RowFinancials {
   glosaBonus?: number;
   deducoes?: number;
   deducoesTotal?: number;
+  // Blocos Contábeis CLT (Com/Sem Repasses a Terceiros + FGTS vs Abatimentos Reais de Custo)
+  fgts: number;
+  retidosTerceiros: number;
+  retidosTerceirosComFgts: number;
+  descBeneficiosFolha: number;
+  descontosAbatimentoCusto: number;
+  custoEmpresaTotal: number;
   realTotal: number;
+}
+
+export function resolveCltCostTotal(
+  fin: RowFinancials,
+  includeThirdPartyAndFgts: boolean
+): number {
+  return includeThirdPartyAndFgts ? fin.custoEmpresaTotal : fin.realTotal;
 }
 
 export function calculateRowFinancials(cost: Partial<MonthlyCost>, isCLT: boolean): RowFinancials {
@@ -143,6 +157,12 @@ export function calculateRowFinancials(cost: Partial<MonthlyCost>, isCLT: boolea
     const extraFolha = adiantamento + beneficios;
 
     const realTotal = Math.round((liquidoFolha + extraFolha) * 100) / 100;
+    const fgts = Number(cost.valor_fgts || (cost.verbas_adicionais as any)?.valor_fgts) || 0;
+    const descBeneficiosFolha = Number((cost as any).desconto_beneficios_folha || (cost.verbas_adicionais as any)?.desconto_beneficios_folha) || 0;
+    const retidosTerceiros = Math.round((inss + irrf + consig + pensao) * 100) / 100;
+    const retidosTerceirosComFgts = Math.round((retidosTerceiros + fgts) * 100) / 100;
+    const descontosAbatimentoCusto = Math.round((descVt + faltas + descBeneficiosFolha) * 100) / 100;
+    const custoEmpresaTotal = Math.round((Math.max(0, proventosFolha - descontosAbatimentoCusto) + fgts + beneficios) * 100) / 100;
 
     return {
       fixo,
@@ -172,6 +192,12 @@ export function calculateRowFinancials(cost: Partial<MonthlyCost>, isCLT: boolea
       ajudaCusto,
       beneficios,
       extraFolha,
+      fgts,
+      retidosTerceiros,
+      retidosTerceirosComFgts,
+      descBeneficiosFolha,
+      descontosAbatimentoCusto,
+      custoEmpresaTotal,
       realTotal,
     };
   } else {
@@ -217,6 +243,12 @@ export function calculateRowFinancials(cost: Partial<MonthlyCost>, isCLT: boolea
       glosaBonus,
       deducoes,
       deducoesTotal,
+      fgts: 0,
+      retidosTerceiros: 0,
+      retidosTerceirosComFgts: 0,
+      descBeneficiosFolha: 0,
+      descontosAbatimentoCusto: 0,
+      custoEmpresaTotal: realTotal,
       realTotal,
     };
   }
