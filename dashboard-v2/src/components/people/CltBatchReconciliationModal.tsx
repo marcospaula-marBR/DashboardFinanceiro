@@ -25,6 +25,7 @@ import {
   Save,
   Search,
   ShieldCheck,
+  Sparkles,
   Table,
   Trash2,
   Upload,
@@ -34,8 +35,19 @@ import type {
   CltAuditCategory,
   CltBatchWarning,
   CltParsedFileResult,
+  CltPayrollExceptionRubrica,
   CltPayrollPayload,
+  PayrollExceptionBlock,
 } from "@/services/people-clt-batch-parser.service";
+import {
+  applyLearnedRulesToPayrollPayload,
+  loadLearnedPayrollRubricaRules,
+  normalizePayrollRubricaRuleKey,
+  PAYROLL_EXCEPTION_BLOCK_LABELS,
+  recomputePayrollPayloadFromExceptions,
+  saveLearnedPayrollRubricaRule,
+  type LearnedPayrollRubricaRule,
+} from "@/services/people-clt-payroll-exceptions.service";
 import {
   buildPendingDivergencesFromAuditReport,
   generateRobotAuditReportCsv,
@@ -157,8 +169,13 @@ export function CltBatchReconciliationModal({
     descVt6: string;
     faltas: string;
     descBenef: string;
+    afastamentos: string;
+    estouro: string;
+    circPagoMes: string;
     adiant: string;
   } | null>(null);
+  const [learnedRubricaRules, setLearnedRubricaRules] = useState<Record<string, LearnedPayrollRubricaRule>>({});
+  const [isAnalyzingExceptionsAi, setIsAnalyzingExceptionsAi] = useState(false);
 
   // Aba 3: Cobertura & Lacunas CLT + Lançamento Rápido em Lacunas
   const [coverageCosts, setCoverageCosts] = useState<MonthlyCost[]>(propMonthlyCosts || []);
@@ -454,7 +471,15 @@ export function CltBatchReconciliationModal({
         setParsingPercent(Math.round(((i + 1) / selectedFiles.length) * 100));
       }
 
-      const entries = filesRes.flatMap((f) => f.entries);
+      const rules = await loadLearnedPayrollRubricaRules();
+      setLearnedRubricaRules(rules);
+      const entries = filesRes.flatMap((f) =>
+        f.entries.map((e) =>
+          e.payrollPayload
+            ? { ...e, payrollPayload: applyLearnedRulesToPayrollPayload(e.payrollPayload, rules) }
+            : e
+        )
+      );
       const warnings = filesRes.flatMap((f) => f.warnings);
       const competencias: string[] = Array.from(new Set(filesRes.flatMap((f) => f.competencias))).sort();
 
@@ -597,7 +622,15 @@ export function CltBatchReconciliationModal({
         setRobotProgressPct(Math.round(((i + 1) / robotFiles.length) * 100));
       }
 
-      const entries = filesRes.flatMap((f) => f.entries);
+      const rules = await loadLearnedPayrollRubricaRules();
+      setLearnedRubricaRules(rules);
+      const entries = filesRes.flatMap((f) =>
+        f.entries.map((e) =>
+          e.payrollPayload
+            ? { ...e, payrollPayload: applyLearnedRulesToPayrollPayload(e.payrollPayload, rules) }
+            : e
+        )
+      );
       const warnings = filesRes.flatMap((f) => f.warnings);
       const competencias = Array.from(new Set(filesRes.flatMap((f) => f.competencias))).sort();
 
@@ -698,7 +731,13 @@ export function CltBatchReconciliationModal({
 
   const handleSendRobotToReconciliation = () => {
     if (robotParsedFiles.length === 0) return;
-    const entries = robotParsedFiles.flatMap((f) => f.entries);
+    const entries = robotParsedFiles.flatMap((f) =>
+      f.entries.map((e) =>
+        e.payrollPayload
+          ? { ...e, payrollPayload: applyLearnedRulesToPayrollPayload(e.payrollPayload, learnedRubricaRules) }
+          : e
+      )
+    );
     const warnings = robotParsedFiles.flatMap((f) => f.warnings);
     const plan = buildCltReconciliationPlan({
       entries,
@@ -768,6 +807,9 @@ export function CltBatchReconciliationModal({
         descVt6: String(p.desconto_vt_6 || 0),
         faltas: String(p.valor_faltas || 0),
         descBenef: String(p.desconto_beneficios_folha || 0),
+        afastamentos: String(p.desconto_afastamentos || 0),
+        estouro: String(p.desconto_estouro_anterior || 0),
+        circPagoMes: String(p.circulacao_pago_mes || 0),
         adiant: String(p.valor_adiantamento || 0),
       });
     } else {
@@ -788,8 +830,13 @@ export function CltBatchReconciliationModal({
       const descVt6 = n(editPayrollDraft.descVt6);
       const faltas = n(editPayrollDraft.faltas);
       const descBenef = n(editPayrollDraft.descBenef);
+      const afastamentos = n(editPayrollDraft.afastamentos);
+      const estouro = n(editPayrollDraft.estouro);
+      const circPagoMes = n(editPayrollDraft.circPagoMes);
       const adiant = n(editPayrollDraft.adiant);
-      const totalDesc = Math.round((inss + irrf + consig + pensao + descVt6 + faltas + descBenef + adiant) * 100) / 100;
+      const totalDesc = Math.round(
+        (inss + irrf + consig + pensao + descVt6 + faltas + descBenef + afastamentos + estouro + circPagoMes + adiant) * 100
+      ) / 100;
       payrollPatch = {
         valor_holerite: parsedAmt,
         inss_empregado: inss,
@@ -800,6 +847,9 @@ export function CltBatchReconciliationModal({
         desconto_vt_6: descVt6,
         valor_faltas: faltas,
         desconto_beneficios_folha: descBenef,
+        desconto_afastamentos: afastamentos,
+        desconto_estouro_anterior: estouro,
+        circulacao_pago_mes: circPagoMes,
         valor_adiantamento: adiant,
         valor_descontos: totalDesc,
         valor_folha_liquido: Math.max(0, Math.round((parsedAmt - totalDesc) * 100) / 100),
@@ -813,6 +863,144 @@ export function CltBatchReconciliationModal({
     });
     setEditingCellKey(null);
     setEditPayrollDraft(null);
+  };
+
+  const unclassifiedFolhaCount = useMemo(() => {
+    let count = 0;
+    for (const r of rows) {
+      if (r.isIgnored) continue;
+      const exs = r.cells.FOLHA?.payrollPayload?.exception_rubricas || [];
+      count += exs.filter((e) => e.block === "UNCLASSIFIED").length;
+    }
+    return count;
+  }, [rows]);
+
+  const handleChangeExceptionBlock = (
+    rowId: string,
+    cell: ReconciliationCell,
+    exIndex: number,
+    newBlock: PayrollExceptionBlock
+  ) => {
+    if (!cell.payrollPayload) return;
+    const list = [...(cell.payrollPayload.exception_rubricas || [])];
+    const target = list[exIndex];
+    if (!target) return;
+    list[exIndex] = {
+      ...target,
+      block: newBlock,
+      source: "manual",
+      explanation: `Classificado manualmente para ${PAYROLL_EXCEPTION_BLOCK_LABELS[newBlock]}.`,
+    };
+    const nextPayload = recomputePayrollPayloadFromExceptions(cell.payrollPayload, list);
+    handleRowCellUpdate(rowId, "FOLHA", { overridePayrollPatch: nextPayload });
+    setActionToast(`Rubrica ${target.codigo || target.descricao} → ${PAYROLL_EXCEPTION_BLOCK_LABELS[newBlock]}`);
+  };
+
+  const handleMemorizeExceptionRule = async (ex: CltPayrollExceptionRubrica) => {
+    if (ex.block === "UNCLASSIFIED") {
+      setActionToast("Escolha um bloco (1, 2, 3A ou 3B) antes de memorizar a regra.");
+      return;
+    }
+    const rule: LearnedPayrollRubricaRule = {
+      ruleKey: normalizePayrollRubricaRuleKey(ex.codigo, ex.descricao),
+      codigo: ex.codigo,
+      descricao: ex.descricao,
+      block: ex.block,
+      updatedAt: new Date().toISOString(),
+      note: ex.explanation,
+    };
+    const updated = await saveLearnedPayrollRubricaRule(rule);
+    setLearnedRubricaRules(updated);
+    setActionToast(`Regra memorizada: "${ex.codigo} ${ex.descricao}" sempre irá para ${PAYROLL_EXCEPTION_BLOCK_LABELS[ex.block]}.`);
+  };
+
+  const handleAnalyzeExceptionsWithAi = async (onlyRowId?: string) => {
+    const candidates = rows
+      .filter((r) => !r.isIgnored && (!onlyRowId || r.rowId === onlyRowId))
+      .map((r) => {
+        const p = r.cells.FOLHA?.payrollPayload;
+        const exList = (p?.exception_rubricas || []).filter((e) =>
+          onlyRowId ? true : e.block === "UNCLASSIFIED"
+        );
+        return {
+          rowId: r.rowId,
+          employeeName: r.matchedEmployeeName,
+          competencia: r.competencia,
+          rubricasProventos: p?.rubricas_proventos || [],
+          exceptionRubricas: exList.map((e) => ({
+            codigo: e.codigo,
+            descricao: e.descricao,
+            valor: e.valor,
+            mirrorProvento: e.mirrorProvento || null,
+          })),
+        };
+      })
+      .filter((it) => it.exceptionRubricas.length > 0);
+
+    if (candidates.length === 0) {
+      setActionToast("Nenhuma rubrica excepcional pendente de análise por IA.");
+      return;
+    }
+
+    setIsAnalyzingExceptionsAi(true);
+    try {
+      const res = await fetch("/api/people/classify-payroll-exceptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: candidates }),
+      });
+      const json = (await res.json()) as {
+        suggestions?: Array<{
+          rowId: string;
+          codigo: string;
+          descricao: string;
+          suggestedBlock: Exclude<PayrollExceptionBlock, "UNCLASSIFIED">;
+          confidence: "alta" | "media" | "baixa";
+          explanation: string;
+        }>;
+        engine?: string;
+        error?: string;
+      };
+
+      if (!res.ok) {
+        throw new Error(json.error || `Erro HTTP ${res.status}`);
+      }
+
+      const suggestions = json.suggestions || [];
+      setRows((prev) =>
+        prev.map((r) => {
+          const folhaCell = r.cells.FOLHA;
+          if (!folhaCell?.payrollPayload) return r;
+          const rowSugs = suggestions.filter((s) => s.rowId === r.rowId);
+          if (rowSugs.length === 0) return r;
+
+          const updatedExs = (folhaCell.payrollPayload.exception_rubricas || []).map((ex) => {
+            const matchSug = rowSugs.find(
+              (s) =>
+                (s.codigo && ex.codigo && s.codigo === ex.codigo) ||
+                s.descricao.toLowerCase() === ex.descricao.toLowerCase()
+            );
+            if (!matchSug) return ex;
+            return {
+              ...ex,
+              block: matchSug.suggestedBlock,
+              source: "ai_suggested" as const,
+              confidence: matchSug.confidence,
+              explanation: matchSug.explanation,
+            };
+          });
+          const nextPayload = recomputePayrollPayloadFromExceptions(folhaCell.payrollPayload, updatedExs);
+          return updateCellDecision(r, "FOLHA", { overridePayrollPatch: nextPayload });
+        })
+      );
+      setActionToast(
+        `IA analisou ${suggestions.length} rubrica(s) (${json.engine === "gemini_2_5_flash" ? "Gemini 2.5 Flash" : "Heurística"}) — revise e clique em Memorizar se desejar.`
+      );
+    } catch (err) {
+      setActionToast(err instanceof Error ? err.message : "Falha ao consultar classificador de IA.");
+    } finally {
+      setIsAnalyzingExceptionsAi(false);
+    }
   };
 
   const openQuickGapEditor = (
@@ -1523,6 +1711,26 @@ export function CltBatchReconciliationModal({
                     </div>
                   </div>
 
+                  {unclassifiedFolhaCount > 0 && (
+                    <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs text-amber-900 dark:text-amber-200">
+                        <AlertTriangle size={16} className="text-amber-600 shrink-0" />
+                        <span>
+                          Detectadas <strong>{unclassifiedFolhaCount} rubrica(s) de desconto inéditas/excepcionais</strong> na folha que precisam ser enquadradas nos 3 blocos contábeis.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isAnalyzingExceptionsAi}
+                        onClick={() => handleAnalyzeExceptionsWithAi()}
+                        className="min-h-[40px] sm:min-h-[34px] px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
+                      >
+                        {isAnalyzingExceptionsAi ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} className="text-emerald-400" />}
+                        <span>Analisar Exceções com IA ({unclassifiedFolhaCount})</span>
+                      </button>
+                    </div>
+                  )}
+
                   {/* ALERTAS ESTRUTURAIS DOS DOCUMENTOS */}
                   {allWarnings.length > 0 && (
                     <div className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 p-3">
@@ -1914,13 +2122,31 @@ export function CltBatchReconciliationModal({
                                           .join(" + ")}
                                       </div>
 
-                                      {/* Quadro Contábil de 2 Blocos para Folha Mensal (Proventos) */}
+                                      {/* Quadro Contábil de 3 Blocos + Exceções para Folha Mensal (Proventos) */}
                                       {cell.category === "FOLHA" && cell.payrollPayload && (() => {
                                         const p = cell.payrollPayload;
-                                        const bl1 = p.retidos_terceiros_com_fgts ?? ((p.inss_empregado || 0) + (p.irrf_empregado || 0) + (p.valor_consignado || 0) + (p.valor_pensao_alimenticia || 0) + (p.valor_fgts || 0));
-                                        const bl2 = p.descontos_abatimento_custo ?? ((p.desconto_vt_6 || 0) + (p.valor_faltas || 0) + (p.desconto_beneficios_folha || 0));
+                                        const bl1 =
+                                          p.retidos_terceiros_com_fgts ??
+                                          ((p.inss_empregado || 0) +
+                                            (p.irrf_empregado || 0) +
+                                            (p.valor_consignado || 0) +
+                                            (p.valor_pensao_alimenticia || 0) +
+                                            (p.outros_retidos_terceiros || 0) +
+                                            (p.valor_fgts || 0));
+                                        const bl2 =
+                                          p.descontos_abatimento_custo ??
+                                          ((p.desconto_vt_6 || 0) +
+                                            (p.valor_faltas || 0) +
+                                            (p.desconto_beneficios_folha || 0) +
+                                            (p.desconto_afastamentos || 0) +
+                                            (p.desconto_estouro_anterior || 0) +
+                                            (p.outros_abatimentos_custo || 0) +
+                                            (p.circulacao_ja_pago_anterior || 0));
+                                        const circPagoMes = p.circulacao_pago_mes || 0;
                                         const folhaComRepassesFgts = Math.max(0, (p.valor_holerite || 0) - bl2) + (p.valor_fgts || 0);
-                                        const folhaSemRepasses = (p.valor_folha_liquido || 0) + (p.valor_adiantamento || 0);
+                                        const folhaSemRepasses = (p.valor_folha_liquido || 0) + (p.valor_adiantamento || 0) + circPagoMes;
+                                        const exRubricas = p.exception_rubricas || [];
+                                        const unclassifiedInCell = exRubricas.filter((e) => e.block === "UNCLASSIFIED").length;
 
                                         return (
                                           <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2 space-y-1.5 text-[10px]">
@@ -1939,6 +2165,7 @@ export function CltBatchReconciliationModal({
                                                   {p.irrf_empregado > 0 && <span>IRRF {formatCurrency(p.irrf_empregado)}</span>}
                                                   {p.valor_consignado > 0 && <span>Empr./Consig. {formatCurrency(p.valor_consignado)}</span>}
                                                   {p.valor_pensao_alimenticia > 0 && <span>Pensão {formatCurrency(p.valor_pensao_alimenticia)}</span>}
+                                                  {(p.outros_retidos_terceiros || 0) > 0 && <span>Outros Rep. {formatCurrency(p.outros_retidos_terceiros || 0)}</span>}
                                                   <span>FGTS {formatCurrency(p.valor_fgts)}</span>
                                                 </div>
                                               </div>
@@ -1951,12 +2178,112 @@ export function CltBatchReconciliationModal({
                                                   <span>VT 6% {formatCurrency(p.desconto_vt_6)}</span>
                                                   {p.valor_faltas > 0 && <span>Faltas {formatCurrency(p.valor_faltas)}</span>}
                                                   {(p.desconto_beneficios_folha || 0) > 0 && <span>Desc. Benef. {formatCurrency(p.desconto_beneficios_folha)}</span>}
+                                                  {(p.desconto_afastamentos || 0) > 0 && <span>Afastamento {formatCurrency(p.desconto_afastamentos || 0)}</span>}
+                                                  {(p.desconto_estouro_anterior || 0) > 0 && <span>Estouro Ant. {formatCurrency(p.desconto_estouro_anterior || 0)}</span>}
+                                                  {(p.outros_abatimentos_custo || 0) > 0 && <span>Outros Abat. {formatCurrency(p.outros_abatimentos_custo || 0)}</span>}
+                                                  {(p.circulacao_ja_pago_anterior || 0) > 0 && <span>Pago Mês Ant. {formatCurrency(p.circulacao_ja_pago_anterior || 0)}</span>}
                                                 </div>
                                               </div>
+                                              {(circPagoMes > 0 || (p.circulacao_ja_pago_anterior || 0) > 0) && (
+                                                <div className="p-1.5 rounded bg-teal-50/80 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800">
+                                                  <div className="flex justify-between font-black text-teal-900 dark:text-teal-200">
+                                                    <span>Bloco 3 — Circulação Legal / Pago Fora da Folha</span>
+                                                    <span className="tabular-nums">{formatCurrency(circPagoMes || (p.circulacao_ja_pago_anterior || 0))}</span>
+                                                  </div>
+                                                  <div className="text-[9px] text-teal-800/85 dark:text-teal-300/85">
+                                                    {circPagoMes > 0
+                                                      ? "Líquido Rescisão / Férias / 13º pago na competência (não tratado como desconto)."
+                                                      : "Sinalizado como já pago em competência anterior (abatido para evitar dupla contagem)."}
+                                                  </div>
+                                                </div>
+                                              )}
                                             </div>
+
+                                            {exRubricas.length > 0 && (
+                                              <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                                                <div className="flex flex-wrap items-center justify-between gap-1">
+                                                  <span className="text-[9px] font-black uppercase text-slate-700 dark:text-slate-200 flex items-center gap-1">
+                                                    Exceções &amp; Rubricas Especiais ({exRubricas.length})
+                                                    {unclassifiedInCell > 0 && (
+                                                      <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-900">
+                                                        {unclassifiedInCell} p/ revisar
+                                                      </span>
+                                                    )}
+                                                  </span>
+                                                  <button
+                                                    type="button"
+                                                    disabled={isAnalyzingExceptionsAi}
+                                                    onClick={() => handleAnalyzeExceptionsWithAi(row.rowId)}
+                                                    className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-white text-[9px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                                                    title="Classificar rubricas excepcionais deste colaborador usando IA"
+                                                  >
+                                                    <Sparkles size={10} className="text-emerald-400" />
+                                                    <span>{isAnalyzingExceptionsAi ? "Analisando..." : "IA"}</span>
+                                                  </button>
+                                                </div>
+                                                <div className="space-y-1">
+                                                  {exRubricas.map((ex, exIdx) => (
+                                                    <div
+                                                      key={`${ex.codigo}-${ex.descricao}-${exIdx}`}
+                                                      className="p-1.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1"
+                                                    >
+                                                      <div className="flex items-center justify-between gap-1 text-[9px]">
+                                                        <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                                                          {ex.codigo} {ex.descricao}
+                                                        </span>
+                                                        <span className="font-black tabular-nums text-slate-900 dark:text-white shrink-0">
+                                                          {formatCurrency(ex.valor)}
+                                                        </span>
+                                                      </div>
+                                                      {ex.mirrorProvento && (
+                                                        <div className="text-[9px] font-semibold text-sky-700 dark:text-sky-300">
+                                                          Espelho P: {ex.mirrorProvento.codigo} {ex.mirrorProvento.descricao} ({formatCurrency(ex.mirrorProvento.valor)})
+                                                        </div>
+                                                      )}
+                                                      {ex.explanation && (
+                                                        <div className="text-[9px] text-slate-500 dark:text-slate-400">
+                                                          {ex.explanation}
+                                                        </div>
+                                                      )}
+                                                      <div className="flex flex-wrap items-center gap-1">
+                                                        <select
+                                                          value={ex.block}
+                                                          onChange={(e) =>
+                                                            handleChangeExceptionBlock(
+                                                              row.rowId,
+                                                              cell,
+                                                              exIdx,
+                                                              e.target.value as PayrollExceptionBlock
+                                                            )
+                                                          }
+                                                          className="flex-1 min-h-[28px] px-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[9px] font-bold"
+                                                        >
+                                                          <option value="BLOCO_3_CIRCULACAO_PAGO_MES">3A · Circulação Pago no Mês</option>
+                                                          <option value="BLOCO_3_CIRCULACAO_MES_ANTERIOR">3B · Circulação Já Pago Antes</option>
+                                                          <option value="BLOCO_2_ABATIMENTO_CUSTO">2 · Abatimento Real Custo</option>
+                                                          <option value="BLOCO_1_TERCEIROS">1 · Repasse a Terceiros</option>
+                                                          <option value="UNCLASSIFIED">Revisar (Não Classificada)</option>
+                                                        </select>
+                                                        {ex.block !== "UNCLASSIFIED" && (
+                                                          <button
+                                                            type="button"
+                                                            onClick={() => handleMemorizeExceptionRule(ex)}
+                                                            className="min-h-[28px] px-2 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[9px] font-black cursor-pointer"
+                                                            title="Memorizar esta rubrica para próximas folhas"
+                                                          >
+                                                            Memorizar
+                                                          </button>
+                                                        )}
+                                                      </div>
+                                                    </div>
+                                                  ))}
+                                                </div>
+                                              </div>
+                                            )}
+
                                             <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5 text-[9px] font-bold text-slate-600 dark:text-slate-300">
                                               <span>Custo Folha c/ Repasses+FGTS: <strong className="text-emerald-700 dark:text-emerald-400">{formatCurrency(folhaComRepassesFgts)}</strong></span>
-                                              <span>s/ Repasses: <strong>{formatCurrency(folhaSemRepasses)}</strong></span>
+                                              <span>s/ Repasses (Pago Colab.): <strong>{formatCurrency(folhaSemRepasses)}</strong></span>
                                             </div>
                                           </div>
                                         );
@@ -1998,6 +2325,18 @@ export function CltBatchReconciliationModal({
                                               <div>
                                                 <label className="text-[9px] font-bold text-rose-700 block">Faltas</label>
                                                 <input type="number" step="0.01" value={editPayrollDraft.faltas} onChange={(e) => setEditPayrollDraft({ ...editPayrollDraft, faltas: e.target.value })} className="w-full px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-bold" />
+                                              </div>
+                                              <div>
+                                                <label className="text-[9px] font-bold text-rose-700 block">Afastamento</label>
+                                                <input type="number" step="0.01" value={editPayrollDraft.afastamentos} onChange={(e) => setEditPayrollDraft({ ...editPayrollDraft, afastamentos: e.target.value })} className="w-full px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-bold" />
+                                              </div>
+                                              <div>
+                                                <label className="text-[9px] font-bold text-rose-700 block">Estouro Ant.</label>
+                                                <input type="number" step="0.01" value={editPayrollDraft.estouro} onChange={(e) => setEditPayrollDraft({ ...editPayrollDraft, estouro: e.target.value })} className="w-full px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-bold" />
+                                              </div>
+                                              <div>
+                                                <label className="text-[9px] font-bold text-teal-700 block">Líq. Resc./Fér.</label>
+                                                <input type="number" step="0.01" value={editPayrollDraft.circPagoMes} onChange={(e) => setEditPayrollDraft({ ...editPayrollDraft, circPagoMes: e.target.value })} className="w-full px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-bold" />
                                               </div>
                                               <div>
                                                 <label className="text-[9px] font-bold text-slate-600 block">Adiant.</label>

@@ -620,12 +620,17 @@ export function updateCellDecision(
       (nextPayrollPayload.inss_empregado || 0) +
         (nextPayrollPayload.irrf_empregado || 0) +
         (nextPayrollPayload.valor_consignado || 0) +
-        (nextPayrollPayload.valor_pensao_alimenticia || 0)
+        (nextPayrollPayload.valor_pensao_alimenticia || 0) +
+        (nextPayrollPayload.outros_retidos_terceiros || 0)
     );
     const nextAbatimentos = round2(
       (nextPayrollPayload.desconto_vt_6 || 0) +
         (nextPayrollPayload.valor_faltas || 0) +
-        (nextPayrollPayload.desconto_beneficios_folha || 0)
+        (nextPayrollPayload.desconto_beneficios_folha || 0) +
+        (nextPayrollPayload.desconto_afastamentos || 0) +
+        (nextPayrollPayload.desconto_estouro_anterior || 0) +
+        (nextPayrollPayload.outros_abatimentos_custo || 0) +
+        (nextPayrollPayload.circulacao_ja_pago_anterior || 0)
     );
     nextPayrollPayload.retidos_terceiros_total = nextRetidos;
     nextPayrollPayload.retidos_terceiros_com_fgts = round2(nextRetidos + (nextPayrollPayload.valor_fgts || 0));
@@ -973,7 +978,42 @@ export function buildNonDestructiveCommitAndDivergences(
             Number(baseAdicionais.desconto_beneficios_folha || 0),
             p.desconto_beneficios_folha || 0
           );
+          baseAdicionais.desconto_afastamentos = baseAdd(
+            Number(baseAdicionais.desconto_afastamentos || 0),
+            p.desconto_afastamentos || 0
+          );
+          baseAdicionais.desconto_estouro_anterior = baseAdd(
+            Number(baseAdicionais.desconto_estouro_anterior || 0),
+            p.desconto_estouro_anterior || 0
+          );
+          baseAdicionais.outros_abatimentos_custo = baseAdd(
+            Number(baseAdicionais.outros_abatimentos_custo || 0),
+            p.outros_abatimentos_custo || 0
+          );
+          baseAdicionais.outros_retidos_terceiros = baseAdd(
+            Number(baseAdicionais.outros_retidos_terceiros || 0),
+            p.outros_retidos_terceiros || 0
+          );
+          baseAdicionais.circulacao_pago_mes = baseAdd(
+            Number(baseAdicionais.circulacao_pago_mes || 0),
+            p.circulacao_pago_mes || 0
+          );
+          baseAdicionais.circulacao_ja_pago_anterior = baseAdd(
+            Number(baseAdicionais.circulacao_ja_pago_anterior || 0),
+            p.circulacao_ja_pago_anterior || 0
+          );
           baseAdicionais.desconto_adiantamento = merged.valor_adiantamento;
+          if ((p.exception_rubricas || []).length > 0) {
+            (baseAdicionais as Record<string, unknown>).excecoes_folha_auditadas = (
+              p.exception_rubricas || []
+            ).map((ex) => ({
+              codigo: ex.codigo,
+              descricao: ex.descricao,
+              valor: ex.valor,
+              block: ex.block,
+              source: ex.source,
+            }));
+          }
         }
       }
     }

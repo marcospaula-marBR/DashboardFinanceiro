@@ -67,6 +67,17 @@ const reportSvc = transpileAndRun('src/services/people-clt-divergence-report.ser
 const coverageSvc = transpileAndRun('src/services/people-clt-coverage-audit.service.ts', {
   '@/types/loans': loansTypes,
 });
+const textSearch = transpileAndRun('src/lib/text-search.ts');
+const exceptionsSvc = transpileAndRun('src/services/people-clt-payroll-exceptions.service.ts', {
+  '@/lib/supabase': { supabase: {} },
+  '@/services/people-clt-batch-parser.service': batchParserSvc,
+  '@/lib/text-search': textSearch,
+});
+const {
+  normalizePayrollRubricaRuleKey,
+  recomputePayrollPayloadFromExceptions,
+  applyLearnedRulesToPayrollPayload,
+} = exceptionsSvc;
 
 const { buildPdfPageLayout, parseCltPdfPages } = batchParserSvc;
 const {
@@ -617,4 +628,153 @@ assert.strictEqual(resolveCltCostTotal(pjFin, false), pjFin.realTotal);
 assert.strictEqual(pjFin.realTotal, 5300);
 console.log('   OK!');
 
-console.log('\n✅ TODOS OS 19 CENÁRIOS DA AUDITORIA & CONCILIAÇÃO CLT MULTI-PDF PASSARAM COM SUCESSO!');
+// 20. Exceções de Folha CLT (Extrato Lorran 11/2026: 51 Líquido Rescisão + 988 Afastamento c/ espelho 8398 + 991 Estouro + 208 Pensão)
+console.log('20. Exceções de Folha CLT (Extrato Domínio real Lorran 11/2026 — 3 Blocos Contábeis)...');
+const lorranRescPage = buildPdfPageLayout(15, [
+  { str: 'EXTRATO MENSAL', x: 240, y: 775 },
+  { str: 'Empresa: 648 - MAR BRASIL SERVICOS E LOCACOES LTDA Página: 1/2', x: 20, y: 760 },
+  { str: 'Cálculo: Folha Mensal Emissão: 02/12/2026', x: 20, y: 745 },
+  { str: 'Competência: 11/2026', x: 20, y: 730 },
+  { str: 'Empr.: 2 LORRAN RODRIGUES DE OLIVEIRA Situação: Demitido CPF: 426.879.168-03', x: 20, y: 700 },
+  { str: '8398 HORAS AFASTAMENTO CARCERE 36,67 368,61 P', x: 20, y: 660 },
+  { str: '51 LIQUIDO RESCISAO 0,00 6.251,43 D', x: 300, y: 660 },
+  { str: '9179 SALDO DE SALARIO HORAS 80,67 810,95 P', x: 20, y: 645 },
+  { str: '988 DESCONTO HORAS AFASTADAS 36,67 368,61 D', x: 300, y: 645 },
+  { str: '8125 REFLEXO HORAS EXTRAS DSR 0,00 15,31 P', x: 20, y: 630 },
+  { str: '826 INSS SOBRE RESCISAO 7,50 67,13 D', x: 300, y: 630 },
+  { str: '9382 VALE ALIMENTACAO 168,00 168,00 P', x: 20, y: 615 },
+  { str: '989 INSS 13 SAL.RESCISAO 7,90 174,73 D', x: 300, y: 615 },
+  { str: '150 HORAS EXTRAS 50% 4,57 68,91 P', x: 20, y: 600 },
+  { str: '991 ESTOURO MES ANTERIOR 151,79 151,79 D', x: 300, y: 600 },
+  { str: '8550 13 SALARIO INTEGRAL RESCISAO 10,00 1.843,07 P', x: 20, y: 585 },
+  { str: '208 PENSAO ALIMENTICIA 25% 25,00 2.257,28 D', x: 300, y: 585 },
+  { str: '9592 13o 1/12 INDENIZADO 2,00 368,61 P', x: 20, y: 570 },
+  { str: '28 FERIAS VENCIDAS 1,00 2.211,68 P', x: 20, y: 555 },
+  { str: '64 1/3 FERIAS RESCISAO 33,33 737,23 P', x: 20, y: 540 },
+  { str: '811 FERIAS 1/12 INDENIZADO 1,00 184,31 P', x: 20, y: 525 },
+  { str: '8126 1/3 FERIAS INDENIZADAS RESC 33,33 61,44 P', x: 20, y: 510 },
+  { str: '9591 AVISO PREVIO 33,00 2.432,85 P', x: 20, y: 495 },
+  { str: 'ND: 1 Proventos: 9.270,97 Descontos: 9.270,97 Informativa: 1576,11 Valor FGTS: 1.576,11 Líquido: 0,00', x: 20, y: 460 },
+]);
+const lorranRescParsed = parseCltPdfPages([lorranRescPage], 'EXTRATOS_MAR_BRASIL.pdf', 'h-lorran');
+assert.strictEqual(lorranRescParsed.entries.length, 1);
+const lrPayload = lorranRescParsed.entries[0].payrollPayload;
+assert.strictEqual(lrPayload.valor_holerite, 9270.97);
+assert.strictEqual(lrPayload.inss_empregado, 241.86, '67.13 + 174.73 = 241.86');
+assert.strictEqual(lrPayload.valor_pensao_alimenticia, 2257.28, '208 PENSAO ALIMENTICIA');
+assert.strictEqual(lrPayload.desconto_afastamentos, 368.61, '988 DESCONTO HORAS AFASTADAS');
+assert.strictEqual(lrPayload.desconto_estouro_anterior, 151.79, '991 ESTOURO MES ANTERIOR');
+assert.strictEqual(lrPayload.circulacao_pago_mes, 6251.43, '51 LIQUIDO RESCISAO');
+assert.strictEqual(lrPayload.descontos_abatimento_custo, 520.40, '368.61 + 151.79 = 520.40');
+assert.strictEqual(lrPayload.retidos_terceiros_com_fgts, 4075.25, '241.86 + 2257.28 + 1576.11 = 4075.25');
+assert.strictEqual(lrPayload.unclassified_descontos_total, 0);
+
+const rub988 = lrPayload.exception_rubricas.find((r) => r.codigo === '988');
+assert.ok(rub988 && rub988.mirrorProvento, 'Deve detectar provento espelho 8398 em 988');
+assert.strictEqual(rub988.mirrorProvento.valor, 368.61);
+
+const lorranRescPlan = buildCltReconciliationPlan({
+  entries: lorranRescParsed.entries,
+  employees: [
+    ...employees,
+    { id: 'emp-lorran', name: 'LORRAN RODRIGUES DE OLIVEIRA', company: 'MarBR', linkType: 'CLT', document_id: '426.879.168-03' },
+  ],
+  existingCosts: [],
+});
+const lorranCommit = buildNonDestructiveCommitAndDivergences(lorranRescPlan.rows, [], []);
+assert.strictEqual(lorranCommit.commitPayloads.length, 1);
+const lorranFinResc = calculateRowFinancials(lorranCommit.commitPayloads[0], true);
+assert.strictEqual(lorranFinResc.realTotal, 6251.43, 'Sem Repasses: Líquido Rescisão pago ao colaborador');
+assert.strictEqual(lorranFinResc.custoEmpresaTotal, 10326.68, 'Com Repasses+FGTS: 9270.97 - 520.40 + 1576.11 = 10326.68');
+assert.strictEqual(
+  Math.round((lorranFinResc.custoEmpresaTotal - lorranFinResc.realTotal) * 100) / 100,
+  4075.25,
+  'Diferença exata entre Custo Empresa e Pago ao Colaborador = Terceiros + FGTS'
+);
+console.log('   OK!');
+
+// 21. Rubrica inédita (UNCLASSIFIED) -> reclassificação manual/IA + aplicação automática de regra memorizada
+console.log('21. Rubrica inédita UNCLASSIFIED -> reclassificação e applyLearnedRulesToPayrollPayload...');
+const customPage = buildPdfPageLayout(2, [
+  { str: 'EXTRATO MENSAL', x: 240, y: 775 },
+  { str: 'Empresa: 1 - DZM SERVICOS Página: 1/1', x: 20, y: 760 },
+  { str: 'Competência: 11/2026', x: 20, y: 730 },
+  { str: 'Empr.: 10 Flavio Pereira da Silva Situação: Ativo CPF: 222.333.444-55', x: 20, y: 700 },
+  { str: '8781 HORAS NORMAIS 220,00 2.500,00 P', x: 20, y: 660 },
+  { str: '777 DESCONTO DANO MATERIAL 1,00 120,00 D', x: 300, y: 660 },
+  { str: 'ND: 1 Proventos: 2.500,00 Descontos: 120,00 Valor FGTS: 200,00 Líquido: 2.380,00', x: 20, y: 620 },
+]);
+const customParsed = parseCltPdfPages([customPage], 'EXTRATOS_DZM.pdf', 'h-custom');
+const cp = customParsed.entries[0].payrollPayload;
+assert.strictEqual(cp.unclassified_descontos_total, 120);
+assert.strictEqual(cp.exception_rubricas[0].block, 'UNCLASSIFIED');
+
+const ruleKey = normalizePayrollRubricaRuleKey('777', 'DESCONTO DANO MATERIAL');
+const learnedApplied = applyLearnedRulesToPayrollPayload(cp, {
+  [ruleKey]: {
+    ruleKey,
+    codigo: '777',
+    descricao: 'DESCONTO DANO MATERIAL',
+    block: 'BLOCO_2_ABATIMENTO_CUSTO',
+    updatedAt: '2026-12-16T12:00:00Z',
+  },
+});
+assert.strictEqual(learnedApplied.unclassified_descontos_total, 0);
+assert.strictEqual(learnedApplied.outros_abatimentos_custo, 120);
+assert.strictEqual(learnedApplied.descontos_abatimento_custo, 120);
+console.log('   OK!');
+
+// 22. Férias pagas no mês (3A) vs reclassificada como já paga em mês anterior (3B)
+console.log('22. Líquido Férias 3A (Pago no Mês) vs 3B (Já Pago Anterior)...');
+const feriasPage = buildPdfPageLayout(3, [
+  { str: 'EXTRATO MENSAL', x: 240, y: 775 },
+  { str: 'Empresa: 1 - DZM SERVICOS Página: 1/1', x: 20, y: 760 },
+  { str: 'Competência: 11/2026', x: 20, y: 730 },
+  { str: 'Empr.: 10 Flavio Pereira da Silva Situação: Ativo CPF: 222.333.444-55', x: 20, y: 700 },
+  { str: '28 FERIAS NORMAIS 30,00 3.000,00 P', x: 20, y: 660 },
+  { str: '99 LIQUIDO DE FERIAS 1,00 2.700,00 D', x: 300, y: 660 },
+  { str: '998 I.N.S.S. 10,00 300,00 D', x: 300, y: 645 },
+  { str: 'ND: 1 Proventos: 3.000,00 Descontos: 3.000,00 Valor FGTS: 240,00 Líquido: 0,00', x: 20, y: 610 },
+]);
+const feriasParsed = parseCltPdfPages([feriasPage], 'EXTRATOS_DZM.pdf', 'h-ferias');
+const fp3A = feriasParsed.entries[0].payrollPayload;
+assert.strictEqual(fp3A.circulacao_pago_mes, 2700);
+const fin3A = calculateRowFinancials(
+  {
+    vinculo_tipo: 'CLT',
+    valor_holerite: fp3A.valor_holerite,
+    valor_descontos: fp3A.valor_descontos,
+    inss_empregado: fp3A.inss_empregado,
+    valor_fgts: fp3A.valor_fgts,
+    verbas_adicionais: { circulacao_pago_mes: fp3A.circulacao_pago_mes },
+  },
+  true
+);
+assert.strictEqual(fin3A.realTotal, 2700);
+assert.strictEqual(fin3A.custoEmpresaTotal, 3240, '3000 + 240 FGTS = 3240');
+
+const fp3B = recomputePayrollPayloadFromExceptions(
+  fp3A,
+  fp3A.exception_rubricas.map((e) => ({ ...e, block: 'BLOCO_3_CIRCULACAO_MES_ANTERIOR' }))
+);
+assert.strictEqual(fp3B.circulacao_pago_mes, 0);
+assert.strictEqual(fp3B.circulacao_ja_pago_anterior, 2700);
+const fin3B = calculateRowFinancials(
+  {
+    vinculo_tipo: 'CLT',
+    valor_holerite: fp3B.valor_holerite,
+    valor_descontos: fp3B.valor_descontos,
+    inss_empregado: fp3B.inss_empregado,
+    valor_fgts: fp3B.valor_fgts,
+    verbas_adicionais: {
+      circulacao_pago_mes: fp3B.circulacao_pago_mes,
+      circulacao_ja_pago_anterior: fp3B.circulacao_ja_pago_anterior,
+    },
+  },
+  true
+);
+assert.strictEqual(fin3B.realTotal, 0, 'Não soma novamente quando já pago em mês anterior');
+assert.strictEqual(fin3B.custoEmpresaTotal, 540, 'Apenas INSS (300) + FGTS (240) da competência');
+console.log('   OK!');
+
+console.log('\n✅ TODOS OS 22 CENÁRIOS DA AUDITORIA & CONCILIAÇÃO CLT MULTI-PDF PASSARAM COM SUCESSO!');

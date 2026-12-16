@@ -5571,12 +5571,16 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
                                                       <span className="text-rose-650 dark:text-rose-400 font-extrabold tabular-nums">+{formatCurrency(c.valor_rescisao)}</span>
                                                     </div>
                                                   )}
-                                                  {c.verbas_adicionais && Object.entries(c.verbas_adicionais).map(([name, val]) => val >= 0 ? (
-                                                    <div key={name} className="flex justify-between items-center py-0.5 border-t border-dashed border-slate-200/50">
-                                                      <span className="text-indigo-650 dark:text-indigo-400 font-semibold">{name}:</span>
-                                                      <span className="text-indigo-650 dark:text-indigo-400 font-extrabold tabular-nums">+{formatCurrency(val)}</span>
-                                                    </div>
-                                                  ) : null)}
+                                                  {c.verbas_adicionais && Object.entries(c.verbas_adicionais).map(([name, val]) => {
+                                                    if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) return null;
+                                                    if (['desconto_vt', 'desconto_adiantamento', 'desconto_beneficios_folha', 'desconto_afastamentos', 'desconto_estouro_anterior', 'outros_abatimentos_custo', 'outros_retidos_terceiros', 'circulacao_pago_mes', 'circulacao_ja_pago_anterior', 'inss_empregado', 'irrf_empregado', 'valor_fgts', 'valor_faltas', 'valor_consignado', 'valor_pensao_alimenticia', 'outros_ajustes'].includes(name)) return null;
+                                                    return (
+                                                      <div key={name} className="flex justify-between items-center py-0.5 border-t border-dashed border-slate-200/50">
+                                                        <span className="text-teal-700 dark:text-teal-400 font-semibold">{name}:</span>
+                                                        <span className="text-teal-700 dark:text-teal-400 font-extrabold tabular-nums">+{formatCurrency(val)}</span>
+                                                      </div>
+                                                    );
+                                                  })}
                                                 </div>
 
                                                 {/* Coluna de Descontos (2 Blocos Contábeis) */}
@@ -5584,7 +5588,7 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
                                                   const discFin = calculateRowFinancials(c, true);
                                                   return (
                                                     <div className="space-y-1.5 bg-red-50/10 dark:bg-red-950/5 p-2 rounded-lg border border-red-100/20 text-left">
-                                                      <span className="text-[9px] font-black text-red-700 dark:text-red-400 uppercase tracking-wider block border-b border-red-100/20 pb-0.5 font-sans">Descontos & Encargos (2 Blocos)</span>
+                                                      <span className="text-[9px] font-black text-red-700 dark:text-red-400 uppercase tracking-wider block border-b border-red-100/20 pb-0.5 font-sans">Descontos & Encargos (3 Blocos)</span>
 
                                                       {/* Bloco 1: Retidos para Terceiros + FGTS */}
                                                       <div className="p-1.5 rounded bg-sky-50/60 dark:bg-sky-950/20 border border-sky-200/60 dark:border-sky-800/40 space-y-0.5">
@@ -5614,6 +5618,12 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
                                                           <div className="flex justify-between items-center text-[10px]">
                                                             <span className="text-slate-500">Pensão / Outros Rep.:</span>
                                                             <span className="text-sky-700 dark:text-sky-300 font-bold tabular-nums">-{formatCurrency(discFin.pensao)}</span>
+                                                          </div>
+                                                        )}
+                                                        {discFin.outrosRetidosTerceiros > 0 && (
+                                                          <div className="flex justify-between items-center text-[10px]">
+                                                            <span className="text-slate-500">Outros Repasses:</span>
+                                                            <span className="text-sky-700 dark:text-sky-300 font-bold tabular-nums">-{formatCurrency(discFin.outrosRetidosTerceiros)}</span>
                                                           </div>
                                                         )}
                                                         {discFin.fgts > 0 && (
@@ -5648,9 +5658,49 @@ export function ProfileDrawer({ isOpen, onClose, employeeId, onDataChanged, isTe
                                                             <span className="text-rose-600 dark:text-rose-400 font-bold tabular-nums">-{formatCurrency(discFin.descBeneficiosFolha)}</span>
                                                           </div>
                                                         )}
+                                                        {discFin.descAfastamentos > 0 && (
+                                                          <div className="flex justify-between items-center text-[10px]">
+                                                            <span className="text-slate-500">Afastamentos / Aviso:</span>
+                                                            <span className="text-rose-600 dark:text-rose-400 font-bold tabular-nums">-{formatCurrency(discFin.descAfastamentos)}</span>
+                                                          </div>
+                                                        )}
+                                                        {discFin.descEstouroAnterior > 0 && (
+                                                          <div className="flex justify-between items-center text-[10px]">
+                                                            <span className="text-slate-500">Estouro Mês Anterior:</span>
+                                                            <span className="text-rose-600 dark:text-rose-400 font-bold tabular-nums">-{formatCurrency(discFin.descEstouroAnterior)}</span>
+                                                          </div>
+                                                        )}
+                                                        {discFin.outrosAbatimentosCusto > 0 && (
+                                                          <div className="flex justify-between items-center text-[10px]">
+                                                            <span className="text-slate-500">Outros Abatimentos:</span>
+                                                            <span className="text-rose-600 dark:text-rose-400 font-bold tabular-nums">-{formatCurrency(discFin.outrosAbatimentosCusto)}</span>
+                                                          </div>
+                                                        )}
                                                       </div>
 
-                                                      {c.verbas_adicionais && Object.entries(c.verbas_adicionais).map(([name, val]) => val < 0 ? (
+                                                      {/* Bloco 3: Circulação Legal / Pago Fora da Folha */}
+                                                      {(discFin.circulacaoPagoMes > 0 || discFin.circulacaoMesAnterior > 0) && (
+                                                        <div className="p-1.5 rounded bg-teal-50/70 dark:bg-teal-950/20 border border-teal-200/70 dark:border-teal-800/40 space-y-0.5">
+                                                          <div className="flex justify-between items-center text-[9px] font-black text-teal-800 dark:text-teal-300 uppercase">
+                                                            <span>Bloco 3 · Circulação Resc./Férias</span>
+                                                            <span className="tabular-nums">{formatCurrency(discFin.circulacaoPagoMes || discFin.circulacaoMesAnterior)}</span>
+                                                          </div>
+                                                          {discFin.circulacaoPagoMes > 0 && (
+                                                            <div className="flex justify-between items-center text-[10px]">
+                                                              <span className="text-slate-500">Pago no Mês (TRCT/Férias):</span>
+                                                              <span className="text-teal-700 dark:text-teal-300 font-bold tabular-nums">{formatCurrency(discFin.circulacaoPagoMes)}</span>
+                                                            </div>
+                                                          )}
+                                                          {discFin.circulacaoMesAnterior > 0 && (
+                                                            <div className="flex justify-between items-center text-[10px]">
+                                                              <span className="text-slate-500">Já Pago em Mês Anterior:</span>
+                                                              <span className="text-rose-600 dark:text-rose-400 font-bold tabular-nums">-{formatCurrency(discFin.circulacaoMesAnterior)}</span>
+                                                            </div>
+                                                          )}
+                                                        </div>
+                                                      )}
+
+                                                      {c.verbas_adicionais && Object.entries(c.verbas_adicionais).map(([name, val]) => (typeof val === 'number' && Number.isFinite(val) && val < 0) ? (
                                                         <div key={name} className="flex justify-between items-center py-0.5 border-t border-dashed border-slate-200/50 text-[10px]">
                                                           <span className="text-rose-600 dark:text-rose-400 font-semibold">{name}:</span>
                                                           <span className="text-rose-600 dark:text-rose-400 font-extrabold tabular-nums">-{formatCurrency(Math.abs(val))}</span>

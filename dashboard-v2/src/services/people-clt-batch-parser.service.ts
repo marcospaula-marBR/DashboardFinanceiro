@@ -65,6 +65,24 @@ export interface CltBatchWarning {
   details?: string;
 }
 
+export type PayrollExceptionBlock =
+  | 'BLOCO_1_TERCEIROS'
+  | 'BLOCO_2_ABATIMENTO_CUSTO'
+  | 'BLOCO_3_CIRCULACAO_PAGO_MES'
+  | 'BLOCO_3_CIRCULACAO_MES_ANTERIOR'
+  | 'UNCLASSIFIED';
+
+export interface CltPayrollExceptionRubrica {
+  codigo: string;
+  descricao: string;
+  valor: number;
+  block: PayrollExceptionBlock;
+  source: 'deterministic' | 'learned_rule' | 'ai_suggested' | 'manual';
+  mirrorProvento?: { codigo: string; descricao: string; valor: number } | null;
+  confidence?: 'alta' | 'media' | 'baixa';
+  explanation?: string;
+}
+
 export interface CltPayrollPayload {
   valor_fixo: number;
   valor_holerite: number;
@@ -80,6 +98,14 @@ export interface CltPayrollPayload {
   irrf_empregado: number;
   desconto_vt_6: number;
   desconto_beneficios_folha: number;
+  desconto_afastamentos?: number;
+  desconto_estouro_anterior?: number;
+  outros_abatimentos_custo?: number;
+  outros_retidos_terceiros?: number;
+  circulacao_pago_mes?: number;
+  circulacao_ja_pago_anterior?: number;
+  unclassified_descontos_total?: number;
+  exception_rubricas?: CltPayrollExceptionRubrica[];
   valor_adiantamento: number;
   valor_faltas: number;
   dias_faltas: number;
@@ -702,14 +728,25 @@ function classifyDominioRubricas(
   let irrf = 0;
   let descVt6 = 0;
   let descBenefFolha = 0;
+  let descAfastamentos = 0;
+  let descEstouroAnterior = 0;
+  let circulacaoPagoMes = 0;
+  let unclassifiedDescontosTotal = 0;
   let adiant = 0;
   let faltas = 0;
   let consig = 0;
   let pensao = 0;
+  const exceptionRubricas: CltPayrollExceptionRubrica[] = [];
+
+  const findMirrorProvento = (val: number) => {
+    const match = proventos.find((p) => Math.abs(p.valor - val) <= 0.01 && p.valor > 0);
+    return match ? { codigo: match.codigo, descricao: match.descricao, valor: match.valor } : null;
+  };
 
   for (const r of descontos) {
     const cod = r.codigo.replace(/\D/g, '');
     const desc = normalizeNoAccentUpper(r.descricao);
+    const mirrorProvento = findMirrorProvento(r.valor);
 
     if (['998', '826', '989'].includes(cod) || desc.includes('I.N.S.S') || desc.includes('INSS')) {
       inss = round2(inss + r.valor);
@@ -735,6 +772,78 @@ function classifyDominioRubricas(
       desc.includes('CONSIGNAD')
     ) {
       consig = round2(consig + r.valor);
+    } else if (
+      cod === '988' ||
+      desc.includes('HORAS AFASTAD') ||
+      desc.includes('DIAS AFASTAD') ||
+      desc.includes('AFASTAMENTO') ||
+      desc.includes('LICENCA SEM VENC') ||
+      desc.includes('AVISO PREVIO DESCONT')
+    ) {
+      descAfastamentos = round2(descAfastamentos + r.valor);
+      exceptionRubricas.push({
+        codigo: r.codigo,
+        descricao: r.descricao,
+        valor: r.valor,
+        block: 'BLOCO_2_ABATIMENTO_CUSTO',
+        source: 'deterministic',
+        mirrorProvento,
+        confidence: 'alta',
+        explanation: mirrorProvento
+          ? `Abate o custo pois espelha o provento ${mirrorProvento.codigo} (${mirrorProvento.descricao}) não desembolsado.`
+          : 'Desconto de afastamento/aviso que reduz o custo efetivo da folha.',
+      });
+    } else if (
+      cod === '991' ||
+      desc.includes('ESTOURO') ||
+      desc.includes('SALDO NEGATIVO') ||
+      desc.includes('INSUFICIENCIA DE SALDO') ||
+      desc.includes('ARREDONDAMENTO ANTERIOR')
+    ) {
+      descEstouroAnterior = round2(descEstouroAnterior + r.valor);
+      exceptionRubricas.push({
+        codigo: r.codigo,
+        descricao: r.descricao,
+        valor: r.valor,
+        block: 'BLOCO_2_ABATIMENTO_CUSTO',
+        source: 'deterministic',
+        mirrorProvento,
+        confidence: 'alta',
+        explanation: 'Compensação de estouro/saldo negativo do mês anterior (abate o desembolso deste mês).',
+      });
+    } else if (
+      cod === '51' ||
+      desc.includes('LIQUIDO RESCIS') ||
+      desc.includes('LIQUIDO DE RESCIS') ||
+      desc.includes('LIQUIDO FERIAS') ||
+      desc.includes('LIQUIDO DE FERIAS') ||
+      desc.includes('FERIAS PAGAS') ||
+      desc.includes('ADIANTAMENTO DE FERIAS') ||
+      desc.includes('ADIANTAMENTO 13') ||
+      desc.includes('1A PARCELA 13') ||
+      desc.includes('PRIMEIRA PARCELA 13')
+    ) {
+      circulacaoPagoMes = round2(circulacaoPagoMes + r.valor);
+      exceptionRubricas.push({
+        codigo: r.codigo,
+        descricao: r.descricao,
+        valor: r.valor,
+        block: 'BLOCO_3_CIRCULACAO_PAGO_MES',
+        source: 'deterministic',
+        mirrorProvento,
+        confidence: 'alta',
+        explanation: 'Líquido pago ao colaborador em recibo próprio (TRCT/Férias/13º) circulando em folha; compõe o valor pago no mês.',
+      });
+    } else if (r.valor > 0) {
+      unclassifiedDescontosTotal = round2(unclassifiedDescontosTotal + r.valor);
+      exceptionRubricas.push({
+        codigo: r.codigo,
+        descricao: r.descricao,
+        valor: r.valor,
+        block: 'UNCLASSIFIED',
+        source: 'deterministic',
+        mirrorProvento,
+      });
     }
   }
 
@@ -747,7 +856,9 @@ function classifyDominioRubricas(
   }
 
   const retidosTerceirosTotal = round2(inss + irrf + consig + pensao);
-  const descontosAbatimentoCusto = round2(descVt6 + faltas + descBenefFolha);
+  const descontosAbatimentoCusto = round2(
+    descVt6 + faltas + descBenefFolha + descAfastamentos + descEstouroAnterior
+  );
 
   return {
     valor_fixo: valorFixo,
@@ -762,6 +873,14 @@ function classifyDominioRubricas(
     irrf_empregado: irrf,
     desconto_vt_6: descVt6,
     desconto_beneficios_folha: descBenefFolha,
+    desconto_afastamentos: descAfastamentos,
+    desconto_estouro_anterior: descEstouroAnterior,
+    outros_abatimentos_custo: 0,
+    outros_retidos_terceiros: 0,
+    circulacao_pago_mes: circulacaoPagoMes,
+    circulacao_ja_pago_anterior: 0,
+    unclassified_descontos_total: unclassifiedDescontosTotal,
+    exception_rubricas: exceptionRubricas,
     valor_adiantamento: adiant,
     valor_faltas: faltas,
     dias_faltas: 0,

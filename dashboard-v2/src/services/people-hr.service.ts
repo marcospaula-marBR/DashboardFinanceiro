@@ -97,11 +97,17 @@ export interface RowFinancials {
   glosaBonus?: number;
   deducoes?: number;
   deducoesTotal?: number;
-  // Blocos Contábeis CLT (Com/Sem Repasses a Terceiros + FGTS vs Abatimentos Reais de Custo)
+  // Blocos Contábeis CLT (Com/Sem Repasses a Terceiros + FGTS vs Abatimentos Reais vs Circulação/Exceções)
   fgts: number;
   retidosTerceiros: number;
   retidosTerceirosComFgts: number;
   descBeneficiosFolha: number;
+  descAfastamentos: number;
+  descEstouroAnterior: number;
+  outrosAbatimentosCusto: number;
+  outrosRetidosTerceiros: number;
+  circulacaoPagoMes: number;
+  circulacaoMesAnterior: number;
   descontosAbatimentoCusto: number;
   custoEmpresaTotal: number;
   realTotal: number;
@@ -147,6 +153,14 @@ export function calculateRowFinancials(cost: Partial<MonthlyCost>, isCLT: boolea
 
     const liquidoFolha = Math.max(0, proventosFolha - descontosFolha);
 
+    const adicionaisMap = (cost.verbas_adicionais as Record<string, unknown> | undefined) || {};
+    const descAfastamentos = Number(adicionaisMap.desconto_afastamentos) || 0;
+    const descEstouroAnterior = Number(adicionaisMap.desconto_estouro_anterior) || 0;
+    const outrosAbatimentosCusto = Number(adicionaisMap.outros_abatimentos_custo) || 0;
+    const outrosRetidosTerceiros = Number(adicionaisMap.outros_retidos_terceiros) || 0;
+    const circulacaoPagoMes = Number(adicionaisMap.circulacao_pago_mes) || 0;
+    const circulacaoMesAnterior = Number(adicionaisMap.circulacao_ja_pago_anterior) || 0;
+
     const adiantamento = Number(cost.valor_adiantamento) || 0;
     const vt = Number(cost.valor_vt) || 0;
     const vr = Number(cost.valor_vr) || 0;
@@ -154,14 +168,14 @@ export function calculateRowFinancials(cost: Partial<MonthlyCost>, isCLT: boolea
     const bonus = Number(cost.valor_bonus) || 0;
     const ajudaCusto = Number(cost.valor_ajuda_custo) || 0;
     const beneficios = vt + vr + cesta + bonus + ajudaCusto;
-    const extraFolha = adiantamento + beneficios;
+    const extraFolha = adiantamento + circulacaoPagoMes + beneficios;
 
     const realTotal = Math.round((liquidoFolha + extraFolha) * 100) / 100;
-    const fgts = Number(cost.valor_fgts || (cost.verbas_adicionais as any)?.valor_fgts) || 0;
-    const descBeneficiosFolha = Number((cost as any).desconto_beneficios_folha || (cost.verbas_adicionais as any)?.desconto_beneficios_folha) || 0;
-    const retidosTerceiros = Math.round((inss + irrf + consig + pensao) * 100) / 100;
+    const fgts = Number(cost.valor_fgts || adicionaisMap.valor_fgts) || 0;
+    const descBeneficiosFolha = Number((cost as any).desconto_beneficios_folha || adicionaisMap.desconto_beneficios_folha) || 0;
+    const retidosTerceiros = Math.round((inss + irrf + consig + pensao + outrosRetidosTerceiros) * 100) / 100;
     const retidosTerceirosComFgts = Math.round((retidosTerceiros + fgts) * 100) / 100;
-    const descontosAbatimentoCusto = Math.round((descVt + faltas + descBeneficiosFolha) * 100) / 100;
+    const descontosAbatimentoCusto = Math.round((descVt + faltas + descBeneficiosFolha + descAfastamentos + descEstouroAnterior + outrosAbatimentosCusto + circulacaoMesAnterior) * 100) / 100;
     const custoEmpresaTotal = Math.round((Math.max(0, proventosFolha - descontosAbatimentoCusto) + fgts + beneficios) * 100) / 100;
 
     return {
@@ -196,6 +210,12 @@ export function calculateRowFinancials(cost: Partial<MonthlyCost>, isCLT: boolea
       retidosTerceiros,
       retidosTerceirosComFgts,
       descBeneficiosFolha,
+      descAfastamentos,
+      descEstouroAnterior,
+      outrosAbatimentosCusto,
+      outrosRetidosTerceiros,
+      circulacaoPagoMes,
+      circulacaoMesAnterior,
       descontosAbatimentoCusto,
       custoEmpresaTotal,
       realTotal,
@@ -247,6 +267,12 @@ export function calculateRowFinancials(cost: Partial<MonthlyCost>, isCLT: boolea
       retidosTerceiros: 0,
       retidosTerceirosComFgts: 0,
       descBeneficiosFolha: 0,
+      descAfastamentos: 0,
+      descEstouroAnterior: 0,
+      outrosAbatimentosCusto: 0,
+      outrosRetidosTerceiros: 0,
+      circulacaoPagoMes: 0,
+      circulacaoMesAnterior: 0,
       descontosAbatimentoCusto: 0,
       custoEmpresaTotal: realTotal,
       realTotal,

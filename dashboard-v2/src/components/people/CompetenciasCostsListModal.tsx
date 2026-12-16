@@ -2713,7 +2713,9 @@ export function CompetenciasCostsListModal({
                                 </span>
                                 <div className="flex flex-wrap gap-1.5">
                                   {Object.entries(cost.verbas_adicionais).map(([rubricaKey, rubricaVal]: [string, any]) => {
-                                    const valNum = typeof rubricaVal === 'number' ? rubricaVal : (rubricaVal?.valor || 0);
+                                    if (Array.isArray(rubricaVal)) return null;
+                                    const valNum = typeof rubricaVal === 'number' ? rubricaVal : Number(rubricaVal?.valor || 0);
+                                    if (!Number.isFinite(valNum)) return null;
                                     const isProv = rubricaVal?.tipo === 'provento' || (!rubricaVal?.tipo && valNum >= 0);
                                     return (
                                       <span 
