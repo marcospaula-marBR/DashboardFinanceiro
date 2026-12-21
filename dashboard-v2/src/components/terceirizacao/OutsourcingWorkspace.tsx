@@ -46,6 +46,11 @@ import {
   mergeImportedRepasses,
 } from '@/services/outsourcing-repass-ai.service';
 import { buildRepassLineFromOmiePayableReceipt } from '@/services/outsourcing-omie-payable.service';
+import {
+  classifyRepassLineOmieOrigin,
+  formatOmieLiveStatusBadge,
+  type OmieLiveStatusSnapshot,
+} from '@/services/outsourcing-omie-advances.service';
 import { VersionBadge } from '@/components/layout/VersionBadge';
 
 type WorkspaceTab = 'main' | 'summary' | 'settlement' | 'audit';
@@ -227,6 +232,8 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
   const [isRepassAiModalOpen, setIsRepassAiModalOpen] = useState(false);
   const [isOmiePayableModalOpen, setIsOmiePayableModalOpen] = useState(false);
   const [isOmieAdvancesModalOpen, setIsOmieAdvancesModalOpen] = useState(false);
+  const [omieLiveStatuses, setOmieLiveStatuses] = useState<Record<number, OmieLiveStatusSnapshot>>({});
+  const [checkingOmieStatusIds, setCheckingOmieStatusIds] = useState<number[]>([]);
   const skipNextLoadRef = useRef(false);
   const hasInitializedCompRef = useRef(false);
 
@@ -1403,6 +1410,99 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
   };
 
   const cleanActiveComp = competencia.slice(0, 7);
+
+  const omieLinkedTitleIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const line of repassLines) {
+      const info = classifyRepassLineOmieOrigin(line);
+      if (info.omieTitleId) ids.add(info.omieTitleId);
+    }
+    return Array.from(ids);
+  }, [repassLines]);
+
+  const handleRefreshOmieStatuses = async (targetIds?: number[]) => {
+    const ids = (targetIds && targetIds.length > 0 ? targetIds : omieLinkedTitleIds).slice(0, 30);
+    if (ids.length === 0) return;
+
+    setCheckingOmieStatusIds(prev => Array.from(new Set([...prev, ...ids])));
+    try {
+      const res = await fetch('/api/terceirizacao/omie-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ titleIds: ids }),
+      });
+      const data = (await res.json()) as {
+        success?: boolean;
+        error?: string;
+        statuses?: Record<number, OmieLiveStatusSnapshot>;
+      };
+      if (!res.ok || !data.success || !data.statuses) {
+        setError(data.error || 'Não foi possível consultar os status no Omie.');
+        return;
+      }
+      setOmieLiveStatuses(prev => ({ ...prev, ...data.statuses }));
+    } catch {
+      setError('Falha de comunicação ao consultar status dos títulos no Omie.');
+    } finally {
+      setCheckingOmieStatusIds(prev => prev.filter(id => !ids.includes(id)));
+    }
+  };
+
+  const renderRepassOmieBadge = (line: RepassLine) => {
+    const origin = classifyRepassLineOmieOrigin(line);
+    if (origin.kind === 'manual') return null;
+
+    if (origin.kind === 'simulated') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 mt-1">
+          {origin.defaultLabel}
+        </span>
+      );
+    }
+
+    const titleId = origin.omieTitleId;
+    const live = titleId ? omieLiveStatuses[titleId] : undefined;
+    const isChecking = titleId ? checkingOmieStatusIds.includes(titleId) : false;
+
+    let label = origin.defaultLabel;
+    let toneCls =
+      origin.kind === 'advance_paid'
+        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+        : 'bg-amber-50 text-amber-800 border-amber-200';
+
+    if (live) {
+      const fmtBadge = formatOmieLiveStatusBadge(live);
+      label = fmtBadge.label;
+      if (fmtBadge.tone === 'emerald') toneCls = 'bg-emerald-50 text-emerald-700 border-emerald-200';
+      else if (fmtBadge.tone === 'amber') toneCls = 'bg-amber-50 text-amber-800 border-amber-200';
+      else if (fmtBadge.tone === 'red') toneCls = 'bg-red-50 text-red-700 border-red-200';
+      else if (fmtBadge.tone === 'blue') toneCls = 'bg-blue-50 text-blue-800 border-blue-200';
+      else toneCls = 'bg-slate-100 text-slate-700 border-slate-200';
+    }
+
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 mt-1">
+        <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border ${toneCls}`}>
+          <span>#{titleId}</span>
+          <span>·</span>
+          <span>{label}</span>
+        </span>
+        {titleId && (
+          <button
+            type="button"
+            disabled={isChecking}
+            onClick={() => handleRefreshOmieStatuses([titleId])}
+            title="Consultar status atual deste título no Omie"
+            aria-label={`Atualizar status do título Omie ${titleId}`}
+            className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw size={10} className={isChecking ? 'animate-spin' : ''} />
+            <span className="sr-only sm:not-sr-only">Status</span>
+          </button>
+        )}
+      </div>
+    );
+  };
 
   const currentCompOmieLogs = useMemo(
     () =>
@@ -2603,6 +2703,17 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
                   <Landmark size={14} className="text-blue-600" /> Repasses Efetuados
                 </h2>
                 <div className="flex flex-wrap items-center gap-2">
+                  {omieLinkedTitleIds.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={checkingOmieStatusIds.length > 0}
+                      onClick={() => handleRefreshOmieStatuses()}
+                      className="min-h-[44px] flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 disabled:opacity-50 rounded-xl text-xs font-bold uppercase transition-all active:scale-95 cursor-pointer"
+                    >
+                      <RefreshCw size={14} className={checkingOmieStatusIds.length > 0 ? 'animate-spin' : ''} />
+                      <span>Atualizar Status Omie</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setIsOmieAdvancesModalOpen(true)}
@@ -2669,6 +2780,7 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
                         onChange={e => handleRepassLineChange(line.id, 'notes', e.target.value)}
                         className="w-full min-h-[40px] bg-white border border-slate-200 rounded-lg px-2.5 py-1 text-xs text-slate-700"
                       />
+                      {renderRepassOmieBadge(line)}
                       <DecimalInput
                         value={line.amount}
                         onChange={v => handleRepassLineChange(line.id, 'amount', v)}
@@ -2727,6 +2839,7 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
                               onChange={e => handleRepassLineChange(line.id, 'notes', e.target.value)}
                               className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 text-xs text-slate-700 outline-none focus:border-blue-400"
                             />
+                            {renderRepassOmieBadge(line)}
                           </td>
                           <td className="py-2.5 px-4 text-right">
                             <DecimalInput
@@ -2763,6 +2876,17 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
 
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
+                  {omieLinkedTitleIds.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={checkingOmieStatusIds.length > 0}
+                      onClick={() => handleRefreshOmieStatuses()}
+                      className="min-h-[44px] flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 disabled:opacity-50 rounded-xl text-xs font-bold uppercase transition-all active:scale-95 cursor-pointer"
+                    >
+                      <RefreshCw size={14} className={checkingOmieStatusIds.length > 0 ? 'animate-spin' : ''} />
+                      <span>Atualizar Status Omie</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setIsOmieAdvancesModalOpen(true)}

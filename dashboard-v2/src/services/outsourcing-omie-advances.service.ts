@@ -598,3 +598,92 @@ export function buildOmieReclassifyPayload(params: {
 
   return payload;
 }
+
+export type OmieRepassOriginKind = 'advance_paid' | 'payable_open' | 'simulated' | 'manual';
+
+export interface OmieRepassOriginInfo {
+  kind: OmieRepassOriginKind;
+  omieTitleId: number | null;
+  defaultLabel: string;
+}
+
+export interface OmieLiveStatusSnapshot {
+  codigoLancamentoOmie: number;
+  status: string;
+  dataBaixa: string | null;
+  dataVencimento: string | null;
+  dataEntrada: string | null;
+  categoriaCodigo: string | null;
+  valorDocumento: number;
+  valorPago: number;
+  error?: string;
+}
+
+/**
+ * Classifica visualmente a origem de uma linha de Repasses Efetuados
+ * a partir da tag gravada nas observações.
+ */
+export function classifyRepassLineOmieOrigin(
+  line: Pick<RepassLine, 'notes'>
+): OmieRepassOriginInfo {
+  const notes = String(line?.notes || '');
+  if (!notes.trim()) {
+    return { kind: 'manual', omieTitleId: null, defaultLabel: '' };
+  }
+
+  if (/\[Omie\s+SIMULADO\]/i.test(notes)) {
+    return { kind: 'simulated', omieTitleId: null, defaultLabel: 'Omie Simulado' };
+  }
+
+  const omieTitleId = extractOmieTitleIdFromNotes(notes);
+  if (!omieTitleId) {
+    return { kind: 'manual', omieTitleId: null, defaultLabel: '' };
+  }
+
+  const normNotes = notes
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  if (normNotes.includes('saldo contas a pagar')) {
+    return { kind: 'payable_open', omieTitleId, defaultLabel: 'Em Aberto (Omie)' };
+  }
+
+  if (normNotes.includes('antecipacao dzm')) {
+    return { kind: 'advance_paid', omieTitleId, defaultLabel: 'Pago · Antecipação DZM' };
+  }
+
+  return { kind: 'payable_open', omieTitleId, defaultLabel: 'Vinculado ao Omie' };
+}
+
+/**
+ * Converte o status ao vivo retornado por `ConsultarContaPagar` em rótulo e tom visual.
+ */
+export function formatOmieLiveStatusBadge(
+  live: Pick<OmieLiveStatusSnapshot, 'status' | 'dataBaixa' | 'error'>
+): { label: string; tone: 'emerald' | 'amber' | 'red' | 'blue' | 'slate' } {
+  if (live.error) {
+    return { label: 'Erro ao consultar Omie', tone: 'red' };
+  }
+
+  const st = String(live.status || '').trim().toUpperCase();
+  if (st === 'PAGO' || st === 'LIQUIDADO') {
+    return {
+      label: live.dataBaixa ? `Pago em ${live.dataBaixa}` : 'Pago no Omie',
+      tone: 'emerald',
+    };
+  }
+  if (st === 'ATRASADO') {
+    return { label: 'Atrasado no Omie', tone: 'red' };
+  }
+  if (st === 'CANCELADO') {
+    return { label: 'Cancelado no Omie', tone: 'red' };
+  }
+  if (st === 'A VENCER' || st === 'VENCE HOJE' || st === 'ABERTO' || st === 'EMABERTO') {
+    return { label: 'Em Aberto no Omie', tone: 'amber' };
+  }
+  if (st === 'PAGTO_PARCIAL') {
+    return { label: 'Pago Parcial no Omie', tone: 'blue' };
+  }
+  return { label: st || 'Status Omie', tone: 'slate' };
+}

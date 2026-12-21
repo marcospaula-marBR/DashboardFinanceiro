@@ -82,6 +82,8 @@ const {
   findOptimalAdvanceCombination,
   buildRepassLineFromOmieAdvance,
   buildOmieReclassifyPayload,
+  classifyRepassLineOmieOrigin,
+  formatOmieLiveStatusBadge,
 } = svc;
 
 function makeAdv(id, date, amount, overrides = {}) {
@@ -291,4 +293,59 @@ const modalSrc = fs.readFileSync(
 );
 assert.ok(!/\b(purple|violet|indigo)-\d{2,3}\b/i.test(modalSrc), 'Purple Ban violado em OutsourcingOmieAdvancesModal.tsx!');
 
-console.log('\n✅ TODOS OS 10 CENÁRIOS DE ANTECIPAÇÕES DZM (OMIE) PASSARAM COM SUCESSO!');
+// 11. Classificação visual de origem Omie e badges de status ao vivo
+console.log('11. Validando classifyRepassLineOmieOrigin, formatOmieLiveStatusBadge e botão Atualizar Status Omie...');
+assert.deepStrictEqual(
+  plain(classifyRepassLineOmieOrigin({ notes: '[Omie #12365123746] Antecipação DZM' })),
+  { kind: 'advance_paid', omieTitleId: 12365123746, defaultLabel: 'Pago · Antecipação DZM' }
+);
+assert.deepStrictEqual(
+  plain(classifyRepassLineOmieOrigin({ notes: '[Omie #12369999999] Saldo Contas a Pagar — D.Z.M LTDA' })),
+  { kind: 'payable_open', omieTitleId: 12369999999, defaultLabel: 'Em Aberto (Omie)' }
+);
+assert.deepStrictEqual(
+  plain(classifyRepassLineOmieOrigin({ notes: '[Omie SIMULADO] Saldo Contas a Pagar — D.Z.M LTDA' })),
+  { kind: 'simulated', omieTitleId: null, defaultLabel: 'Omie Simulado' }
+);
+assert.deepStrictEqual(
+  plain(classifyRepassLineOmieOrigin({ notes: 'Transferência manual Itaú' })),
+  { kind: 'manual', omieTitleId: null, defaultLabel: '' }
+);
+
+assert.deepStrictEqual(
+  plain(formatOmieLiveStatusBadge({ status: 'PAGO', dataBaixa: '18/12/2026' })),
+  { label: 'Pago em 18/12/2026', tone: 'emerald' }
+);
+assert.deepStrictEqual(
+  plain(formatOmieLiveStatusBadge({ status: 'PAGO', dataBaixa: null })),
+  { label: 'Pago no Omie', tone: 'emerald' }
+);
+assert.deepStrictEqual(
+  plain(formatOmieLiveStatusBadge({ status: 'A VENCER', dataBaixa: null })),
+  { label: 'Em Aberto no Omie', tone: 'amber' }
+);
+assert.deepStrictEqual(
+  plain(formatOmieLiveStatusBadge({ status: 'ATRASADO', dataBaixa: null })),
+  { label: 'Atrasado no Omie', tone: 'red' }
+);
+assert.deepStrictEqual(
+  plain(formatOmieLiveStatusBadge({ status: 'CANCELADO', dataBaixa: null })),
+  { label: 'Cancelado no Omie', tone: 'red' }
+);
+assert.deepStrictEqual(
+  plain(formatOmieLiveStatusBadge({ status: 'PAGTO_PARCIAL', dataBaixa: null })),
+  { label: 'Pago Parcial no Omie', tone: 'blue' }
+);
+assert.deepStrictEqual(
+  plain(formatOmieLiveStatusBadge({ status: '', dataBaixa: null, error: 'Timeout' })),
+  { label: 'Erro ao consultar Omie', tone: 'red' }
+);
+
+const workspaceSrc = fs.readFileSync(
+  path.resolve(__dirname, '..', 'src/components/terceirizacao/OutsourcingWorkspace.tsx'),
+  'utf8'
+);
+assert.ok(workspaceSrc.includes('Atualizar Status Omie'), 'Botão Atualizar Status Omie ausente em OutsourcingWorkspace.tsx!');
+assert.ok(!/\b(purple|violet|indigo)-\d{2,3}\b/i.test(workspaceSrc), 'Purple Ban violado em OutsourcingWorkspace.tsx!');
+
+console.log('\n✅ TODOS OS 11 CENÁRIOS DE ANTECIPAÇÕES DZM (OMIE) PASSARAM COM SUCESSO!');
