@@ -22,6 +22,7 @@ on:
 
 jobs:
   sync_dre_studio:
+    if: github.repository == 'marcospaula-marBR/DashboardFinanceiro'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code

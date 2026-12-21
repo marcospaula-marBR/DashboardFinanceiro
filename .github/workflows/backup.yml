@@ -15,6 +15,7 @@ on:
 
 jobs:
   backup:
+    if: github.repository == 'marcospaula-marBR/DashboardFinanceiro'
     runs-on: ubuntu-latest
 
     steps:
