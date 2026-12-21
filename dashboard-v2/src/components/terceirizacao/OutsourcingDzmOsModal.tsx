@@ -50,6 +50,7 @@ interface OutsourcingDzmOsModalProps {
   previousDzmOsLogs: OutsourcingAuditLogEntry[];
   onClose: () => void;
   onSuccess: (receipt: OutsourcingDzmOsReceipt) => void;
+  onProceedToInvoice?: (receipt: OutsourcingDzmOsReceipt) => void;
 }
 
 function fmtMoney(v: number): string {
@@ -86,6 +87,7 @@ export const OutsourcingDzmOsModal: React.FC<OutsourcingDzmOsModalProps> = ({
   previousDzmOsLogs,
   onClose,
   onSuccess,
+  onProceedToInvoice,
 }) => {
   const cleanComp = competencia.slice(0, 7);
   const defaultDesc = useMemo(
@@ -541,13 +543,25 @@ export const OutsourcingDzmOsModal: React.FC<OutsourcingDzmOsModalProps> = ({
         {/* Footer */}
         <div className="px-4 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
           {receipt ? (
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black uppercase tracking-wider cursor-pointer"
-            >
-              Fechar
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[44px] px-5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-800 text-xs font-black uppercase tracking-wider cursor-pointer"
+              >
+                Fechar
+              </button>
+              {!receipt.simulated && receipt.codigoOsOmie && onProceedToInvoice && (
+                <button
+                  type="button"
+                  onClick={() => onProceedToInvoice(receipt)}
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-black uppercase tracking-wider inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <FileText size={15} />
+                  <span>Emitir NF desta OS</span>
+                </button>
+              )}
+            </>
           ) : (
             <>
               <button

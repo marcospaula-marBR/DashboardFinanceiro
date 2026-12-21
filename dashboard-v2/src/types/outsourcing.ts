@@ -47,6 +47,7 @@ export type OutsourcingAuditAction =
   | 'IMPORT_OMIE_ADVANCES'
   | 'OMIE_CONTA_PAGAR'
   | 'OMIE_DZM_OS'
+  | 'OMIE_DZM_NFSE'
   | 'OVERWRITE_DETECTED'
   | 'RESTORE_SNAPSHOT'
   | 'RESET'
@@ -189,6 +190,53 @@ export interface OutsourcingDzmOsReceipt {
   projetoNome: string;
   servicoCodigo: number;
   servicoMunicipal: string;
+  createdAt: string;
+}
+
+export interface DzmOpenOsSummary {
+  codigoOsOmie: number;
+  numeroOsOmie: string;
+  codigoIntegracaoOs: string;
+  etapa: string;
+  faturada: boolean;
+  cancelada: boolean;
+  valorTotal: number;
+  dataPrevisao: string;
+  dataVencimento: string;
+  dataCompetenciaRps: string;
+  contaCorrenteId: number | null;
+  projetoCodigo: number | null;
+  categoriaCodigo: string;
+  descricaoServico: string;
+  matchesCompetencia: boolean;
+}
+
+export interface DzmNfseCrAdjustmentResult {
+  attempted: boolean;
+  adjusted: boolean;
+  pendingCr: boolean;
+  codigoLancamentoOmie: number | null;
+  numeroDocumento: string | null;
+  dataRegistroAnterior: string | null;
+  dataRegistroAplicada: string | null;
+  error?: string | null;
+}
+
+export interface DzmNfseReceipt {
+  simulated: boolean;
+  codigoOsOmie: number;
+  numeroOsOmie: string | null;
+  codigoIntegracaoOs: string;
+  statusFaturamento: string;
+  descricaoFaturamento: string;
+  faturada: boolean;
+  numeroNfse: string | null;
+  numeroRps: string | null;
+  statusRps: string | null;
+  urlNfse: string | null;
+  urlPdfNfse: string | null;
+  mensagensPrefeitura: string[];
+  crAdjustment: DzmNfseCrAdjustmentResult;
   createdAt: string;
 }
 
