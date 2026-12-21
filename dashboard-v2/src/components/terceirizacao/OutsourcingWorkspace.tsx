@@ -19,6 +19,7 @@ import {
   OutsourcingAuditLogEntry,
   OutsourcingBlockedRowInfo,
   OutsourcingCompetenceConfig,
+  OutsourcingOmiePayableReceipt,
   OutsourcingRow,
   OutsourcingSnapshot,
   RepassLine,
@@ -36,6 +37,7 @@ import {
 import { parseOutsourcingFile, exportOutsourcingTemplate } from '@/utils/outsourcingFileParser';
 import { OutsourcingPdfExportModal } from '@/components/terceirizacao/OutsourcingPdfExportModal';
 import { OutsourcingRepassAiModal } from '@/components/terceirizacao/OutsourcingRepassAiModal';
+import { OutsourcingOmiePayableModal } from '@/components/terceirizacao/OutsourcingOmiePayableModal';
 import {
   OUTSOURCING_BANK_OPTIONS,
   mergeImportedRepasses,
@@ -57,6 +59,7 @@ const AUDIT_ACTION_BADGE: Record<OutsourcingAuditAction, { label: string; cls: s
   IMPORT_PDF:         { label: 'Importação PDF',      cls: 'bg-blue-50 text-blue-700 border-blue-200' },
   IMPORT_XLSX:        { label: 'Importação Planilha', cls: 'bg-cyan-50 text-cyan-700 border-cyan-200' },
   IMPORT_REPASSES_AI: { label: 'Repasses via IA',     cls: 'bg-teal-50 text-teal-700 border-teal-200' },
+  OMIE_CONTA_PAGAR:   { label: 'Lançamento Omie',     cls: 'bg-blue-50 text-blue-800 border-blue-200' },
   OVERWRITE_DETECTED: { label: 'Incidente Auditado',  cls: 'bg-red-50 text-red-700 border-red-200' },
   RESTORE_SNAPSHOT:   { label: 'Restauração',         cls: 'bg-amber-50 text-amber-800 border-amber-200' },
   RESET:              { label: 'Recarga do Banco',    cls: 'bg-slate-100 text-slate-700 border-slate-200' },
@@ -217,6 +220,7 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
 
   const [isPdfExportModalOpen, setIsPdfExportModalOpen] = useState(false);
   const [isRepassAiModalOpen, setIsRepassAiModalOpen] = useState(false);
+  const [isOmiePayableModalOpen, setIsOmiePayableModalOpen] = useState(false);
   const skipNextLoadRef = useRef(false);
   const hasInitializedCompRef = useRef(false);
 
@@ -1136,6 +1140,47 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
     setTimeout(() => setSaveSuccessMessage(null), 9000);
   };
 
+  const handleOmiePayableSuccess = async (receipt: OutsourcingOmiePayableReceipt) => {
+    const currentMetrics = computeOutsourcingMetrics({
+      rows,
+      repassLines,
+      taxInputMode,
+      taxRate,
+      taxFixedAmount,
+      adminFeeMode,
+      adminFeeRate,
+      adminFeeFixedAmount,
+    });
+
+    const protocolText = receipt.simulated
+      ? 'SIMULADO (Modo Teste)'
+      : `Protocolo Omie #${receipt.codigoLancamentoOmie}`;
+
+    const auditEntry: OutsourcingAuditLogEntry = {
+      id: `audit-omie-cp-${Date.now()}`,
+      timestamp: receipt.createdAt || new Date().toISOString(),
+      competencia: competencia.slice(0, 7),
+      action: 'OMIE_CONTA_PAGAR',
+      summary: `${protocolText} · Contas a Pagar (${receipt.empresa}) de ${fmt(receipt.valorDocumento)}`,
+      details: `Fornecedor: ${receipt.fornecedorNome} (#${receipt.fornecedorCodigo}) | Categoria: ${receipt.categoriaDescricao} (${receipt.categoriaCodigo}) | Vencimento: ${receipt.dataVencimento} | Doc: ${receipt.numeroDocumento || '-'} | Conta: ${receipt.contaCorrenteDescricao || 'Nenhuma'} | ID Integr.: ${receipt.codigoLancamentoIntegracao} | Repasses Efetuados não alterado (título em aberto).`,
+      metrics: currentMetrics,
+    };
+
+    try {
+      const { logs: updatedLogs } = await OutsourcingAuditService.recordAuditLog(auditEntry);
+      setAuditLogs(updatedLogs);
+    } catch {
+      // Mantém o fluxo mesmo se a gravação de auditoria oscilar
+    }
+
+    setSaveSuccessMessage(
+      receipt.simulated
+        ? `Simulação Omie (${receipt.empresa}): título de ${fmt(receipt.valorDocumento)} validado (Modo Teste).`
+        : `Omie ${receipt.empresa}: Contas a Pagar #${receipt.codigoLancamentoOmie} criado no valor de ${fmt(receipt.valorDocumento)} (em aberto).`
+    );
+    setTimeout(() => setSaveSuccessMessage(null), 10000);
+  };
+
   // ── Cálculos financeiros ──
   const rowTotalMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -1270,6 +1315,16 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
 
   const cleanActiveComp = competencia.slice(0, 7);
 
+  const currentCompOmieLogs = useMemo(
+    () =>
+      auditLogs.filter(
+        entry =>
+          entry.action === 'OMIE_CONTA_PAGAR' &&
+          (entry.competencia || '').slice(0, 7) === cleanActiveComp
+      ),
+    [auditLogs, cleanActiveComp]
+  );
+
   const filteredAuditLogs = useMemo(() => {
     const term = auditSearchTerm.trim().toLowerCase();
     return auditLogs.filter(entry => {
@@ -1284,7 +1339,7 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
         entry.action !== 'IMPORT_REPASSES_AI'
       ) return false;
       if (auditActionFilter === 'RESTORE' && entry.action !== 'RESTORE_SNAPSHOT' && entry.action !== 'RESET') return false;
-      if (auditActionFilter === 'SYNC' && entry.action !== 'SYNC_PEOPLE') return false;
+      if (auditActionFilter === 'SYNC' && entry.action !== 'SYNC_PEOPLE' && entry.action !== 'OMIE_CONTA_PAGAR') return false;
       if (auditActionFilter === 'INCIDENT' && entry.action !== 'OVERWRITE_DETECTED') return false;
 
       if (term) {
@@ -2628,39 +2683,62 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
               </div>
             </div>
 
-            <div className={`p-5 sm:p-6 rounded-3xl border flex flex-col md:flex-row items-center justify-between gap-5 shadow-xs ${
+            <div className={`p-5 sm:p-6 rounded-3xl border flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-5 shadow-xs ${
               saldoRemanescente <= 0 ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'
             }`}>
-              <div className="flex items-center gap-3">
+              <div className="flex items-start sm:items-center gap-3">
                 {saldoRemanescente <= 0 ? (
                   <CheckCircle2 className="text-emerald-600 shrink-0" size={24} />
                 ) : (
                   <AlertCircle className="text-red-500 shrink-0" size={24} />
                 )}
-                <div>
+                <div className="space-y-1">
                   <h3 className={`text-xs font-black uppercase tracking-wider ${
                     saldoRemanescente <= 0 ? 'text-emerald-800' : 'text-red-700'
                   }`}>
                     {saldoRemanescente <= 0 ? 'Apuração Quitada — Sem Pendências' : 'Apuração com Saldo Devedor Pendente'}
                   </h3>
-                  <p className={`text-xs mt-0.5 ${saldoRemanescente <= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                  <p className={`text-xs ${saldoRemanescente <= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
                     {saldoRemanescente <= 0
                       ? 'Todos os repasses cobrem integralmente o Total Apurado.'
                       : `Resta repassar ${fmt(saldoRemanescente)} para quitar a competência ${competencia}.`}
                   </p>
+                  {currentCompOmieLogs.length > 0 && (
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-bold px-2.5 py-1 rounded-full bg-blue-50 text-blue-800 border border-blue-200">
+                      <Landmark size={11} />
+                      {currentCompOmieLogs.length} lançamento(s) Omie nesta competência · último: {currentCompOmieLogs[0].summary}
+                    </span>
+                  )}
                 </div>
               </div>
-              <div className="text-center shrink-0">
-                <span className={`text-[10px] font-bold uppercase tracking-widest block ${
-                  saldoRemanescente <= 0 ? 'text-emerald-700' : 'text-red-500'
-                }`}>
-                  Saldo Remanescente
-                </span>
-                <span className={`text-2xl sm:text-3xl font-black block mt-0.5 ${
-                  saldoRemanescente <= 0 ? 'text-emerald-700' : 'text-red-600'
-                }`}>
-                  {fmt(saldoRemanescente)}
-                </span>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4 shrink-0">
+                <div className="text-center">
+                  <span className={`text-[10px] font-bold uppercase tracking-widest block ${
+                    saldoRemanescente <= 0 ? 'text-emerald-700' : 'text-red-500'
+                  }`}>
+                    Saldo Remanescente
+                  </span>
+                  <span className={`text-2xl sm:text-3xl font-black block mt-0.5 ${
+                    saldoRemanescente <= 0 ? 'text-emerald-700' : 'text-red-600'
+                  }`}>
+                    {fmt(saldoRemanescente)}
+                  </span>
+                </div>
+                {saldoRemanescente > 0.005 && (
+                  <button
+                    type="button"
+                    onClick={() => setIsOmiePayableModalOpen(true)}
+                    className="min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-black uppercase tracking-wider shadow-xs inline-flex flex-col items-center justify-center transition-all active:scale-95 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <ArrowUpRight size={15} />
+                      <span>Lançar Saldo no Omie</span>
+                    </span>
+                    <span className="text-[9px] font-semibold normal-case tracking-normal text-blue-100 mt-0.5">
+                      Mar Brasil · Terceirização de Mão de Obra
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -3117,6 +3195,20 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
           existingRepassLines={repassLines}
           onClose={() => setIsRepassAiModalOpen(false)}
           onApply={handleApplyAiRepasses}
+        />
+      )}
+
+      {isOmiePayableModalOpen && (
+        <OutsourcingOmiePayableModal
+          competencia={competencia}
+          totalApuradoBruto={totalApuradoBruto}
+          totalRepassado={totalRepassado}
+          saldoRemanescente={saldoRemanescente}
+          rowsCount={rows.length}
+          isTestMode={isTestMode}
+          previousOmieLogs={currentCompOmieLogs}
+          onClose={() => setIsOmiePayableModalOpen(false)}
+          onSuccess={handleOmiePayableSuccess}
         />
       )}
     </div>

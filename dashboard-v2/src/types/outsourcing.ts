@@ -44,10 +44,61 @@ export type OutsourcingAuditAction =
   | 'IMPORT_PDF'
   | 'IMPORT_XLSX'
   | 'IMPORT_REPASSES_AI'
+  | 'OMIE_CONTA_PAGAR'
   | 'OVERWRITE_DETECTED'
   | 'RESTORE_SNAPSHOT'
   | 'RESET'
   | 'SYNC_PEOPLE';
+
+export interface OutsourcingOmiePayableInput {
+  competencia: string;
+  valorDocumento: number;
+  codigoClienteFornecedor: number;
+  codigoCategoria: string;
+  dataVencimento: string;
+  dataEmissao: string;
+  dataEntrada?: string;
+  idContaCorrente?: number | null;
+  codigoDepartamento?: string | null;
+  numeroDocumento?: string;
+  observacao?: string;
+  clientRequestId?: string;
+}
+
+export interface OutsourcingOmiePayablePayload {
+  codigo_lancamento_integracao: string;
+  codigo_cliente_fornecedor: number;
+  data_vencimento: string;
+  data_previsao: string;
+  data_emissao: string;
+  data_entrada: string;
+  valor_documento: number;
+  codigo_categoria: string;
+  numero_documento?: string;
+  observacao?: string;
+  id_conta_corrente?: number;
+  distribuicao?: Array<{
+    cCodDep: string;
+    nPerDep: number;
+  }>;
+}
+
+export interface OutsourcingOmiePayableReceipt {
+  simulated: boolean;
+  codigoLancamentoOmie: number | null;
+  codigoLancamentoIntegracao: string;
+  valorDocumento: number;
+  dataVencimento: string;
+  numeroDocumento: string;
+  empresa: string;
+  categoriaCodigo: string;
+  categoriaDescricao: string;
+  fornecedorCodigo: number;
+  fornecedorNome: string;
+  contaCorrenteId: number | null;
+  contaCorrenteDescricao: string | null;
+  createdAt: string;
+}
 
 export type AiRepassWarningCode =
   | 'possible_duplicate_existing'
