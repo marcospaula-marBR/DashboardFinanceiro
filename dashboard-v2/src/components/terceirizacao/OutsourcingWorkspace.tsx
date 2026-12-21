@@ -34,6 +34,7 @@ import {
 } from '@/services/outsourcing-audit.service';
 import {
   OutsourcingService,
+  computeOutsourcingRemainingBalance,
   normalizeOutsourcingRowType,
   sanitizeOutsourcingRows,
 } from '@/services/outsourcing.service';
@@ -1357,7 +1358,7 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
   );
 
   const saldoRemanescente = useMemo(
-    () => totalApuradoBruto - totalRepassado,
+    () => computeOutsourcingRemainingBalance(totalApuradoBruto, totalRepassado),
     [totalApuradoBruto, totalRepassado]
   );
 
@@ -1915,16 +1916,16 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
           </div>
 
           <div className={`rounded-2xl px-4 py-3 flex items-center justify-between border ${
-            saldoRemanescente <= 0 ? 'bg-slate-50 border-emerald-200' : 'bg-red-50/40 border-red-200'
+            saldoRemanescente <= 0.005 ? 'bg-slate-50 border-emerald-200' : 'bg-red-50/40 border-red-200'
           }`}>
             <div>
               <span className="text-[10px] font-bold uppercase text-slate-500 tracking-wide block">Saldo Remanescente</span>
-              <span className={`text-base sm:text-lg font-black block mt-0.5 ${saldoRemanescente <= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
+              <span className={`text-base sm:text-lg font-black block mt-0.5 ${saldoRemanescente <= 0.005 ? 'text-emerald-600' : 'text-red-600'}`}>
                 {fmt(saldoRemanescente)}
               </span>
               <span className="text-[10px] text-slate-500">Repassado: {fmt(totalRepassado)}</span>
             </div>
-            {saldoRemanescente <= 0 ? (
+            {saldoRemanescente <= 0.005 ? (
               <ShieldCheck size={20} className="text-emerald-400 shrink-0" />
             ) : (
               <AlertCircle size={20} className="text-red-400 animate-pulse shrink-0" />
@@ -2670,7 +2671,7 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
                         <button
                           type="button"
                           onClick={() => setTaxInputMode(prev => (prev === 'rate' ? 'amount' : 'rate'))}
-                          className="min-h-[32px] text-[10px] font-bold uppercase px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 hover:bg-amber-200 transition-all cursor-pointer"
+                          className="min-h-[32px] whitespace-nowrap shrink-0 text-[10px] font-bold uppercase px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 hover:bg-amber-200 transition-all cursor-pointer"
                         >
                           {taxInputMode === 'rate' ? '% Alíquota' : 'R$ Fixo'}
                         </button>
@@ -2700,7 +2701,7 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
                         <button
                           type="button"
                           onClick={() => setAdminFeeMode(prev => (prev === 'rate' ? 'amount' : 'rate'))}
-                          className="min-h-[32px] text-[10px] font-bold uppercase px-2.5 py-1 rounded-lg bg-blue-100 text-blue-800 border border-blue-300 hover:bg-blue-200 transition-all cursor-pointer"
+                          className="min-h-[32px] whitespace-nowrap shrink-0 text-[10px] font-bold uppercase px-2.5 py-1 rounded-lg bg-blue-100 text-blue-800 border border-blue-300 hover:bg-blue-200 transition-all cursor-pointer"
                         >
                           {adminFeeMode === 'rate' ? '% Alíquota' : 'R$ Fixo'}
                         </button>
@@ -2975,22 +2976,22 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
             </div>
 
             <div className={`p-5 sm:p-6 rounded-3xl border flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-5 shadow-xs ${
-              saldoRemanescente <= 0 ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'
+              saldoRemanescente <= 0.005 ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'
             }`}>
               <div className="flex items-start sm:items-center gap-3">
-                {saldoRemanescente <= 0 ? (
+                {saldoRemanescente <= 0.005 ? (
                   <CheckCircle2 className="text-emerald-600 shrink-0" size={24} />
                 ) : (
                   <AlertCircle className="text-red-500 shrink-0" size={24} />
                 )}
                 <div className="space-y-1">
                   <h3 className={`text-xs font-black uppercase tracking-wider ${
-                    saldoRemanescente <= 0 ? 'text-emerald-800' : 'text-red-700'
+                    saldoRemanescente <= 0.005 ? 'text-emerald-800' : 'text-red-700'
                   }`}>
-                    {saldoRemanescente <= 0 ? 'Apuração Quitada — Sem Pendências' : 'Apuração com Saldo Devedor Pendente'}
+                    {saldoRemanescente <= 0.005 ? 'Apuração Quitada — Sem Pendências' : 'Apuração com Saldo Devedor Pendente'}
                   </h3>
-                  <p className={`text-xs ${saldoRemanescente <= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
-                    {saldoRemanescente <= 0
+                  <p className={`text-xs ${saldoRemanescente <= 0.005 ? 'text-emerald-700' : 'text-red-600'}`}>
+                    {saldoRemanescente <= 0.005
                       ? 'Todos os repasses cobrem integralmente o Total Apurado.'
                       : `Resta repassar ${fmt(saldoRemanescente)} para quitar a competência ${competencia}.`}
                   </p>
@@ -3011,12 +3012,12 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4 shrink-0">
                 <div className="text-center">
                   <span className={`text-[10px] font-bold uppercase tracking-widest block ${
-                    saldoRemanescente <= 0 ? 'text-emerald-700' : 'text-red-500'
+                    saldoRemanescente <= 0.005 ? 'text-emerald-700' : 'text-red-500'
                   }`}>
                     Saldo Remanescente
                   </span>
                   <span className={`text-2xl sm:text-3xl font-black block mt-0.5 ${
-                    saldoRemanescente <= 0 ? 'text-emerald-700' : 'text-red-600'
+                    saldoRemanescente <= 0.005 ? 'text-emerald-700' : 'text-red-600'
                   }`}>
                     {fmt(saldoRemanescente)}
                   </span>

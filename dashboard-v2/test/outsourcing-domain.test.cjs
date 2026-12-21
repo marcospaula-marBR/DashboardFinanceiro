@@ -101,6 +101,8 @@ const {
   normalizeOutsourcingRowType,
   sanitizeOutsourcingRows,
   buildPeopleMonthlyCostSyncPayloads,
+  getCompetenceDateRange,
+  computeOutsourcingRemainingBalance,
 } = service;
 const {
   parseOutsourcingFile,
@@ -356,4 +358,65 @@ assert.ok(!peopleSrc.includes('<OutsourcingCockpitModal'), 'people/page.tsx não
 assert.ok(peopleSrc.includes('href="/terceirizacao"'), 'people/page.tsx deve direcionar para /terceirizacao no escopo CLT');
 console.log('   OK!');
 
-console.log('\n🎉 TODOS OS 10 BLOCOS DE DOMÍNIO E SEGREGAÇÃO DA TERCEIRIZAÇÃO PASSARAM!');
+// 11. Último dia real da competência e arredondamento seguro do saldo remanescente
+console.log('11. Validando getCompetenceDateRange e computeOutsourcingRemainingBalance...');
+const plain = (v) => JSON.parse(JSON.stringify(v));
+
+// Meses de 31, 30, 28 e 29 dias + ISO completo
+assert.deepStrictEqual(plain(getCompetenceDateRange('2026-08')), {
+  cleanComp: '2026-08',
+  startDate: '2026-08-01',
+  endDate: '2026-08-31',
+});
+assert.deepStrictEqual(plain(getCompetenceDateRange('2026-10')), {
+  cleanComp: '2026-10',
+  startDate: '2026-10-01',
+  endDate: '2026-10-31',
+});
+assert.deepStrictEqual(plain(getCompetenceDateRange('2026-09')), {
+  cleanComp: '2026-09',
+  startDate: '2026-09-01',
+  endDate: '2026-09-30',
+});
+assert.deepStrictEqual(plain(getCompetenceDateRange('2026-11')), {
+  cleanComp: '2026-11',
+  startDate: '2026-11-01',
+  endDate: '2026-11-30',
+});
+assert.deepStrictEqual(plain(getCompetenceDateRange('2026-02')), {
+  cleanComp: '2026-02',
+  startDate: '2026-02-01',
+  endDate: '2026-02-28',
+});
+assert.deepStrictEqual(plain(getCompetenceDateRange('2024-02')), {
+  cleanComp: '2024-02',
+  startDate: '2024-02-01',
+  endDate: '2024-02-29',
+});
+assert.deepStrictEqual(plain(getCompetenceDateRange('2026-11-15')), {
+  cleanComp: '2026-11',
+  startDate: '2026-11-01',
+  endDate: '2026-11-30',
+});
+
+// Entradas inválidas / vazias usam fallback UTC válido
+for (const badInput of ['', 'invalido', '2026-13', '2026-00']) {
+  const fb = plain(getCompetenceDateRange(badInput));
+  assert.match(fb.cleanComp, /^\d{4}-(0[1-9]|1[0-2])$/);
+  assert.strictEqual(fb.startDate, `${fb.cleanComp}-01`);
+  assert.match(fb.endDate, /^\d{4}-(0[1-9]|1[0-2])-(28|29|30|31)$/);
+}
+
+// Saldo remanescente livre de poeira IEEE 754 e -0
+assert.strictEqual(Object.is(computeOutsourcingRemainingBalance(1000.0000000000001, 1000), 0), true);
+assert.strictEqual(Object.is(computeOutsourcingRemainingBalance(1000, 1000.0000000000001), 0), true);
+assert.strictEqual(Object.is(computeOutsourcingRemainingBalance(1000.004, 1000), 0), true);
+assert.strictEqual(Object.is(computeOutsourcingRemainingBalance(1000, 1000.004), 0), true);
+assert.strictEqual(computeOutsourcingRemainingBalance(1000.01, 1000), 0.01);
+assert.strictEqual(computeOutsourcingRemainingBalance(1000, 1005.5), -5.5);
+assert.strictEqual(Object.is(computeOutsourcingRemainingBalance(0, 0), 0), true);
+assert.strictEqual(Object.is(computeOutsourcingRemainingBalance(NaN, NaN), 0), true);
+assert.strictEqual(computeOutsourcingRemainingBalance(500, NaN), 500);
+console.log('   OK!');
+
+console.log('\n🎉 TODOS OS 11 BLOCOS DE DOMÍNIO E SEGREGAÇÃO DA TERCEIRIZAÇÃO PASSARAM!');

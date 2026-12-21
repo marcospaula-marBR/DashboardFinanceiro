@@ -54,6 +54,58 @@ function normalizeText(value: unknown): string {
 }
 
 /**
+ * Calcula o intervalo real (primeiro e último dia) de uma competência YYYY-MM,
+ * respeitando meses de 28, 29, 30 e 31 dias em UTC sem erro de fuso horário.
+ */
+export function getCompetenceDateRange(competencia: string): {
+  cleanComp: string;
+  startDate: string;
+  endDate: string;
+} {
+  const raw = String(competencia ?? '').trim();
+  const match = raw.match(/^(\d{4})-(\d{2})/);
+  let year: number;
+  let month: number;
+
+  if (match) {
+    year = Number(match[1]);
+    month = Number(match[2]);
+  } else {
+    const now = new Date();
+    year = now.getUTCFullYear();
+    month = now.getUTCMonth() + 1;
+  }
+
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+    const now = new Date();
+    year = now.getUTCFullYear();
+    month = now.getUTCMonth() + 1;
+  }
+
+  const cleanComp = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return {
+    cleanComp,
+    startDate: `${cleanComp}-01`,
+    endDate: `${cleanComp}-${String(lastDay).padStart(2, '0')}`,
+  };
+}
+
+/**
+ * Calcula o saldo remanescente arredondado em centavos e zera resíduos de
+ * ponto flutuante (IEEE 754), evitando `-0` e falsos saldos de `R$ 0,00`.
+ */
+export function computeOutsourcingRemainingBalance(
+  totalApurado: number,
+  totalRepassado: number
+): number {
+  const safeApurado = Number.isFinite(totalApurado) ? totalApurado : 0;
+  const safeRepassado = Number.isFinite(totalRepassado) ? totalRepassado : 0;
+  const diff = Math.round((safeApurado - safeRepassado) * 100) / 100;
+  return Math.abs(diff) < 0.005 ? 0 : diff;
+}
+
+/**
  * Retorna true quando qualquer texto de vínculo, regime ou entidade indica PJ/MEI.
  * Regra de negócio inviolável: Terceirização é exclusivamente CLT e nunca aceita PJ/MEI.
  */
@@ -628,9 +680,7 @@ export class OutsourcingService {
     competencia: string,
     isTestMode = false
   ): Promise<LoadedOutsourcingCompetence> {
-    const cleanComp = competencia.slice(0, 7);
-    const startDate = `${cleanComp}-01`;
-    const endDate = `${cleanComp}-31`;
+    const { cleanComp, startDate, endDate } = getCompetenceDateRange(competencia);
 
     const [actor, allEmps, costsRes, loansRes, relCfg, globalRec, auditLogs, competenceSnapshots] =
       await Promise.all([
@@ -1004,9 +1054,7 @@ export class OutsourcingService {
     employees: Employee[];
     configSnapshot: Omit<OutsourcingCompetenceConfig, 'rows'>;
   }): Promise<OutsourcingPeopleSyncResult & { auditLogs: OutsourcingAuditLogEntry[] }> {
-    const cleanComp = params.competencia.slice(0, 7);
-    const startDate = `${cleanComp}-01`;
-    const endDate = `${cleanComp}-31`;
+    const { cleanComp, startDate, endDate } = getCompetenceDateRange(params.competencia);
     const costsTable = params.isTestMode ? 'people_monthly_costs_test' : 'people_monthly_costs';
     const nowIso = new Date().toISOString();
 
