@@ -6,10 +6,13 @@ import type { OutsourcingOmiePayableReceipt } from '@/types/outsourcing';
 import {
   OUTSOURCING_OMIE_COMPANY,
   OUTSOURCING_OMIE_DEFAULT_ACCOUNT_ID,
+  OUTSOURCING_OMIE_DEFAULT_PROJECT_ID,
+  OUTSOURCING_OMIE_DEFAULT_PROJECT_NAME,
   OUTSOURCING_OMIE_DEFAULT_SUPPLIER_CNPJ,
   buildOutsourcingOmieContaPagarPayload,
   findDefaultDzmSupplier,
   findDefaultOutsourcingAccount,
+  findDefaultOutsourcingProject,
   findTargetOmieCategory,
 } from '@/services/outsourcing-omie-payable.service';
 
@@ -108,6 +111,7 @@ export async function GET(req: Request) {
       ClaraConfigService.getOmieCategories(OUTSOURCING_OMIE_COMPANY),
       ClaraConfigService.getOmieAccounts(false, OUTSOURCING_OMIE_COMPANY),
       ClaraConfigService.getOmieDepartments(OUTSOURCING_OMIE_COMPANY),
+      ClaraConfigService.getOmieProjects(OUTSOURCING_OMIE_COMPANY),
       ClaraConfigService.searchOmieSuppliers(
         OUTSOURCING_OMIE_DEFAULT_SUPPLIER_CNPJ,
         OUTSOURCING_OMIE_COMPANY
@@ -119,11 +123,28 @@ export async function GET(req: Request) {
     const categories = results[0].status === 'fulfilled' ? results[0].value : [];
     const rawAccounts = results[1].status === 'fulfilled' ? results[1].value : [];
     const departments = results[2].status === 'fulfilled' ? results[2].value : [];
-    const dzmByCnpj = results[3].status === 'fulfilled' ? results[3].value : [];
-    const dzmByName = results[4].status === 'fulfilled' ? results[4].value : [];
-    const allSuppliers = results[5].status === 'fulfilled' ? results[5].value : [];
+    const rawProjects = results[3].status === 'fulfilled' ? results[3].value : [];
+    const dzmByCnpj = results[4].status === 'fulfilled' ? results[4].value : [];
+    const dzmByName = results[5].status === 'fulfilled' ? results[5].value : [];
+    const allSuppliers = results[6].status === 'fulfilled' ? results[6].value : [];
 
-    // Ordena contas colocando "Terceirização DZM" primeiro, depois CC/AD/CX
+    // Normaliza e garante Climatização B2G na lista de projetos
+    const projects = rawProjects
+      .map(p => ({ codigo: Number(p.codigo), descricao: String(p.descricao || '').trim() }))
+      .filter(p => Number.isInteger(p.codigo) && p.codigo > 0 && p.descricao);
+    if (!projects.some(p => p.codigo === OUTSOURCING_OMIE_DEFAULT_PROJECT_ID)) {
+      projects.unshift({
+        codigo: OUTSOURCING_OMIE_DEFAULT_PROJECT_ID,
+        descricao: OUTSOURCING_OMIE_DEFAULT_PROJECT_NAME,
+      });
+    }
+    projects.sort((a, b) => {
+      if (a.codigo === OUTSOURCING_OMIE_DEFAULT_PROJECT_ID) return -1;
+      if (b.codigo === OUTSOURCING_OMIE_DEFAULT_PROJECT_ID) return 1;
+      return a.descricao.localeCompare(b.descricao, 'pt-BR');
+    });
+
+    // Ordena contas colocando "Omie.CASH" (7654276943) primeiro, depois CC/AD/CX
     const accounts = [...rawAccounts].sort((a, b) => {
       if (Number(a.nCodCC) === OUTSOURCING_OMIE_DEFAULT_ACCOUNT_ID) return -1;
       if (Number(b.nCodCC) === OUTSOURCING_OMIE_DEFAULT_ACCOUNT_ID) return 1;
@@ -163,6 +184,7 @@ export async function GET(req: Request) {
 
     const defaultCategory = findTargetOmieCategory(categories);
     const defaultAccount = findDefaultOutsourcingAccount(accounts);
+    const defaultProject = findDefaultOutsourcingProject(projects);
 
     return NextResponse.json(
       {
@@ -172,9 +194,11 @@ export async function GET(req: Request) {
           category: defaultCategory,
           supplier: defaultSupplier,
           account: defaultAccount,
+          project: defaultProject,
         },
         categories,
         accounts,
+        projects,
         departments,
         suppliers: Array.from(supplierMap.values()),
       },
@@ -201,6 +225,8 @@ interface PostBody {
   dataEntrada?: string;
   idContaCorrente?: number | string | null;
   contaCorrenteDescricao?: string | null;
+  codigoProjeto?: number | string | null;
+  projetoNome?: string | null;
   codigoDepartamento?: string | null;
   numeroDocumento?: string;
   observacao?: string;
@@ -226,6 +252,10 @@ export async function POST(req: Request) {
           body.idContaCorrente !== null && body.idContaCorrente !== undefined && String(body.idContaCorrente).trim() !== ''
             ? Number(body.idContaCorrente)
             : null,
+        codigoProjeto:
+          body.codigoProjeto !== null && body.codigoProjeto !== undefined && String(body.codigoProjeto).trim() !== ''
+            ? Number(body.codigoProjeto)
+            : OUTSOURCING_OMIE_DEFAULT_PROJECT_ID,
         codigoDepartamento: body.codigoDepartamento ? String(body.codigoDepartamento) : null,
         numeroDocumento: body.numeroDocumento ? String(body.numeroDocumento) : undefined,
         observacao: body.observacao ? String(body.observacao) : undefined,
@@ -256,6 +286,8 @@ export async function POST(req: Request) {
       fornecedorNome: String(body.fornecedorNome || `Fornecedor #${payload.codigo_cliente_fornecedor}`),
       contaCorrenteId: payload.id_conta_corrente ?? null,
       contaCorrenteDescricao: body.contaCorrenteDescricao ? String(body.contaCorrenteDescricao) : null,
+      projetoCodigo: payload.codigo_projeto ?? null,
+      projetoNome: body.projetoNome ? String(body.projetoNome) : (payload.codigo_projeto === OUTSOURCING_OMIE_DEFAULT_PROJECT_ID ? OUTSOURCING_OMIE_DEFAULT_PROJECT_NAME : null),
       createdAt: new Date().toISOString(),
     };
 

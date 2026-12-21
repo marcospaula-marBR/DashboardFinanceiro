@@ -21,6 +21,7 @@ import {
   OutsourcingAuditLogEntry,
   OutsourcingBlockedRowInfo,
   OutsourcingCompetenceConfig,
+  OutsourcingDzmOsReceipt,
   OutsourcingOmiePayableReceipt,
   OutsourcingRow,
   OutsourcingSnapshot,
@@ -41,6 +42,7 @@ import { OutsourcingPdfExportModal } from '@/components/terceirizacao/Outsourcin
 import { OutsourcingRepassAiModal } from '@/components/terceirizacao/OutsourcingRepassAiModal';
 import { OutsourcingOmiePayableModal } from '@/components/terceirizacao/OutsourcingOmiePayableModal';
 import { OutsourcingOmieAdvancesModal } from '@/components/terceirizacao/OutsourcingOmieAdvancesModal';
+import { OutsourcingDzmOsModal } from '@/components/terceirizacao/OutsourcingDzmOsModal';
 import {
   OUTSOURCING_BANK_OPTIONS,
   mergeImportedRepasses,
@@ -70,6 +72,7 @@ const AUDIT_ACTION_BADGE: Record<OutsourcingAuditAction, { label: string; cls: s
   IMPORT_REPASSES_AI:   { label: 'Repasses via IA',     cls: 'bg-teal-50 text-teal-700 border-teal-200' },
   IMPORT_OMIE_ADVANCES: { label: 'Antecipações Omie',   cls: 'bg-sky-50 text-sky-800 border-sky-200' },
   OMIE_CONTA_PAGAR:     { label: 'Lançamento Omie',     cls: 'bg-blue-50 text-blue-800 border-blue-200' },
+  OMIE_DZM_OS:          { label: 'OS DZM → MBR',        cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
   OVERWRITE_DETECTED: { label: 'Incidente Auditado',  cls: 'bg-red-50 text-red-700 border-red-200' },
   RESTORE_SNAPSHOT:   { label: 'Restauração',         cls: 'bg-amber-50 text-amber-800 border-amber-200' },
   RESET:              { label: 'Recarga do Banco',    cls: 'bg-slate-100 text-slate-700 border-slate-200' },
@@ -232,6 +235,7 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
   const [isRepassAiModalOpen, setIsRepassAiModalOpen] = useState(false);
   const [isOmiePayableModalOpen, setIsOmiePayableModalOpen] = useState(false);
   const [isOmieAdvancesModalOpen, setIsOmieAdvancesModalOpen] = useState(false);
+  const [isDzmOsModalOpen, setIsDzmOsModalOpen] = useState(false);
   const [omieLiveStatuses, setOmieLiveStatuses] = useState<Record<number, OmieLiveStatusSnapshot>>({});
   const [checkingOmieStatusIds, setCheckingOmieStatusIds] = useState<number[]>([]);
   const skipNextLoadRef = useRef(false);
@@ -1277,6 +1281,47 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
     setTimeout(() => setSaveSuccessMessage(null), 9000);
   };
 
+  const handleDzmOsSuccess = async (receipt: OutsourcingDzmOsReceipt) => {
+    const currentMetrics = computeOutsourcingMetrics({
+      rows,
+      repassLines,
+      taxInputMode,
+      taxRate,
+      taxFixedAmount,
+      adminFeeMode,
+      adminFeeRate,
+      adminFeeFixedAmount,
+    });
+
+    const osLabel = receipt.simulated
+      ? 'SIMULADA (Modo Teste)'
+      : `OS #${receipt.numeroOsOmie || '-'} (ID ${receipt.codigoOsOmie})`;
+
+    const auditEntry: OutsourcingAuditLogEntry = {
+      id: `audit-dzm-os-${Date.now()}`,
+      timestamp: receipt.createdAt || new Date().toISOString(),
+      competencia: competencia.slice(0, 7),
+      action: 'OMIE_DZM_OS',
+      summary: `${osLabel} · ${receipt.empresaEmissora} → ${receipt.clienteNome} (${fmt(receipt.valorTotal)})`,
+      details: `Somente OS gerada (Etapa ${receipt.etapa}, sem emissão de NFS-e e sem baixa) | Conta: ${receipt.contaCorrenteDescricao} (${receipt.contaCorrenteId}) | Serviço: #${receipt.servicoCodigo} (${receipt.servicoMunicipal}) | Previsão: ${receipt.dataPrevisao} | Vencimento: ${receipt.dataVencimento} | ID Integr.: ${receipt.codigoIntegracaoOs}`,
+      metrics: currentMetrics,
+    };
+
+    try {
+      const { logs: updatedLogs } = await OutsourcingAuditService.recordAuditLog(auditEntry);
+      setAuditLogs(updatedLogs);
+    } catch {
+      // Não interrompe confirmação se auditoria oscilar
+    }
+
+    setSaveSuccessMessage(
+      receipt.simulated
+        ? `Simulação OS DZM → Mar Brasil (${fmt(receipt.valorTotal)}) concluída (Modo Teste).`
+        : `Omie DZM: OS #${receipt.numeroOsOmie || receipt.codigoOsOmie} criada (${fmt(receipt.valorTotal)}) pronta para conferência antes da NFS-e.`
+    );
+    setTimeout(() => setSaveSuccessMessage(null), 10000);
+  };
+
   // ── Cálculos financeiros ──
   const rowTotalMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -1514,6 +1559,16 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
     [auditLogs, cleanActiveComp]
   );
 
+  const currentCompDzmOsLogs = useMemo(
+    () =>
+      auditLogs.filter(
+        entry =>
+          entry.action === 'OMIE_DZM_OS' &&
+          (entry.competencia || '').slice(0, 7) === cleanActiveComp
+      ),
+    [auditLogs, cleanActiveComp]
+  );
+
   const filteredAuditLogs = useMemo(() => {
     const term = auditSearchTerm.trim().toLowerCase();
     return auditLogs.filter(entry => {
@@ -1533,7 +1588,8 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
         auditActionFilter === 'SYNC' &&
         entry.action !== 'SYNC_PEOPLE' &&
         entry.action !== 'OMIE_CONTA_PAGAR' &&
-        entry.action !== 'IMPORT_OMIE_ADVANCES'
+        entry.action !== 'IMPORT_OMIE_ADVANCES' &&
+        entry.action !== 'OMIE_DZM_OS'
       ) return false;
       if (auditActionFilter === 'INCIDENT' && entry.action !== 'OVERWRITE_DETECTED') return false;
 
@@ -2944,6 +3000,12 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
                       {currentCompOmieLogs.length} lançamento(s) Omie nesta competência · último: {currentCompOmieLogs[0].summary}
                     </span>
                   )}
+                  {currentCompDzmOsLogs.length > 0 && (
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                      <FileText size={11} />
+                      {currentCompDzmOsLogs.length} OS DZM registrada(s) · última: {currentCompDzmOsLogs[0].summary}
+                    </span>
+                  )}
                 </div>
               </div>
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4 shrink-0">
@@ -2959,24 +3021,44 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
                     {fmt(saldoRemanescente)}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  disabled={saldoRemanescente <= 0.005}
-                  onClick={() => setIsOmiePayableModalOpen(true)}
-                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 disabled:text-slate-600 disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs font-black uppercase tracking-wider shadow-xs inline-flex flex-col items-center justify-center transition-all active:scale-95 disabled:active:scale-100 cursor-pointer"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <ArrowUpRight size={15} />
-                    <span>Lançar Saldo no Omie</span>
-                  </span>
-                  <span className={`text-[9px] font-semibold normal-case tracking-normal mt-0.5 ${
-                    saldoRemanescente > 0.005 ? 'text-blue-100' : 'text-slate-500'
-                  }`}>
-                    {saldoRemanescente > 0.005
-                      ? 'Mar Brasil · Terceirização de Mão de Obra'
-                      : 'Sem saldo pendente para lançar'}
-                  </span>
-                </button>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <button
+                    type="button"
+                    disabled={saldoRemanescente <= 0.005}
+                    onClick={() => setIsOmiePayableModalOpen(true)}
+                    className="min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 disabled:text-slate-600 disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs font-black uppercase tracking-wider shadow-xs inline-flex flex-col items-center justify-center transition-all active:scale-95 disabled:active:scale-100 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <ArrowUpRight size={15} />
+                      <span>Lançar Saldo no Omie</span>
+                    </span>
+                    <span className={`text-[9px] font-semibold normal-case tracking-normal mt-0.5 ${
+                      saldoRemanescente > 0.005 ? 'text-blue-100' : 'text-slate-500'
+                    }`}>
+                      {saldoRemanescente > 0.005
+                        ? 'Mar Brasil · Omie.CASH · Climatização B2G'
+                        : 'Sem saldo pendente para lançar'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saldoRemanescente > 0.005 || totalRepassado <= 0}
+                    onClick={() => setIsDzmOsModalOpen(true)}
+                    className="min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:text-slate-600 disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs font-black uppercase tracking-wider shadow-xs inline-flex flex-col items-center justify-center transition-all active:scale-95 disabled:active:scale-100 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <FileText size={15} />
+                      <span>Gerar OS DZM (NF)</span>
+                    </span>
+                    <span className={`text-[9px] font-semibold normal-case tracking-normal mt-0.5 ${
+                      saldoRemanescente <= 0.005 && totalRepassado > 0 ? 'text-emerald-100' : 'text-slate-500'
+                    }`}>
+                      {saldoRemanescente <= 0.005 && totalRepassado > 0
+                        ? 'DZM → MBR · Somente OS · Caixinha'
+                        : 'Disponível após quitar o saldo'}
+                    </span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -3462,6 +3544,18 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
             setIsOmiePayableModalOpen(true);
           }}
           onApply={handleApplyOmieAdvances}
+        />
+      )}
+
+      {isDzmOsModalOpen && (
+        <OutsourcingDzmOsModal
+          competencia={competencia}
+          totalRepassado={totalRepassado}
+          repassLines={repassLines}
+          isTestMode={isTestMode}
+          previousDzmOsLogs={currentCompDzmOsLogs}
+          onClose={() => setIsDzmOsModalOpen(false)}
+          onSuccess={handleDzmOsSuccess}
         />
       )}
     </div>

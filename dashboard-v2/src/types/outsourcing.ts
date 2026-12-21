@@ -46,6 +46,7 @@ export type OutsourcingAuditAction =
   | 'IMPORT_REPASSES_AI'
   | 'IMPORT_OMIE_ADVANCES'
   | 'OMIE_CONTA_PAGAR'
+  | 'OMIE_DZM_OS'
   | 'OVERWRITE_DETECTED'
   | 'RESTORE_SNAPSHOT'
   | 'RESET'
@@ -105,6 +106,7 @@ export interface OutsourcingOmiePayableInput {
   dataEmissao: string;
   dataEntrada?: string;
   idContaCorrente?: number | null;
+  codigoProjeto?: number | null;
   codigoDepartamento?: string | null;
   numeroDocumento?: string;
   observacao?: string;
@@ -123,6 +125,7 @@ export interface OutsourcingOmiePayablePayload {
   numero_documento?: string;
   observacao?: string;
   id_conta_corrente?: number;
+  codigo_projeto?: number;
   distribuicao?: Array<{
     cCodDep: string;
     nPerDep: number;
@@ -143,6 +146,44 @@ export interface OutsourcingOmiePayableReceipt {
   fornecedorNome: string;
   contaCorrenteId: number | null;
   contaCorrenteDescricao: string | null;
+  projetoCodigo: number | null;
+  projetoNome: string | null;
+  createdAt: string;
+}
+
+export interface OutsourcingDzmOsInput {
+  competencia: string;
+  valorTotal: number;
+  dataPrevisao: string;
+  dataVencimento: string;
+  codigoCliente?: number;
+  codigoCategoria?: string;
+  idContaCorrente?: number;
+  codigoServico?: number;
+  codigoServicoMunicipal?: string;
+  codigoServicoLC116?: string;
+  etapa?: '10' | '50';
+  descricaoServico: string;
+  dadosAdicionaisNf?: string;
+  clientRequestId?: string;
+}
+
+export interface OutsourcingDzmOsReceipt {
+  simulated: boolean;
+  codigoOsOmie: number | null;
+  numeroOsOmie: string | null;
+  codigoIntegracaoOs: string;
+  etapa: string;
+  valorTotal: number;
+  dataPrevisao: string;
+  dataVencimento: string;
+  empresaEmissora: string;
+  clienteNome: string;
+  categoriaCodigo: string;
+  contaCorrenteId: number;
+  contaCorrenteDescricao: string;
+  servicoCodigo: number;
+  servicoMunicipal: string;
   createdAt: string;
 }
 

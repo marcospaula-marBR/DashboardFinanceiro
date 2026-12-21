@@ -10,7 +10,14 @@ export const OUTSOURCING_OMIE_COMPANY = 'Mar Brasil';
 export const OUTSOURCING_OMIE_DEFAULT_CATEGORY_NAME = 'Terceirização de Mão de Obra';
 export const OUTSOURCING_OMIE_DEFAULT_SUPPLIER_CNPJ = '46394311000183';
 export const OUTSOURCING_OMIE_DEFAULT_SUPPLIER_NAME = 'D.Z.M';
-export const OUTSOURCING_OMIE_DEFAULT_ACCOUNT_ID = 7854729147;
+export const OUTSOURCING_OMIE_DEFAULT_ACCOUNT_ID = 7654276943;
+export const OUTSOURCING_OMIE_DEFAULT_PROJECT_ID = 7666486754;
+export const OUTSOURCING_OMIE_DEFAULT_PROJECT_NAME = 'Climatização B2G';
+
+export interface MinimalOmieProject {
+  codigo: number;
+  descricao: string;
+}
 
 export interface MinimalOmieCategory {
   codigo: string;
@@ -196,7 +203,7 @@ export function findDefaultDzmSupplier<T extends MinimalOmieSupplier>(
 }
 
 /**
- * Localiza a conta corrente padrão "Terceirização DZM" (7854729147) da Mar Brasil.
+ * Localiza a conta corrente padrão "Omie.CASH" (7654276943) da Mar Brasil.
  */
 export function findDefaultOutsourcingAccount<T extends MinimalOmieAccount>(
   accounts: T[]
@@ -208,7 +215,25 @@ export function findDefaultOutsourcingAccount<T extends MinimalOmieAccount>(
 
   const byName = accounts.find(a => {
     const desc = normalizeText(a.descricao);
-    return desc.includes('terceirizacao') && desc.includes('dzm');
+    return (desc.includes('omie.cash') || desc.includes('omie cash')) && !desc.includes('cartao');
+  });
+  return byName || null;
+}
+
+/**
+ * Localiza o projeto padrão "Climatização B2G" (7666486754) da Mar Brasil.
+ */
+export function findDefaultOutsourcingProject<T extends MinimalOmieProject>(
+  projects: T[]
+): T | null {
+  if (!Array.isArray(projects) || projects.length === 0) return null;
+
+  const byId = projects.find(p => Number(p.codigo) === OUTSOURCING_OMIE_DEFAULT_PROJECT_ID);
+  if (byId) return byId;
+
+  const byName = projects.find(p => {
+    const desc = normalizeText(p.descricao);
+    return desc.includes('climatizacao') && desc.includes('b2g');
   });
   return byName || null;
 }
@@ -302,6 +327,14 @@ export function buildOutsourcingOmieContaPagarPayload(
       : 0;
   if (Number.isInteger(accountId) && accountId > 0) {
     payload.id_conta_corrente = accountId;
+  }
+
+  const projectId =
+    input.codigoProjeto !== null && input.codigoProjeto !== undefined
+      ? Number(input.codigoProjeto)
+      : 0;
+  if (Number.isInteger(projectId) && projectId > 0) {
+    payload.codigo_projeto = projectId;
   }
 
   const dept = String(input.codigoDepartamento || '').trim();

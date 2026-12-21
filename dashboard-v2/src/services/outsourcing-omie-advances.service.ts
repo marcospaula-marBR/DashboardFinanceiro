@@ -565,8 +565,10 @@ export function buildOmieReclassifyPayload(params: {
   codigoLancamentoOmie: number;
   targetCategoryCode: string;
   targetDataEntradaIso: string;
+  targetProjectCode?: number | null;
   includeCategoriesArray?: boolean;
   categoryOnly?: boolean;
+  omitProject?: boolean;
 }): Record<string, unknown> {
   const titleId = Number(params.codigoLancamentoOmie);
   if (!Number.isInteger(titleId) || titleId <= 0) {
@@ -582,6 +584,14 @@ export function buildOmieReclassifyPayload(params: {
     codigo_lancamento_omie: titleId,
     codigo_categoria: categoryCode,
   };
+
+  const projectId =
+    params.targetProjectCode !== null && params.targetProjectCode !== undefined
+      ? Number(params.targetProjectCode)
+      : 0;
+  if (!params.omitProject && Number.isInteger(projectId) && projectId > 0) {
+    payload.codigo_projeto = projectId;
+  }
 
   if (params.includeCategoriesArray) {
     payload.categorias = [

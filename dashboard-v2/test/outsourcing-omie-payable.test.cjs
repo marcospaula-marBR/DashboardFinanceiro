@@ -69,12 +69,14 @@ const {
   OUTSOURCING_OMIE_DEFAULT_CATEGORY_NAME,
   OUTSOURCING_OMIE_DEFAULT_SUPPLIER_CNPJ,
   OUTSOURCING_OMIE_DEFAULT_ACCOUNT_ID,
+  OUTSOURCING_OMIE_DEFAULT_PROJECT_ID,
   formatIsoDateToOmieBr,
   getCompetenceLastDayIso,
   generateOutsourcingOmieIntegrationId,
   findTargetOmieCategory,
   findDefaultDzmSupplier,
   findDefaultOutsourcingAccount,
+  findDefaultOutsourcingProject,
   buildDefaultOutsourcingOmieDocNumber,
   buildDefaultOutsourcingOmieObservation,
   buildOutsourcingOmieContaPagarPayload,
@@ -82,11 +84,12 @@ const {
 } = omieSvc;
 
 // 1. Caso padrão: payload IncluirContaPagar completo
-console.log('1. Validando payload padrão completo (Mar Brasil / DZM / Terceirização de Mão de Obra)...');
+console.log('1. Validando payload padrão completo (Mar Brasil / DZM / Omie.CASH / Climatização B2G)...');
 assert.strictEqual(OUTSOURCING_OMIE_COMPANY, 'Mar Brasil');
 assert.strictEqual(OUTSOURCING_OMIE_DEFAULT_CATEGORY_NAME, 'Terceirização de Mão de Obra');
 assert.strictEqual(OUTSOURCING_OMIE_DEFAULT_SUPPLIER_CNPJ, '46394311000183');
-assert.strictEqual(OUTSOURCING_OMIE_DEFAULT_ACCOUNT_ID, 7854729147);
+assert.strictEqual(OUTSOURCING_OMIE_DEFAULT_ACCOUNT_ID, 7654276943);
+assert.strictEqual(OUTSOURCING_OMIE_DEFAULT_PROJECT_ID, 7666486754);
 
 const payload = buildOutsourcingOmieContaPagarPayload({
   competencia: '2026-11',
@@ -96,7 +99,8 @@ const payload = buildOutsourcingOmieContaPagarPayload({
   dataVencimento: '2026-12-28',
   dataEmissao: '2026-12-21',
   dataEntrada: '2026-11-30',
-  idContaCorrente: 7854729147,
+  idContaCorrente: 7654276943,
+  codigoProjeto: 7666486754,
   codigoDepartamento: '101',
   numeroDocumento: 'TERC-11-2026',
   observacao: 'Saldo remanescente nov/2026',
@@ -111,7 +115,8 @@ assert.strictEqual(payload.data_vencimento, '28/12/2026');
 assert.strictEqual(payload.data_previsao, '28/12/2026');
 assert.strictEqual(payload.data_emissao, '21/12/2026');
 assert.strictEqual(payload.data_entrada, '30/11/2026');
-assert.strictEqual(payload.id_conta_corrente, 7854729147);
+assert.strictEqual(payload.id_conta_corrente, 7654276943);
+assert.strictEqual(payload.codigo_projeto, 7666486754);
 assert.deepStrictEqual(plain(payload.distribuicao), [{ cCodDep: '101', nPerDep: 100 }]);
 
 // 2. Caso vazio / obrigatórios ausentes
@@ -221,16 +226,27 @@ assert.strictEqual(
 );
 assert.strictEqual(findDefaultDzmSupplier([]), null);
 
-// 8. Localização da conta padrão e omissão limpa de opcionais
-console.log('8. Validando conta padrão (7854729147) e omissão de opcionais vazios...');
+// 8. Localização da conta padrão Omie.CASH, projeto Climatização B2G e omissão de opcionais
+console.log('8. Validando conta padrão (7654276943 Omie.CASH), projeto Climatização B2G (7666486754) e opcionais vazios...');
 const accList = [
-  { nCodCC: 7654276943, descricao: 'Omie.CASH', tipo: 'CC' },
   { nCodCC: 7854729147, descricao: 'Terceirização DZM', tipo: 'AD' },
+  { nCodCC: 7654276943, descricao: 'Omie.CASH', tipo: 'CC' },
 ];
-assert.strictEqual(findDefaultOutsourcingAccount(accList).nCodCC, 7854729147);
+assert.strictEqual(findDefaultOutsourcingAccount(accList).nCodCC, 7654276943);
 assert.strictEqual(
-  findDefaultOutsourcingAccount([{ nCodCC: 123, descricao: 'Terceirizacao DZM Backup', tipo: 'AD' }]).nCodCC,
+  findDefaultOutsourcingAccount([{ nCodCC: 123, descricao: 'Omie.CASH Secundário', tipo: 'CC' }]).nCodCC,
   123
+);
+assert.strictEqual(
+  findDefaultOutsourcingProject([
+    { codigo: 111, descricao: 'Climatização B2B' },
+    { codigo: 7666486754, descricao: 'Climatização B2G' },
+  ]).codigo,
+  7666486754
+);
+assert.strictEqual(
+  findDefaultOutsourcingProject([{ codigo: 222, descricao: 'Climatizacao B2G Novo' }]).codigo,
+  222
 );
 
 const minimalPayload = buildOutsourcingOmieContaPagarPayload({
@@ -288,6 +304,8 @@ const realRepass = buildRepassLineFromOmiePayableReceipt({
   fornecedorNome: 'D.Z.M LTDA',
   contaCorrenteId: 7654276943,
   contaCorrenteDescricao: 'Omie.CASH',
+  projetoCodigo: 7666486754,
+  projetoNome: 'Climatização B2G',
   createdAt: '2026-12-21T14:00:00Z',
 });
 assert.strictEqual(realRepass.date, '2026-12-28');
@@ -309,6 +327,8 @@ const simRepass = buildRepassLineFromOmiePayableReceipt({
   fornecedorNome: 'D.Z.M LTDA',
   contaCorrenteId: null,
   contaCorrenteDescricao: null,
+  projetoCodigo: 7666486754,
+  projetoNome: 'Climatização B2G',
   createdAt: '2026-12-21T14:00:00Z',
 });
 assert.ok(simRepass.notes.includes('[Omie SIMULADO]'));

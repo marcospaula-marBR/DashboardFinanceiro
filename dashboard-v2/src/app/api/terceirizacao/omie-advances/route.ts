@@ -11,6 +11,9 @@ import type {
 } from '@/types/outsourcing';
 import {
   OUTSOURCING_OMIE_COMPANY,
+  OUTSOURCING_OMIE_DEFAULT_PROJECT_ID,
+  OUTSOURCING_OMIE_DEFAULT_PROJECT_NAME,
+  findDefaultOutsourcingProject,
   findTargetOmieCategory,
   formatIsoDateToOmieBr,
 } from '@/services/outsourcing-omie-payable.service';
@@ -171,10 +174,11 @@ export async function GET(req: Request) {
       );
     }
 
-    const [movements, accountsRes, categoriesRes, savedRepasses] = await Promise.all([
+    const [movements, accountsRes, categoriesRes, projectsRes, savedRepasses] = await Promise.all([
       fetchAllOmieAdvanceMovements(appKey, appSecret),
       ClaraConfigService.getOmieAccounts(false, OUTSOURCING_OMIE_COMPANY).catch(() => []),
       ClaraConfigService.getOmieCategories(OUTSOURCING_OMIE_COMPANY).catch(() => []),
+      ClaraConfigService.getOmieProjects(OUTSOURCING_OMIE_COMPANY).catch(() => []),
       loadSavedRepassesByCompetencia(isTestMode),
     ]);
 
@@ -187,6 +191,15 @@ export async function GET(req: Request) {
     const targetCategory = foundTargetCat || {
       codigo: OMIE_TARGET_OUTSOURCING_CATEGORY_CODE,
       descricao: OMIE_TARGET_OUTSOURCING_CATEGORY_NAME,
+    };
+
+    const normalizedProjects = projectsRes
+      .map(p => ({ codigo: Number(p.codigo), descricao: String(p.descricao || '').trim() }))
+      .filter(p => Number.isInteger(p.codigo) && p.codigo > 0 && p.descricao);
+    const foundTargetProj = findDefaultOutsourcingProject(normalizedProjects);
+    const targetProject = foundTargetProj || {
+      codigo: OUTSOURCING_OMIE_DEFAULT_PROJECT_ID,
+      descricao: OUTSOURCING_OMIE_DEFAULT_PROJECT_NAME,
     };
 
     const { usedByTitleId, usedByDateAmount } = buildUsedOmieLookup(savedRepasses);
@@ -259,6 +272,7 @@ export async function GET(req: Request) {
           descricao: OMIE_ADVANCE_CATEGORY_NAME,
         },
         targetCategory,
+        targetProject,
         advances,
       },
       { headers: { 'Cache-Control': 'no-store, max-age=0' } }
@@ -277,6 +291,7 @@ export async function GET(req: Request) {
 interface PostBody {
   titulos?: Array<{ codigoLancamentoOmie: number }>;
   targetCategoryCode?: string;
+  targetProjectCode?: number | string | null;
   targetDataEntradaIso?: string;
   competencia?: string;
   isTestMode?: boolean;
@@ -327,6 +342,11 @@ export async function POST(req: Request) {
     const targetCategoryCode = String(
       body.targetCategoryCode || OMIE_TARGET_OUTSOURCING_CATEGORY_CODE
     ).trim();
+    const parsedProj = Number(body.targetProjectCode);
+    const targetProjectCode =
+      Number.isInteger(parsedProj) && parsedProj > 0
+        ? parsedProj
+        : OUTSOURCING_OMIE_DEFAULT_PROJECT_ID;
     const targetDataEntradaIso = String(body.targetDataEntradaIso || '').trim();
     const isTestMode = Boolean(body.isTestMode);
 
@@ -361,7 +381,7 @@ export async function POST(req: Request) {
       const results: OmieAdvanceReclassifyItemResult[] = rawTitulos.map(t => ({
         codigoLancamentoOmie: Number(t.codigoLancamentoOmie),
         status: 'simulated',
-        message: `Simulado (Modo Teste): categoria → ${targetCategoryCode}, registro → ${targetDataEntradaBr}.`,
+        message: `Simulado (Modo Teste): categoria → ${targetCategoryCode}, projeto → ${targetProjectCode}, registro → ${targetDataEntradaBr}.`,
       }));
       const summary: OmieAdvanceReclassifySummary = {
         simulated: true,
@@ -401,10 +421,11 @@ export async function POST(req: Request) {
         continue;
       }
 
-      // Tentativa 1: categoria + data_entrada
+      // Tentativa 1: categoria + projeto + data_entrada
       const primaryPayload = buildOmieReclassifyPayload({
         codigoLancamentoOmie: titleId,
         targetCategoryCode,
+        targetProjectCode,
         targetDataEntradaIso,
       });
       const attempt1 = await callAlterarContaPagar(appKey, appSecret, primaryPayload);
@@ -413,7 +434,7 @@ export async function POST(req: Request) {
         results.push({
           codigoLancamentoOmie: titleId,
           status: 'updated_both',
-          message: `Atualizado: categoria → ${targetCategoryCode} e registro → ${targetDataEntradaBr}.`,
+          message: `Atualizado: categoria → ${targetCategoryCode}, projeto → ${targetProjectCode} e registro → ${targetDataEntradaBr}.`,
         });
         continue;
       }
@@ -425,6 +446,7 @@ export async function POST(req: Request) {
         const rateioPayload = buildOmieReclassifyPayload({
           codigoLancamentoOmie: titleId,
           targetCategoryCode,
+          targetProjectCode,
           targetDataEntradaIso,
           includeCategoriesArray: true,
         });
@@ -434,27 +456,47 @@ export async function POST(req: Request) {
           results.push({
             codigoLancamentoOmie: titleId,
             status: 'updated_both',
-            message: `Atualizado: categoria → ${targetCategoryCode} e registro → ${targetDataEntradaBr}.`,
+            message: `Atualizado: categoria → ${targetCategoryCode}, projeto → ${targetProjectCode} e registro → ${targetDataEntradaBr}.`,
           });
           continue;
         }
         lastErr = attempt2.error || lastErr;
       }
 
-      // Tentativa 3: fallback somente categoria (caso o Omie restrinja data_entrada em título pago)
-      const catOnlyPayload = buildOmieReclassifyPayload({
+      // Tentativa 3: fallback categoria + projeto (caso o Omie restrinja data_entrada em título pago)
+      const catProjPayload = buildOmieReclassifyPayload({
         codigoLancamentoOmie: titleId,
         targetCategoryCode,
+        targetProjectCode,
         targetDataEntradaIso,
         categoryOnly: true,
       });
-      const attempt3 = await callAlterarContaPagar(appKey, appSecret, catOnlyPayload);
+      const attempt3 = await callAlterarContaPagar(appKey, appSecret, catProjPayload);
       if (attempt3.ok) {
         updatedCategoryOnly += 1;
         results.push({
           codigoLancamentoOmie: titleId,
           status: 'updated_category_only',
-          message: `Categoria → ${targetCategoryCode} atualizada; data de registro mantida pelo Omie (${lastErr}).`,
+          message: `Categoria → ${targetCategoryCode} e projeto → ${targetProjectCode} atualizados; data de registro mantida pelo Omie (${lastErr}).`,
+        });
+        continue;
+      }
+
+      // Tentativa 4: último fallback somente categoria (caso projeto também seja bloqueado)
+      const catOnlyPayload = buildOmieReclassifyPayload({
+        codigoLancamentoOmie: titleId,
+        targetCategoryCode,
+        targetDataEntradaIso,
+        categoryOnly: true,
+        omitProject: true,
+      });
+      const attempt4 = await callAlterarContaPagar(appKey, appSecret, catOnlyPayload);
+      if (attempt4.ok) {
+        updatedCategoryOnly += 1;
+        results.push({
+          codigoLancamentoOmie: titleId,
+          status: 'updated_category_only',
+          message: `Categoria → ${targetCategoryCode} atualizada; projeto/data mantidos pelo Omie (${attempt3.error || lastErr}).`,
         });
         continue;
       }

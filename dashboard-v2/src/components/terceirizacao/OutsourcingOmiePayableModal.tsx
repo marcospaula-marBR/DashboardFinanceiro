@@ -18,11 +18,14 @@ import type {
 import {
   OUTSOURCING_OMIE_COMPANY,
   OUTSOURCING_OMIE_DEFAULT_CATEGORY_NAME,
+  OUTSOURCING_OMIE_DEFAULT_PROJECT_ID,
+  OUTSOURCING_OMIE_DEFAULT_PROJECT_NAME,
   buildDefaultOutsourcingOmieDocNumber,
   buildDefaultOutsourcingOmieObservation,
   getCompetenceLastDayIso,
   type MinimalOmieAccount,
   type MinimalOmieCategory,
+  type MinimalOmieProject,
   type MinimalOmieSupplier,
 } from '@/services/outsourcing-omie-payable.service';
 
@@ -50,9 +53,11 @@ interface ResourcesResponse {
     category: MinimalOmieCategory | null;
     supplier: MinimalOmieSupplier | null;
     account: MinimalOmieAccount | null;
+    project: MinimalOmieProject | null;
   };
   categories?: MinimalOmieCategory[];
   accounts?: MinimalOmieAccount[];
+  projects?: MinimalOmieProject[];
   departments?: OmieDepartmentOption[];
   suppliers?: MinimalOmieSupplier[];
 }
@@ -113,6 +118,7 @@ export const OutsourcingOmiePayableModal: React.FC<OutsourcingOmiePayableModalPr
 
   const [categories, setCategories] = useState<MinimalOmieCategory[]>([]);
   const [accounts, setAccounts] = useState<MinimalOmieAccount[]>([]);
+  const [projects, setProjects] = useState<MinimalOmieProject[]>([]);
   const [departments, setDepartments] = useState<OmieDepartmentOption[]>([]);
   const [suppliers, setSuppliers] = useState<MinimalOmieSupplier[]>([]);
 
@@ -124,6 +130,7 @@ export const OutsourcingOmiePayableModal: React.FC<OutsourcingOmiePayableModalPr
   const [searchingSuppliers, setSearchingSuppliers] = useState(false);
 
   const [accountId, setAccountId] = useState<string>('');
+  const [projectId, setProjectId] = useState<string>(String(OUTSOURCING_OMIE_DEFAULT_PROJECT_ID));
   const [departmentCode, setDepartmentCode] = useState<string>('');
 
   const [amountDraft, setAmountDraft] = useState<string>(exactBalance.toFixed(2));
@@ -159,6 +166,11 @@ export const OutsourcingOmiePayableModal: React.FC<OutsourcingOmiePayableModalPr
 
         setCategories(Array.isArray(data.categories) ? data.categories : []);
         setAccounts(Array.isArray(data.accounts) ? data.accounts : []);
+        setProjects(
+          Array.isArray(data.projects) && data.projects.length > 0
+            ? data.projects
+            : [{ codigo: OUTSOURCING_OMIE_DEFAULT_PROJECT_ID, descricao: OUTSOURCING_OMIE_DEFAULT_PROJECT_NAME }]
+        );
         setDepartments(Array.isArray(data.departments) ? data.departments : []);
         setSuppliers(Array.isArray(data.suppliers) ? data.suppliers : []);
 
@@ -178,6 +190,10 @@ export const OutsourcingOmiePayableModal: React.FC<OutsourcingOmiePayableModalPr
 
         if (data.defaults?.account?.nCodCC) {
           setAccountId(String(data.defaults.account.nCodCC));
+        }
+
+        if (data.defaults?.project?.codigo) {
+          setProjectId(String(data.defaults.project.codigo));
         }
       } catch (err: unknown) {
         if (!active) return;
@@ -242,6 +258,11 @@ export const OutsourcingOmiePayableModal: React.FC<OutsourcingOmiePayableModalPr
     [accounts, accountId]
   );
 
+  const selectedProject = useMemo(
+    () => projects.find(p => String(p.codigo) === projectId) || null,
+    [projects, projectId]
+  );
+
   const canSubmit =
     !loadingResources &&
     !submitting &&
@@ -275,6 +296,8 @@ export const OutsourcingOmiePayableModal: React.FC<OutsourcingOmiePayableModalPr
           dataEntrada: entryDate || issueDate,
           idContaCorrente: accountId ? Number(accountId) : null,
           contaCorrenteDescricao: selectedAccount?.descricao || null,
+          codigoProjeto: projectId ? Number(projectId) : OUTSOURCING_OMIE_DEFAULT_PROJECT_ID,
+          projetoNome: selectedProject?.descricao || OUTSOURCING_OMIE_DEFAULT_PROJECT_NAME,
           codigoDepartamento: departmentCode || null,
           numeroDocumento: docNumber.trim(),
           observacao: observation.trim(),
@@ -566,11 +589,11 @@ export const OutsourcingOmiePayableModal: React.FC<OutsourcingOmiePayableModalPr
                     </div>
                   </div>
 
-                  {/* Conta Corrente e Departamento */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Conta Corrente, Projeto e Departamento */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div className="space-y-1">
                       <label htmlFor="omie-account-select" className="text-[11px] font-black uppercase tracking-wider text-slate-600 block">
-                        Conta Corrente (opcional)
+                        Conta Corrente
                       </label>
                       <select
                         id="omie-account-select"
@@ -588,8 +611,26 @@ export const OutsourcingOmiePayableModal: React.FC<OutsourcingOmiePayableModalPr
                     </div>
 
                     <div className="space-y-1">
+                      <label htmlFor="omie-project-select" className="text-[11px] font-black uppercase tracking-wider text-slate-600 block">
+                        Projeto Omie
+                      </label>
+                      <select
+                        id="omie-project-select"
+                        value={projectId}
+                        onChange={e => setProjectId(e.target.value)}
+                        className="w-full min-h-[44px] bg-white border border-slate-200 rounded-xl px-3 text-xs font-bold text-slate-800 outline-none focus:border-blue-500"
+                      >
+                        {projects.map(proj => (
+                          <option key={proj.codigo} value={String(proj.codigo)}>
+                            {proj.descricao}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
                       <label htmlFor="omie-dept-select" className="text-[11px] font-black uppercase tracking-wider text-slate-600 block">
-                        Departamento (opcional)
+                        Departamento (opc.)
                       </label>
                       <select
                         id="omie-dept-select"

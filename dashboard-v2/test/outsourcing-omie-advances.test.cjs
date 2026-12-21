@@ -247,31 +247,38 @@ assert.ok(repLine.notes.includes('[Omie #123456]'));
 assert.ok(repLine.notes.includes('Sicredi'));
 
 // 9. Payload de reclassificação AlterarContaPagar + lista grande (> 24 itens)
-console.log('9. Validando payload de reclassificação e lista grande (35 itens)...');
+console.log('9. Validando payload de reclassificação (categoria + projeto + data) e lista grande (35 itens)...');
 const reclassFull = buildOmieReclassifyPayload({
   codigoLancamentoOmie: 12365123746,
   targetCategoryCode: '2.01.97',
+  targetProjectCode: 7666486754,
   targetDataEntradaIso: '2026-11-30',
 });
 assert.deepStrictEqual(plain(reclassFull), {
   codigo_lancamento_omie: 12365123746,
   codigo_categoria: '2.01.97',
+  codigo_projeto: 7666486754,
   data_entrada: '30/11/2026',
 });
 const reclassRateio = buildOmieReclassifyPayload({
   codigoLancamentoOmie: 12365123746,
   targetCategoryCode: '2.01.97',
+  targetProjectCode: 7666486754,
   targetDataEntradaIso: '2026-11-30',
   includeCategoriesArray: true,
 });
 assert.deepStrictEqual(plain(reclassRateio.categorias), [{ codigo_categoria: '2.01.97', percentual: 100 }]);
+assert.strictEqual(reclassRateio.codigo_projeto, 7666486754);
 const reclassCatOnly = buildOmieReclassifyPayload({
   codigoLancamentoOmie: 12365123746,
   targetCategoryCode: '2.01.97',
+  targetProjectCode: 7666486754,
   targetDataEntradaIso: '2026-11-30',
   categoryOnly: true,
+  omitProject: true,
 });
 assert.strictEqual('data_entrada' in reclassCatOnly, false);
+assert.strictEqual('codigo_projeto' in reclassCatOnly, false);
 
 const bigList = Array.from({ length: 35 }, (_, idx) =>
   makeAdv(8000 + idx, `2026-12-${String((idx % 28) + 1).padStart(2, '0')}`, (idx + 1) * 350)

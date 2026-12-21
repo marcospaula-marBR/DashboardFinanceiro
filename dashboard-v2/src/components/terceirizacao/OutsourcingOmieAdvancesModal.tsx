@@ -20,6 +20,8 @@ import type {
 } from '@/types/outsourcing';
 import {
   OUTSOURCING_OMIE_COMPANY,
+  OUTSOURCING_OMIE_DEFAULT_PROJECT_ID,
+  OUTSOURCING_OMIE_DEFAULT_PROJECT_NAME,
   getCompetenceLastDayIso,
 } from '@/services/outsourcing-omie-payable.service';
 import {
@@ -57,6 +59,7 @@ interface AdvancesApiResponse {
   error?: string;
   dateWindow?: { startDate: string; endDate: string };
   targetCategory?: { codigo: string; descricao: string };
+  targetProject?: { codigo: number; descricao: string };
   advances?: OmieAdvanceCandidate[];
 }
 
@@ -104,6 +107,10 @@ export const OutsourcingOmieAdvancesModal: React.FC<OutsourcingOmieAdvancesModal
   const [targetCategory, setTargetCategory] = useState<{ codigo: string; descricao: string }>({
     codigo: OMIE_TARGET_OUTSOURCING_CATEGORY_CODE,
     descricao: OMIE_TARGET_OUTSOURCING_CATEGORY_NAME,
+  });
+  const [targetProject, setTargetProject] = useState<{ codigo: number; descricao: string }>({
+    codigo: OUTSOURCING_OMIE_DEFAULT_PROJECT_ID,
+    descricao: OUTSOURCING_OMIE_DEFAULT_PROJECT_NAME,
   });
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [optimizationNote, setOptimizationNote] = useState<string>('');
@@ -180,6 +187,9 @@ export const OutsourcingOmieAdvancesModal: React.FC<OutsourcingOmieAdvancesModal
 
         if (data.targetCategory?.codigo) {
           setTargetCategory(data.targetCategory);
+        }
+        if (data.targetProject?.codigo) {
+          setTargetProject(data.targetProject);
         }
 
         const merged = applyLocalScreenUsedCheck(Array.isArray(data.advances) ? data.advances : []);
@@ -267,6 +277,7 @@ export const OutsourcingOmieAdvancesModal: React.FC<OutsourcingOmieAdvancesModal
           body: JSON.stringify({
             titulos: selectedAdvances.map(a => ({ codigoLancamentoOmie: a.nCodTitulo })),
             targetCategoryCode: targetCategory.codigo,
+            targetProjectCode: targetProject.codigo,
             targetDataEntradaIso: targetEntryDate || getCompetenceLastDayIso(cleanComp),
             competencia: cleanComp,
             isTestMode,
@@ -781,7 +792,7 @@ export const OutsourcingOmieAdvancesModal: React.FC<OutsourcingOmieAdvancesModal
                       Atualizar no Omie (Mar Brasil) os títulos confirmados
                     </span>
                     <span className="text-[11px] text-slate-600 block">
-                      Reclassifica a categoria para <strong>{targetCategory.descricao} ({targetCategory.codigo})</strong> e tenta ajustar a <strong>Data de Registro</strong> para o mês da competência ({cleanComp}).
+                      Reclassifica a categoria para <strong>{targetCategory.descricao} ({targetCategory.codigo})</strong>, define o projeto <strong>{targetProject.descricao} ({targetProject.codigo})</strong> e tenta ajustar a <strong>Data de Registro</strong> para o mês da competência ({cleanComp}).
                     </span>
                   </div>
                 </label>
