@@ -35,6 +35,11 @@ import {
 } from '@/services/outsourcing.service';
 import { parseOutsourcingFile, exportOutsourcingTemplate } from '@/utils/outsourcingFileParser';
 import { OutsourcingPdfExportModal } from '@/components/terceirizacao/OutsourcingPdfExportModal';
+import { OutsourcingRepassAiModal } from '@/components/terceirizacao/OutsourcingRepassAiModal';
+import {
+  OUTSOURCING_BANK_OPTIONS,
+  mergeImportedRepasses,
+} from '@/services/outsourcing-repass-ai.service';
 import { VersionBadge } from '@/components/layout/VersionBadge';
 
 type WorkspaceTab = 'main' | 'summary' | 'settlement' | 'audit';
@@ -45,15 +50,13 @@ interface OutsourcingWorkspaceProps {
   initialTestMode?: boolean;
 }
 
-const BANK_OPTIONS = [
-  'Itaú', 'Bradesco', 'Banco do Brasil', 'Santander', 'Inter',
-  'BTG Pactual', 'Caixa Econômica', 'Omie.Cash', 'Pix / Caixinha', 'Outro',
-];
+const BANK_OPTIONS = OUTSOURCING_BANK_OPTIONS;
 
 const AUDIT_ACTION_BADGE: Record<OutsourcingAuditAction, { label: string; cls: string }> = {
   SAVE:               { label: 'Salvamento',          cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
   IMPORT_PDF:         { label: 'Importação PDF',      cls: 'bg-blue-50 text-blue-700 border-blue-200' },
   IMPORT_XLSX:        { label: 'Importação Planilha', cls: 'bg-cyan-50 text-cyan-700 border-cyan-200' },
+  IMPORT_REPASSES_AI: { label: 'Repasses via IA',     cls: 'bg-teal-50 text-teal-700 border-teal-200' },
   OVERWRITE_DETECTED: { label: 'Incidente Auditado',  cls: 'bg-red-50 text-red-700 border-red-200' },
   RESTORE_SNAPSHOT:   { label: 'Restauração',         cls: 'bg-amber-50 text-amber-800 border-amber-200' },
   RESET:              { label: 'Recarga do Banco',    cls: 'bg-slate-100 text-slate-700 border-slate-200' },
@@ -213,6 +216,7 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
   const [showImportMenu, setShowImportMenu] = useState(false);
 
   const [isPdfExportModalOpen, setIsPdfExportModalOpen] = useState(false);
+  const [isRepassAiModalOpen, setIsRepassAiModalOpen] = useState(false);
   const skipNextLoadRef = useRef(false);
   const hasInitializedCompRef = useRef(false);
 
@@ -1072,6 +1076,66 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
   ) =>
     setRepassLines(prev => prev.map(l => (l.id === id ? { ...l, [field]: value } : l)));
 
+  const handleApplyAiRepasses = async (
+    imported: Array<Pick<RepassLine, 'date' | 'bank' | 'amount' | 'notes'>>,
+    mode: 'append' | 'replace',
+    meta: { summary: string; modelUsed?: string; fileNames: string[] }
+  ) => {
+    const { merged, addedCount, replacedCount, removedEmptyPlaceholder } = mergeImportedRepasses({
+      existing: repassLines,
+      imported,
+      mode,
+    });
+
+    setRepassLines(merged);
+    try {
+      localStorage.setItem(
+        `outsourcing_repasses_${competencia}${isTestMode ? '_test' : ''}`,
+        JSON.stringify(merged)
+      );
+    } catch {}
+
+    setIsRepassAiModalOpen(false);
+
+    const updatedMetrics = computeOutsourcingMetrics({
+      rows,
+      repassLines: merged,
+      taxInputMode,
+      taxRate,
+      taxFixedAmount,
+      adminFeeMode,
+      adminFeeRate,
+      adminFeeFixedAmount,
+    });
+
+    const actionWord = mode === 'replace' ? 'Substituídos' : 'Adicionados';
+    const sourcesDetail = meta.fileNames.length > 0 ? ` | Arquivos: ${meta.fileNames.join(', ')}` : ' | Origem: Texto colado';
+    const placeholderNote = removedEmptyPlaceholder ? ' | Linha inicial vazia removida' : '';
+    const replaceNote = mode === 'replace' ? ` (substituiu ${replacedCount} registro(s) anterior(es))` : '';
+
+    const auditEntry: OutsourcingAuditLogEntry = {
+      id: `audit-repass-ai-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      competencia: competencia.slice(0, 7),
+      action: 'IMPORT_REPASSES_AI',
+      summary: `${actionWord} ${addedCount} repasse(s) via IA em ${competencia.slice(0, 7)}${replaceNote}`,
+      details: `${meta.summary}${sourcesDetail}${placeholderNote}${meta.modelUsed ? ` | Modelo: ${meta.modelUsed}` : ''} (aguardando clique em "Salvar Apuração").`,
+      metrics: updatedMetrics,
+    };
+
+    try {
+      const { logs: updatedLogs } = await OutsourcingAuditService.recordAuditLog(auditEntry);
+      setAuditLogs(updatedLogs);
+    } catch {
+      // Não bloqueia a aplicação na UI se o registro remoto de auditoria falhar temporariamente
+    }
+
+    setSaveSuccessMessage(
+      `IA: ${addedCount} repasse(s) ${mode === 'replace' ? 'substituídos' : 'adicionados'} em Repasses Efetuados. Confira e clique em "Salvar Apuração" para gravar no banco.`
+    );
+    setTimeout(() => setSaveSuccessMessage(null), 9000);
+  };
+
   // ── Cálculos financeiros ──
   const rowTotalMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -1213,7 +1277,12 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
         return false;
       }
       if (auditActionFilter === 'SAVE' && entry.action !== 'SAVE') return false;
-      if (auditActionFilter === 'IMPORT' && entry.action !== 'IMPORT_PDF' && entry.action !== 'IMPORT_XLSX') return false;
+      if (
+        auditActionFilter === 'IMPORT' &&
+        entry.action !== 'IMPORT_PDF' &&
+        entry.action !== 'IMPORT_XLSX' &&
+        entry.action !== 'IMPORT_REPASSES_AI'
+      ) return false;
       if (auditActionFilter === 'RESTORE' && entry.action !== 'RESTORE_SNAPSHOT' && entry.action !== 'RESET') return false;
       if (auditActionFilter === 'SYNC' && entry.action !== 'SYNC_PEOPLE') return false;
       if (auditActionFilter === 'INCIDENT' && entry.action !== 'OVERWRITE_DETECTED') return false;
@@ -2379,18 +2448,28 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
 
             {/* Repasses efetuados */}
             <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <h2 className="text-xs font-black text-slate-700 uppercase tracking-wider flex items-center gap-2">
                   <Landmark size={14} className="text-blue-600" /> Repasses Efetuados
                 </h2>
-                <button
-                  type="button"
-                  onClick={handleAddRepassLine}
-                  className="min-h-[44px] flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold uppercase transition-all active:scale-95 cursor-pointer"
-                >
-                  <Plus size={14} />
-                  <span>Novo Repasse</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsRepassAiModalOpen(true)}
+                    className="min-h-[44px] flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold uppercase transition-all active:scale-95 cursor-pointer"
+                  >
+                    <Sparkles size={14} />
+                    <span>Importar com IA</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAddRepassLine}
+                    className="min-h-[44px] flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold uppercase transition-all active:scale-95 cursor-pointer"
+                  >
+                    <Plus size={14} />
+                    <span>Novo Repasse</span>
+                  </button>
+                </div>
               </div>
 
               {/* Cards Mobile de Repasses */}
@@ -2524,15 +2603,25 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
                 </table>
               </div>
 
-              <div className="flex items-center justify-between pt-1">
-                <button
-                  type="button"
-                  onClick={handleAddRepassLine}
-                  className="min-h-[44px] flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-xs transition-all active:scale-95 cursor-pointer"
-                >
-                  <Plus size={15} />
-                  <span>Novo Repasse</span>
-                </button>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsRepassAiModalOpen(true)}
+                    className="min-h-[44px] flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-xs transition-all active:scale-95 cursor-pointer"
+                  >
+                    <Sparkles size={15} />
+                    <span>Importar com IA</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAddRepassLine}
+                    className="min-h-[44px] flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-xs transition-all active:scale-95 cursor-pointer"
+                  >
+                    <Plus size={15} />
+                    <span>Novo Repasse</span>
+                  </button>
+                </div>
                 <span className="text-xs text-slate-500 font-medium">
                   {repassLines.length} {repassLines.length === 1 ? 'repasse cadastrado' : 'repasses cadastrados'}
                 </span>
@@ -3018,6 +3107,16 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
             adminFeeRate,
             adminFeeFixedAmount,
           }}
+        />
+      )}
+
+      {isRepassAiModalOpen && (
+        <OutsourcingRepassAiModal
+          competencia={competencia}
+          totalApuradoBruto={totalApuradoBruto}
+          existingRepassLines={repassLines}
+          onClose={() => setIsRepassAiModalOpen(false)}
+          onApply={handleApplyAiRepasses}
         />
       )}
     </div>

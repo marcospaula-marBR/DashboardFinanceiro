@@ -43,10 +43,43 @@ export type OutsourcingAuditAction =
   | 'SAVE'
   | 'IMPORT_PDF'
   | 'IMPORT_XLSX'
+  | 'IMPORT_REPASSES_AI'
   | 'OVERWRITE_DETECTED'
   | 'RESTORE_SNAPSHOT'
   | 'RESET'
   | 'SYNC_PEOPLE';
+
+export type AiRepassWarningCode =
+  | 'possible_duplicate_existing'
+  | 'possible_duplicate_batch'
+  | 'bank_missing'
+  | 'bank_mapped_other'
+  | 'date_missing'
+  | 'amount_zero_or_invalid';
+
+export interface RawAiRepassCandidate {
+  date?: string | null;
+  bank?: string | null;
+  amount?: number | string | null;
+  notes?: string | null;
+  confidence?: 'high' | 'medium' | 'low';
+  sourceLabel?: string | null;
+}
+
+export interface AnalyzedAiRepassItem {
+  tempId: string;
+  date: string;
+  bank: string;
+  amount: number;
+  notes: string;
+  selected: boolean;
+  confidence: 'high' | 'medium' | 'low';
+  warnings: AiRepassWarningCode[];
+  isDuplicateOfExisting: boolean;
+  isDuplicateInBatch: boolean;
+  originalBank?: string;
+  sourceLabel?: string;
+}
 
 export interface OutsourcingAuditActor {
   userId: string | null;
