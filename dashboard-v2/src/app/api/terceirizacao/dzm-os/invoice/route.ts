@@ -99,8 +99,23 @@ async function tryAdjustCrDataRegistro(params: {
     const codigoLanc = Number(cr.codigo_lancamento_omie);
     const numeroDoc = String(cr.numero_documento || '').trim() || null;
     const prevDate = String(cr.data_registro || '').trim() || null;
+    const existingProject = Number(cr.codigo_projeto) > 0 ? Number(cr.codigo_projeto) : null;
+    const existingDist = Array.isArray(cr.distribuicao)
+      ? (cr.distribuicao as Array<Record<string, unknown>>)
+      : [];
+    const existingDept =
+      existingDist.map(d => String(d?.cCodDep || '').trim()).find(Boolean) || null;
 
-    if (prevDate === targetBr) {
+    const {
+      targetProjectId,
+      targetDepartmentCode,
+      minimalPayload,
+      fullFallbackPayload,
+      dateAndProjectOnlyPayload,
+      dateOnlyPayload,
+    } = buildAlterarContaReceberDataRegistroPayloads(cr, params.dataRegistroIso);
+
+    if (prevDate === targetBr && !targetProjectId && !targetDepartmentCode) {
       return {
         attempted: true,
         adjusted: true,
@@ -109,20 +124,58 @@ async function tryAdjustCrDataRegistro(params: {
         numeroDocumento: numeroDoc,
         dataRegistroAnterior: prevDate,
         dataRegistroAplicada: targetBr,
+        projetoAplicado: existingProject,
+        departamentoAplicado: existingDept,
         error: null,
       };
     }
 
-    const { minimalPayload, fullFallbackPayload } = buildAlterarContaReceberDataRegistroPayloads(
-      cr,
-      params.dataRegistroIso
-    );
+    // Somente altera data_registro + projeto/departamento quando ausentes — NUNCA chama LancarRecebimento nesta etapa.
+    let appliedProject: number | null = existingProject;
+    let appliedDept: string | null = existingDept;
+    const attempts: Array<{
+      payload: Record<string, unknown>;
+      proj: number | null;
+      dept: string | null;
+    }> = [
+      {
+        payload: minimalPayload,
+        proj: targetProjectId ?? existingProject,
+        dept: targetDepartmentCode ?? existingDept,
+      },
+      {
+        payload: fullFallbackPayload,
+        proj: targetProjectId ?? existingProject,
+        dept: targetDepartmentCode ?? existingDept,
+      },
+      {
+        payload: dateAndProjectOnlyPayload,
+        proj: targetProjectId ?? existingProject,
+        dept: existingDept,
+      },
+      {
+        payload: dateOnlyPayload,
+        proj: existingProject,
+        dept: existingDept,
+      },
+    ];
 
-    // Somente altera data_registro — NUNCA chama LancarRecebimento nesta etapa.
-    try {
-      await omiePost(OMIE_CR_URL, 'AlterarContaReceber', params.appKey, params.appSecret, minimalPayload);
-    } catch {
-      await omiePost(OMIE_CR_URL, 'AlterarContaReceber', params.appKey, params.appSecret, fullFallbackPayload);
+    let lastErr: unknown = null;
+    let succeeded = false;
+    for (const attempt of attempts) {
+      try {
+        await omiePost(OMIE_CR_URL, 'AlterarContaReceber', params.appKey, params.appSecret, attempt.payload);
+        appliedProject = attempt.proj;
+        appliedDept = attempt.dept;
+        succeeded = true;
+        break;
+      } catch (err: unknown) {
+        lastErr = err;
+      }
+    }
+
+    if (!succeeded) {
+      throw lastErr;
     }
 
     return {
@@ -133,6 +186,8 @@ async function tryAdjustCrDataRegistro(params: {
       numeroDocumento: numeroDoc,
       dataRegistroAnterior: prevDate,
       dataRegistroAplicada: targetBr,
+      projetoAplicado: appliedProject,
+      departamentoAplicado: appliedDept,
       error: null,
     };
   } catch (err: unknown) {

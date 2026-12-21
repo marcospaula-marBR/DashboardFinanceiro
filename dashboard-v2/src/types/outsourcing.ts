@@ -162,6 +162,7 @@ export interface OutsourcingDzmOsInput {
   codigoCategoria?: string;
   idContaCorrente?: number;
   codigoProjeto?: number;
+  codigoDepartamento?: string;
   codigoServico?: number;
   codigoServicoMunicipal?: string;
   codigoServicoLC116?: string;
@@ -188,6 +189,8 @@ export interface OutsourcingDzmOsReceipt {
   contaCorrenteDescricao: string;
   projetoCodigo: number;
   projetoNome: string;
+  departamentoCodigo: string;
+  departamentoNome: string;
   servicoCodigo: number;
   servicoMunicipal: string;
   createdAt: string;
@@ -206,6 +209,7 @@ export interface DzmOpenOsSummary {
   dataCompetenciaRps: string;
   contaCorrenteId: number | null;
   projetoCodigo: number | null;
+  departamentoCodigo: string | null;
   categoriaCodigo: string;
   descricaoServico: string;
   matchesCompetencia: boolean;
@@ -219,6 +223,8 @@ export interface DzmNfseCrAdjustmentResult {
   numeroDocumento: string | null;
   dataRegistroAnterior: string | null;
   dataRegistroAplicada: string | null;
+  projetoAplicado?: number | null;
+  departamentoAplicado?: string | null;
   error?: string | null;
 }
 

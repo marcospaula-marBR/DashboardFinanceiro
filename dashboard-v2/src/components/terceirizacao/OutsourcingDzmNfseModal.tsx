@@ -353,6 +353,11 @@ export const OutsourcingDzmNfseModal: React.FC<OutsourcingDzmNfseModalProps> = (
                         : ''}
                     </span>
                   )}
+                  {(receipt.crAdjustment.projetoAplicado || receipt.crAdjustment.departamentoAplicado) && (
+                    <span className="text-[10px] text-slate-500 block mt-0.5">
+                      Projeto: {receipt.crAdjustment.projetoAplicado || '-'} · Depto: {receipt.crAdjustment.departamentoAplicado || '-'}
+                    </span>
+                  )}
                   {receipt.crAdjustment.error && (
                     <span className="text-[10px] text-red-600 block mt-0.5">
                       {receipt.crAdjustment.error}
@@ -546,6 +551,7 @@ export const OutsourcingDzmNfseModal: React.FC<OutsourcingDzmNfseModalProps> = (
                           <span>Venc.: {os.dataVencimento || '-'}</span>
                           <span>Competência/RPS: {os.dataCompetenciaRps || 'não preenchida'}</span>
                           <span>Projeto: {os.projetoCodigo || 'não preenchido'}</span>
+                          <span>Depto: {os.departamentoCodigo || 'não preenchido'}</span>
                         </div>
                         {os.descricaoServico && (
                           <p className="text-[10px] text-slate-400 truncate mt-1">

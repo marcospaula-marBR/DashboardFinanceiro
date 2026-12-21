@@ -21,6 +21,13 @@ export const DZM_DEFAULT_REVENUE_CATEGORY_NAME = 'Terceirização de Mão de Obr
 export const DZM_DEFAULT_ACCOUNT_ID = 11336184940; // Caixinha
 export const DZM_DEFAULT_PROJECT_ID = 11354705374; // DZM - Terceirização
 export const DZM_DEFAULT_PROJECT_NAME = 'DZM - Terceirização';
+export const DZM_DEFAULT_DEPARTMENT_CODE = '11354703187'; // DZM - Terceirização
+export const DZM_DEFAULT_DEPARTMENT_NAME = 'DZM - Terceirização';
+
+export interface MinimalOmieDepartment {
+  codigo: string;
+  descricao: string;
+}
 
 function normalizeText(value: unknown): string {
   return String(value ?? '')
@@ -141,6 +148,22 @@ export function findDefaultDzmProject<T extends MinimalOmieProject>(
   return byName || null;
 }
 
+/** Localiza o departamento padrão "DZM - Terceirização" (11354703187) da DZM. */
+export function findDefaultDzmDepartment<T extends MinimalOmieDepartment>(
+  departments: T[]
+): T | null {
+  if (!Array.isArray(departments) || departments.length === 0) return null;
+
+  const byCode = departments.find(d => String(d.codigo || '').trim() === DZM_DEFAULT_DEPARTMENT_CODE);
+  if (byCode) return byCode;
+
+  const byName = departments.find(d => {
+    const name = normalizeText(d.descricao);
+    return name.includes('dzm') && name.includes('terceiriza') && !name.includes('ybox');
+  });
+  return byName || null;
+}
+
 /**
  * Monta payload oficial para `IncluirOS` no Omie da DZM (somente criação da OS — sem faturar).
  */
@@ -174,6 +197,7 @@ export function buildDzmIncluirOsPayload(
   const cCodCateg = String(input.codigoCategoria || DZM_DEFAULT_REVENUE_CATEGORY_CODE).trim();
   const nCodCC = Number(input.idContaCorrente) > 0 ? Number(input.idContaCorrente) : DZM_DEFAULT_ACCOUNT_ID;
   const nCodProj = Number(input.codigoProjeto) > 0 ? Number(input.codigoProjeto) : DZM_DEFAULT_PROJECT_ID;
+  const cCodDepto = String(input.codigoDepartamento || DZM_DEFAULT_DEPARTMENT_CODE).trim() || DZM_DEFAULT_DEPARTMENT_CODE;
   const nCodServico = Number(input.codigoServico) > 0 ? Number(input.codigoServico) : DZM_DEFAULT_SERVICE_ID;
   const cCodServLC116 = String(input.codigoServicoLC116 || DZM_DEFAULT_LC116_CODE).trim();
   const cCodServMun = String(input.codigoServicoMunicipal || DZM_DEFAULT_MUNICIPAL_SERVICE_CODE).trim();
@@ -194,6 +218,14 @@ export function buildDzmIncluirOsPayload(
       dDataRps,
       cDadosAdicNF: String(input.dadosAdicionaisNf || '').trim(),
     },
+    Departamentos: [
+      {
+        cCodDepto,
+        nPerc: 100,
+        nValor: valorTotal,
+        nValorFixo: 'N',
+      },
+    ],
     ServicosPrestados: [
       {
         nCodServico,

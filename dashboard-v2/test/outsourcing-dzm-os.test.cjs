@@ -76,11 +76,13 @@ const {
   DZM_DEFAULT_REVENUE_CATEGORY_CODE,
   DZM_DEFAULT_ACCOUNT_ID,
   DZM_DEFAULT_PROJECT_ID,
+  DZM_DEFAULT_DEPARTMENT_CODE,
   DZM_DEFAULT_MUNICIPAL_SERVICE_CODE,
   buildDzmOsServiceDescription,
   generateDzmOsIntegrationId,
   findDefaultDzmCaixinhaAccount,
   findDefaultDzmProject,
+  findDefaultDzmDepartment,
   addDaysToIso,
   buildDzmIncluirOsPayload,
 } = svc;
@@ -117,6 +119,9 @@ assert.strictEqual(payload.InformacoesAdicionais.cCodCateg, DZM_DEFAULT_REVENUE_
 assert.strictEqual(payload.InformacoesAdicionais.nCodCC, DZM_DEFAULT_ACCOUNT_ID);
 assert.strictEqual(payload.InformacoesAdicionais.nCodProj, DZM_DEFAULT_PROJECT_ID);
 assert.strictEqual(payload.InformacoesAdicionais.dDataRps, '31/10/2026');
+assert.deepStrictEqual(plain(payload.Departamentos), [
+  { cCodDepto: DZM_DEFAULT_DEPARTMENT_CODE, nPerc: 100, nValor: 48400, nValorFixo: 'N' },
+]);
 assert.strictEqual(payload.ServicosPrestados[0].nCodServico, DZM_DEFAULT_SERVICE_ID);
 assert.strictEqual(payload.ServicosPrestados[0].cCodServMun, DZM_DEFAULT_MUNICIPAL_SERVICE_CODE);
 assert.strictEqual(payload.ServicosPrestados[0].cCodServLC116, '17.02');
@@ -223,10 +228,12 @@ const pExplicit = buildDzmIncluirOsPayload({
   dataPrevisao: '2026-12-21',
   dataVencimento: '2026-12-26',
   codigoProjeto: 999999,
+  codigoDepartamento: '888888',
   descricaoServico: 'Teste explícito',
 });
 assert.strictEqual(pExplicit.InformacoesAdicionais.dDataRps, '25/11/2026');
 assert.strictEqual(pExplicit.InformacoesAdicionais.nCodProj, 999999);
+assert.strictEqual(pExplicit.Departamentos[0].cCodDepto, '888888');
 
 const pNov = buildDzmIncluirOsPayload({
   competencia: '2026-11',
@@ -269,4 +276,26 @@ assert.strictEqual(
 );
 assert.strictEqual(findDefaultDzmProject([]), null);
 
-console.log('\n✅ TODOS OS 12 CENÁRIOS DA OS DZM → MAR BRASIL PASSARAM COM SUCESSO!');
+// 13. findDefaultDzmDepartment
+console.log('13. Validando localização automática de DZM - Terceirização (11354703187)...');
+assert.strictEqual(
+  findDefaultDzmDepartment([
+    { codigo: '11444863814', descricao: 'Ybox - Terceirização' },
+    { codigo: '11354703187', descricao: 'DZM - Terceirização' },
+  ]).codigo,
+  '11354703187'
+);
+assert.strictEqual(
+  findDefaultDzmDepartment([
+    { codigo: '11444863814', descricao: 'Ybox - Terceirização' },
+    { codigo: '444', descricao: 'DZM - Terceirização Matriz' },
+  ]).codigo,
+  '444'
+);
+assert.strictEqual(
+  findDefaultDzmDepartment([{ codigo: '11444863814', descricao: 'Ybox - Terceirização' }]),
+  null
+);
+assert.strictEqual(findDefaultDzmDepartment([]), null);
+
+console.log('\n✅ TODOS OS 13 CENÁRIOS DA OS DZM → MAR BRASIL PASSARAM COM SUCESSO!');

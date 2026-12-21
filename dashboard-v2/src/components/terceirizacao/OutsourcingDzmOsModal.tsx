@@ -17,6 +17,8 @@ import type {
 } from '@/types/outsourcing';
 import {
   DZM_DEFAULT_ACCOUNT_ID,
+  DZM_DEFAULT_DEPARTMENT_CODE,
+  DZM_DEFAULT_DEPARTMENT_NAME,
   DZM_DEFAULT_MUNICIPAL_SERVICE_CODE,
   DZM_DEFAULT_PROJECT_ID,
   DZM_DEFAULT_PROJECT_NAME,
@@ -39,6 +41,11 @@ interface DzmAccountOption {
 
 interface DzmProjectOption {
   codigo: number;
+  descricao: string;
+}
+
+interface DzmDepartmentOption {
+  codigo: string;
   descricao: string;
 }
 
@@ -116,6 +123,10 @@ export const OutsourcingDzmOsModal: React.FC<OutsourcingDzmOsModalProps> = ({
     { codigo: DZM_DEFAULT_PROJECT_ID, descricao: DZM_DEFAULT_PROJECT_NAME },
   ]);
   const [projectId, setProjectId] = useState<string>(String(DZM_DEFAULT_PROJECT_ID));
+  const [departments, setDepartments] = useState<DzmDepartmentOption[]>([
+    { codigo: DZM_DEFAULT_DEPARTMENT_CODE, descricao: DZM_DEFAULT_DEPARTMENT_NAME },
+  ]);
+  const [departmentCode, setDepartmentCode] = useState<string>(DZM_DEFAULT_DEPARTMENT_CODE);
   const [etapa, setEtapa] = useState<'50' | '10'>('50');
   const [amountDraft, setAmountDraft] = useState<string>(exactTotal.toFixed(2));
   const [competenceDate, setCompetenceDate] = useState<string>(() => getCompetenceLastDayIso(cleanComp));
@@ -137,7 +148,12 @@ export const OutsourcingDzmOsModal: React.FC<OutsourcingDzmOsModalProps> = ({
           success?: boolean;
           accounts?: DzmAccountOption[];
           projects?: DzmProjectOption[];
-          defaults?: { account?: DzmAccountOption; project?: DzmProjectOption };
+          departments?: DzmDepartmentOption[];
+          defaults?: {
+            account?: DzmAccountOption;
+            project?: DzmProjectOption;
+            department?: DzmDepartmentOption;
+          };
         };
         if (!active) return;
         if (res.ok && data.success) {
@@ -153,9 +169,15 @@ export const OutsourcingDzmOsModal: React.FC<OutsourcingDzmOsModalProps> = ({
               setProjectId(String(data.defaults.project.codigo));
             }
           }
+          if (Array.isArray(data.departments) && data.departments.length > 0) {
+            setDepartments(data.departments);
+            if (data.defaults?.department?.codigo) {
+              setDepartmentCode(String(data.defaults.department.codigo));
+            }
+          }
         }
       } catch {
-        // Mantém fallbacks locais Caixinha (11336184940) e DZM - Terceirização (11354705374)
+        // Mantém fallbacks locais Caixinha (11336184940), DZM - Terceirização (projeto e departamento)
       } finally {
         if (active) setLoading(false);
       }
@@ -174,6 +196,11 @@ export const OutsourcingDzmOsModal: React.FC<OutsourcingDzmOsModalProps> = ({
   const selectedProject = useMemo(
     () => projects.find(p => String(p.codigo) === projectId) || null,
     [projects, projectId]
+  );
+
+  const selectedDepartment = useMemo(
+    () => departments.find(d => String(d.codigo) === departmentCode) || null,
+    [departments, departmentCode]
   );
 
   const canSubmit =
@@ -203,6 +230,8 @@ export const OutsourcingDzmOsModal: React.FC<OutsourcingDzmOsModalProps> = ({
           contaCorrenteDescricao: selectedAccount?.descricao || 'Caixinha',
           codigoProjeto: Number(projectId) || DZM_DEFAULT_PROJECT_ID,
           projetoNome: selectedProject?.descricao || DZM_DEFAULT_PROJECT_NAME,
+          codigoDepartamento: departmentCode || DZM_DEFAULT_DEPARTMENT_CODE,
+          departamentoNome: selectedDepartment?.descricao || DZM_DEFAULT_DEPARTMENT_NAME,
           codigoServicoMunicipal: municipalCode.trim() || DZM_DEFAULT_MUNICIPAL_SERVICE_CODE,
           etapa,
           descricaoServico: description.trim(),
@@ -315,6 +344,12 @@ export const OutsourcingDzmOsModal: React.FC<OutsourcingDzmOsModalProps> = ({
                   </span>
                 </div>
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Departamento</span>
+                  <span className="font-bold text-slate-800 block mt-0.5">
+                    {receipt.departamentoNome} ({receipt.departamentoCodigo})
+                  </span>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                   <span className="text-[10px] font-bold uppercase text-slate-400 block">Data de Competência (RPS)</span>
                   <span className="font-bold text-slate-800 block mt-0.5">
                     {receipt.dataCompetencia}
@@ -412,6 +447,24 @@ export const OutsourcingDzmOsModal: React.FC<OutsourcingDzmOsModalProps> = ({
                     {projects.map(proj => (
                       <option key={proj.codigo} value={String(proj.codigo)}>
                         {proj.descricao} ({proj.codigo})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="dzm-os-department" className="text-[11px] font-black uppercase tracking-wider text-slate-600 block">
+                    Departamento (DZM) *
+                  </label>
+                  <select
+                    id="dzm-os-department"
+                    value={departmentCode}
+                    onChange={e => setDepartmentCode(e.target.value)}
+                    className="w-full min-h-[44px] bg-white border border-slate-200 rounded-xl px-3 text-xs font-bold text-slate-800 outline-none focus:border-emerald-500"
+                  >
+                    {departments.map(dept => (
+                      <option key={dept.codigo} value={String(dept.codigo)}>
+                        {dept.descricao} ({dept.codigo})
                       </option>
                     ))}
                   </select>

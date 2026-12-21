@@ -115,6 +115,7 @@ const os64 = extractDzmOsSummary(
     InfoCadastro: { cFaturada: 'N', cCancelada: 'N' },
     ServicosPrestados: [{ cDescServ: 'Prestação de Serviços referente ao ciclo 11/2026|...' }],
     Parcelas: [{ dDtVenc: '26/12/2026' }],
+    Departamentos: [{ cCodDepto: '11354703187', nPerc: 100, nValor: 67435.92, nValorFixo: 'N' }],
   },
   '2026-11'
 );
@@ -123,6 +124,7 @@ assert.strictEqual(os64.numeroOsOmie, '64');
 assert.strictEqual(os64.faturada, false);
 assert.strictEqual(os64.matchesCompetencia, true);
 assert.strictEqual(os64.dataCompetenciaRps, '30/11/2026');
+assert.strictEqual(os64.departamentoCodigo, '11354703187');
 
 // 2. Ignora outro cliente e OS cancelada
 console.log('2. Validando filtro de cliente diferente e OS cancelada...');
@@ -188,9 +190,9 @@ assert.strictEqual(findContasReceberForOs(crList, 555, '59').codigo_lancamento_o
 assert.strictEqual(findContasReceberForOs(crList, 999, '64').codigo_lancamento_omie, 300);
 assert.strictEqual(findContasReceberForOs(crList, 999, '77'), null);
 
-// 7. buildAlterarContaReceberDataRegistroPayloads (sem baixar_documento / recebimento)
-console.log('7. Validando payloads AlterarContaReceber (somente data_registro)...');
-const crPayloads = plain(
+// 7. buildAlterarContaReceberDataRegistroPayloads (data_registro + projeto/departamento quando ausentes, sem baixa)
+console.log('7. Validando payloads AlterarContaReceber (data_registro + projeto + departamento)...');
+const crPayloadsMissing = plain(
   buildAlterarContaReceberDataRegistroPayloads(
     {
       codigo_lancamento_omie: 11772412314,
@@ -204,14 +206,43 @@ const crPayloads = plain(
     '2026-11-30'
   )
 );
-assert.strictEqual(crPayloads.dataRegistroBr, '30/11/2026');
-assert.deepStrictEqual(crPayloads.minimalPayload, {
+assert.strictEqual(crPayloadsMissing.dataRegistroBr, '30/11/2026');
+assert.strictEqual(crPayloadsMissing.targetProjectId, 11354705374);
+assert.strictEqual(crPayloadsMissing.targetDepartmentCode, '11354703187');
+assert.deepStrictEqual(crPayloadsMissing.minimalPayload, {
+  codigo_lancamento_omie: 11772412314,
+  data_registro: '30/11/2026',
+  codigo_projeto: 11354705374,
+  distribuicao: [{ cCodDep: '11354703187', nPerDep: 100, nValDep: 67435.92 }],
+});
+assert.strictEqual(crPayloadsMissing.fullFallbackPayload.codigo_projeto, 11354705374);
+assert.strictEqual(crPayloadsMissing.fullFallbackPayload.baixar_documento, undefined);
+assert.strictEqual(crPayloadsMissing.fullFallbackPayload.recebimento, undefined);
+assert.deepStrictEqual(crPayloadsMissing.dateOnlyPayload, {
   codigo_lancamento_omie: 11772412314,
   data_registro: '30/11/2026',
 });
-assert.strictEqual(crPayloads.fullFallbackPayload.data_registro, '30/11/2026');
-assert.strictEqual(crPayloads.fullFallbackPayload.baixar_documento, undefined);
-assert.strictEqual(crPayloads.fullFallbackPayload.recebimento, undefined);
+
+// Quando projeto e departamento já existem no CR, preserva sem sobrescrever
+const crPayloadsExisting = plain(
+  buildAlterarContaReceberDataRegistroPayloads(
+    {
+      codigo_lancamento_omie: 11793016803,
+      codigo_cliente_fornecedor: 11340982748,
+      data_vencimento: '26/12/2026',
+      valor_documento: 67435.92,
+      codigo_projeto: 11354705374,
+      distribuicao: [{ cCodDep: '11354703187', nPerDep: 100, nValDep: 67435.92 }],
+    },
+    '2026-11-30'
+  )
+);
+assert.strictEqual(crPayloadsExisting.targetProjectId, null);
+assert.strictEqual(crPayloadsExisting.targetDepartmentCode, null);
+assert.deepStrictEqual(crPayloadsExisting.minimalPayload, {
+  codigo_lancamento_omie: 11793016803,
+  data_registro: '30/11/2026',
+});
 assert.throws(() => buildAlterarContaReceberDataRegistroPayloads({}, '2026-11-30'));
 
 // 8. Segurança fiscal na rota invoice: ValidarOS + FaturarOS + StatusOS + AlterarContaReceber, SEM LancarRecebimento

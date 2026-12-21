@@ -1,5 +1,9 @@
 import type { DzmOpenOsSummary } from '@/types/outsourcing';
-import { DZM_MARBRASIL_CLIENT_ID } from '@/services/outsourcing-dzm-os.service';
+import {
+  DZM_DEFAULT_DEPARTMENT_CODE,
+  DZM_DEFAULT_PROJECT_ID,
+  DZM_MARBRASIL_CLIENT_ID,
+} from '@/services/outsourcing-dzm-os.service';
 import {
   formatIsoDateToOmieBr,
   getCompetenceLastDayIso,
@@ -20,8 +24,12 @@ export interface DzmStatusOsNfseInfo {
 
 export interface DzmAlterarCrPayloads {
   dataRegistroBr: string;
+  targetProjectId: number | null;
+  targetDepartmentCode: string | null;
   minimalPayload: Record<string, unknown>;
   fullFallbackPayload: Record<string, unknown>;
+  dateAndProjectOnlyPayload: Record<string, unknown>;
+  dateOnlyPayload: Record<string, unknown>;
 }
 
 /**
@@ -42,6 +50,9 @@ export function extractDzmOsSummary(
     : [];
   const parcelas = Array.isArray(rawOs.Parcelas)
     ? (rawOs.Parcelas as Array<Record<string, unknown>>)
+    : [];
+  const departamentos = Array.isArray(rawOs.Departamentos)
+    ? (rawOs.Departamentos as Array<Record<string, unknown>>)
     : [];
 
   const nCodCli = Number(cab.nCodCli);
@@ -73,6 +84,7 @@ export function extractDzmOsSummary(
     dataCompetenciaRps: String(infoAdic.dDataRps || '').trim(),
     contaCorrenteId: Number(infoAdic.nCodCC) > 0 ? Number(infoAdic.nCodCC) : null,
     projetoCodigo: Number(infoAdic.nCodProj) > 0 ? Number(infoAdic.nCodProj) : null,
+    departamentoCodigo: String(departamentos[0]?.cCodDepto || '').trim() || null,
     categoriaCodigo: String(infoAdic.cCodCateg || '').trim(),
     descricaoServico,
     matchesCompetencia,
@@ -195,13 +207,18 @@ export function findContasReceberForOs(
 }
 
 /**
- * Monta payloads seguro (`minimal`) e completo (`fullFallback`) para atualizar
- * exclusivamente `data_registro` no Contas a Receber via `AlterarContaReceber`.
+ * Monta payloads em cascata resiliente para atualizar `data_registro` e garantir
+ * `codigo_projeto` / `distribuicao` (departamento `DZM - Terceirização`) quando ausentes
+ * no Contas a Receber via `AlterarContaReceber`.
  * Nunca envia `baixar_documento` nem `recebimento`.
  */
 export function buildAlterarContaReceberDataRegistroPayloads(
   crRecord: Record<string, unknown>,
-  dataRegistroIso: string
+  dataRegistroIso: string,
+  options?: {
+    defaultProjectId?: number;
+    defaultDepartmentCode?: string;
+  }
 ): DzmAlterarCrPayloads {
   const codigoLancamento = Number(crRecord?.codigo_lancamento_omie);
   if (!Number.isInteger(codigoLancamento) || codigoLancamento <= 0) {
@@ -209,26 +226,76 @@ export function buildAlterarContaReceberDataRegistroPayloads(
   }
 
   const dataRegistroBr = formatIsoDateToOmieBr(dataRegistroIso);
+  const valorDocumento = Number(crRecord.valor_documento) || 0;
+
+  const existingProject = Number(crRecord.codigo_projeto);
+  const hasProject = Number.isInteger(existingProject) && existingProject > 0;
+  const fallbackProject = options?.defaultProjectId ?? DZM_DEFAULT_PROJECT_ID;
+  const targetProjectId = hasProject ? null : fallbackProject;
+
+  const existingDist = Array.isArray(crRecord.distribuicao)
+    ? (crRecord.distribuicao as Array<Record<string, unknown>>)
+    : [];
+  const hasDepartment = existingDist.some(d => String(d?.cCodDep || '').trim().length > 0);
+  const fallbackDept = options?.defaultDepartmentCode ?? DZM_DEFAULT_DEPARTMENT_CODE;
+  const targetDepartmentCode = hasDepartment ? null : fallbackDept;
 
   const minimalPayload: Record<string, unknown> = {
     codigo_lancamento_omie: codigoLancamento,
     data_registro: dataRegistroBr,
   };
+  if (targetProjectId) {
+    minimalPayload.codigo_projeto = targetProjectId;
+  }
+  if (targetDepartmentCode) {
+    minimalPayload.distribuicao = [
+      {
+        cCodDep: targetDepartmentCode,
+        nPerDep: 100,
+        nValDep: valorDocumento,
+      },
+    ];
+  }
 
   const fullFallbackPayload: Record<string, unknown> = {
     codigo_lancamento_omie: codigoLancamento,
     codigo_cliente_fornecedor: Number(crRecord.codigo_cliente_fornecedor) || DZM_MARBRASIL_CLIENT_ID,
     data_vencimento: String(crRecord.data_vencimento || ''),
-    valor_documento: Number(crRecord.valor_documento) || 0,
+    valor_documento: valorDocumento,
     data_previsao: String(crRecord.data_previsao || crRecord.data_vencimento || ''),
     id_conta_corrente: Number(crRecord.id_conta_corrente) || 0,
     codigo_categoria: String(crRecord.codigo_categoria || ''),
+    data_registro: dataRegistroBr,
+    codigo_projeto: targetProjectId ?? existingProject,
+  };
+  if (targetDepartmentCode) {
+    fullFallbackPayload.distribuicao = [
+      {
+        cCodDep: targetDepartmentCode,
+        nPerDep: 100,
+        nValDep: valorDocumento,
+      },
+    ];
+  }
+
+  const dateAndProjectOnlyPayload: Record<string, unknown> = {
+    codigo_lancamento_omie: codigoLancamento,
+    data_registro: dataRegistroBr,
+    codigo_projeto: targetProjectId ?? (hasProject ? existingProject : fallbackProject),
+  };
+
+  const dateOnlyPayload: Record<string, unknown> = {
+    codigo_lancamento_omie: codigoLancamento,
     data_registro: dataRegistroBr,
   };
 
   return {
     dataRegistroBr,
+    targetProjectId,
+    targetDepartmentCode,
     minimalPayload,
     fullFallbackPayload,
+    dateAndProjectOnlyPayload,
+    dateOnlyPayload,
   };
 }

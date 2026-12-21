@@ -4,6 +4,8 @@ import { ClaraConfigService } from '@/services/clara/clara-config.service';
 import type { OutsourcingDzmOsReceipt } from '@/types/outsourcing';
 import {
   DZM_DEFAULT_ACCOUNT_ID,
+  DZM_DEFAULT_DEPARTMENT_CODE,
+  DZM_DEFAULT_DEPARTMENT_NAME,
   DZM_DEFAULT_LC116_CODE,
   DZM_DEFAULT_MUNICIPAL_SERVICE_CODE,
   DZM_DEFAULT_PROJECT_ID,
@@ -17,6 +19,7 @@ import {
   DZM_OMIE_COMPANY,
   buildDzmIncluirOsPayload,
   findDefaultDzmCaixinhaAccount,
+  findDefaultDzmDepartment,
   findDefaultDzmProject,
 } from '@/services/outsourcing-dzm-os.service';
 
@@ -27,9 +30,11 @@ export async function GET() {
     const settled = await Promise.allSettled([
       ClaraConfigService.getOmieAccounts(false, 'DZM'),
       ClaraConfigService.getOmieProjects('DZM'),
+      ClaraConfigService.getOmieDepartments('DZM'),
     ]);
     const rawAccounts = settled[0].status === 'fulfilled' ? settled[0].value : [];
     const rawProjects = settled[1].status === 'fulfilled' ? settled[1].value : [];
+    const rawDepartments = settled[2].status === 'fulfilled' ? settled[2].value : [];
 
     const fallbackAccount = {
       nCodCC: DZM_DEFAULT_ACCOUNT_ID,
@@ -70,6 +75,26 @@ export async function GET() {
 
     const defaultProject = findDefaultDzmProject(projects) || fallbackProject;
 
+    const fallbackDepartment = {
+      codigo: DZM_DEFAULT_DEPARTMENT_CODE,
+      descricao: DZM_DEFAULT_DEPARTMENT_NAME,
+    };
+
+    const departments = rawDepartments
+      .map(d => ({ codigo: String(d.codigo || '').trim(), descricao: String(d.descricao || '').trim() }))
+      .filter(d => d.codigo && d.descricao);
+    if (!departments.some(d => d.codigo === DZM_DEFAULT_DEPARTMENT_CODE)) {
+      departments.unshift(fallbackDepartment);
+    }
+
+    departments.sort((a, b) => {
+      if (a.codigo === DZM_DEFAULT_DEPARTMENT_CODE) return -1;
+      if (b.codigo === DZM_DEFAULT_DEPARTMENT_CODE) return 1;
+      return a.descricao.localeCompare(b.descricao, 'pt-BR');
+    });
+
+    const defaultDepartment = findDefaultDzmDepartment(departments) || fallbackDepartment;
+
     return NextResponse.json(
       {
         success: true,
@@ -77,6 +102,7 @@ export async function GET() {
         defaults: {
           account: defaultAccount,
           project: defaultProject,
+          department: defaultDepartment,
           clientId: DZM_MARBRASIL_CLIENT_ID,
           clientName: DZM_MARBRASIL_CLIENT_NAME,
           serviceId: DZM_DEFAULT_SERVICE_ID,
@@ -88,6 +114,7 @@ export async function GET() {
         },
         accounts,
         projects,
+        departments,
       },
       { headers: { 'Cache-Control': 'no-store, max-age=0' } }
     );
@@ -110,6 +137,8 @@ interface PostBody {
   contaCorrenteDescricao?: string;
   codigoProjeto?: number | string;
   projetoNome?: string;
+  codigoDepartamento?: string;
+  departamentoNome?: string;
   codigoServicoMunicipal?: string;
   etapa?: '10' | '50';
   descricaoServico?: string;
@@ -132,6 +161,9 @@ export async function POST(req: Request) {
         dataVencimento: String(body.dataVencimento || ''),
         idContaCorrente: body.idContaCorrente ? Number(body.idContaCorrente) : DZM_DEFAULT_ACCOUNT_ID,
         codigoProjeto: body.codigoProjeto ? Number(body.codigoProjeto) : DZM_DEFAULT_PROJECT_ID,
+        codigoDepartamento: body.codigoDepartamento
+          ? String(body.codigoDepartamento)
+          : DZM_DEFAULT_DEPARTMENT_CODE,
         codigoServicoMunicipal: body.codigoServicoMunicipal
           ? String(body.codigoServicoMunicipal)
           : DZM_DEFAULT_MUNICIPAL_SERVICE_CODE,
@@ -155,6 +187,7 @@ export async function POST(req: Request) {
 
     const cabecalho = payload.Cabecalho as Record<string, unknown>;
     const infoAdic = payload.InformacoesAdicionais as Record<string, unknown>;
+    const departamentos = (payload.Departamentos || []) as Array<Record<string, unknown>>;
     const servicos = payload.ServicosPrestados as Array<Record<string, unknown>>;
     const parcelas = payload.Parcelas as Array<Record<string, unknown>>;
 
@@ -172,6 +205,8 @@ export async function POST(req: Request) {
       contaCorrenteDescricao: String(body.contaCorrenteDescricao || 'Caixinha'),
       projetoCodigo: Number(infoAdic.nCodProj) || DZM_DEFAULT_PROJECT_ID,
       projetoNome: String(body.projetoNome || DZM_DEFAULT_PROJECT_NAME),
+      departamentoCodigo: String(departamentos[0]?.cCodDepto || DZM_DEFAULT_DEPARTMENT_CODE),
+      departamentoNome: String(body.departamentoNome || DZM_DEFAULT_DEPARTMENT_NAME),
       servicoCodigo: Number(servicos[0]?.nCodServico) || DZM_DEFAULT_SERVICE_ID,
       servicoMunicipal: String(servicos[0]?.cCodServMun || DZM_DEFAULT_MUNICIPAL_SERVICE_CODE),
       createdAt: new Date().toISOString(),
