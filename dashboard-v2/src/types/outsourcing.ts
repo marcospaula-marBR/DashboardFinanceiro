@@ -44,11 +44,57 @@ export type OutsourcingAuditAction =
   | 'IMPORT_PDF'
   | 'IMPORT_XLSX'
   | 'IMPORT_REPASSES_AI'
+  | 'IMPORT_OMIE_ADVANCES'
   | 'OMIE_CONTA_PAGAR'
   | 'OVERWRITE_DETECTED'
   | 'RESTORE_SNAPSHOT'
   | 'RESET'
   | 'SYNC_PEOPLE';
+
+export type OmieAdvanceMatchMode = 'lte_target' | 'closest_abs';
+
+export interface OmieAdvanceCandidate {
+  nCodTitulo: number;
+  date: string;
+  dataVencimento: string;
+  dataRegistroAtual: string;
+  amount: number;
+  nCodCC: number | null;
+  accountDescription: string;
+  bank: string;
+  obs: string;
+  status: string;
+  usedInCompetencia: string | null;
+  inDateWindow: boolean;
+}
+
+export interface OmieAdvanceOptimizationResult {
+  selectedIds: number[];
+  selectedSum: number;
+  targetAmount: number;
+  remainingAfterSelection: number;
+  coveragePct: number;
+  isExactMatch: boolean;
+  mode: OmieAdvanceMatchMode;
+  explanation: string;
+}
+
+export interface OmieAdvanceReclassifyItemResult {
+  codigoLancamentoOmie: number;
+  status: 'updated_both' | 'updated_category_only' | 'simulated' | 'failed';
+  message: string;
+}
+
+export interface OmieAdvanceReclassifySummary {
+  simulated: boolean;
+  total: number;
+  updatedBoth: number;
+  updatedCategoryOnly: number;
+  failed: number;
+  targetCategoryCode: string;
+  targetDataEntradaBr: string;
+  results: OmieAdvanceReclassifyItemResult[];
+}
 
 export interface OutsourcingOmiePayableInput {
   competencia: string;

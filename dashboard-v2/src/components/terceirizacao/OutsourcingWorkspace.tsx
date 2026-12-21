@@ -14,6 +14,8 @@ import { Employee } from '@/types/loans';
 import {
   CustomColumn,
   EmployeeType,
+  OmieAdvanceMatchMode,
+  OmieAdvanceReclassifySummary,
   OutsourcingAuditAction,
   OutsourcingAuditActor,
   OutsourcingAuditLogEntry,
@@ -38,6 +40,7 @@ import { parseOutsourcingFile, exportOutsourcingTemplate } from '@/utils/outsour
 import { OutsourcingPdfExportModal } from '@/components/terceirizacao/OutsourcingPdfExportModal';
 import { OutsourcingRepassAiModal } from '@/components/terceirizacao/OutsourcingRepassAiModal';
 import { OutsourcingOmiePayableModal } from '@/components/terceirizacao/OutsourcingOmiePayableModal';
+import { OutsourcingOmieAdvancesModal } from '@/components/terceirizacao/OutsourcingOmieAdvancesModal';
 import {
   OUTSOURCING_BANK_OPTIONS,
   mergeImportedRepasses,
@@ -58,8 +61,9 @@ const AUDIT_ACTION_BADGE: Record<OutsourcingAuditAction, { label: string; cls: s
   SAVE:               { label: 'Salvamento',          cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
   IMPORT_PDF:         { label: 'Importação PDF',      cls: 'bg-blue-50 text-blue-700 border-blue-200' },
   IMPORT_XLSX:        { label: 'Importação Planilha', cls: 'bg-cyan-50 text-cyan-700 border-cyan-200' },
-  IMPORT_REPASSES_AI: { label: 'Repasses via IA',     cls: 'bg-teal-50 text-teal-700 border-teal-200' },
-  OMIE_CONTA_PAGAR:   { label: 'Lançamento Omie',     cls: 'bg-blue-50 text-blue-800 border-blue-200' },
+  IMPORT_REPASSES_AI:   { label: 'Repasses via IA',     cls: 'bg-teal-50 text-teal-700 border-teal-200' },
+  IMPORT_OMIE_ADVANCES: { label: 'Antecipações Omie',   cls: 'bg-sky-50 text-sky-800 border-sky-200' },
+  OMIE_CONTA_PAGAR:     { label: 'Lançamento Omie',     cls: 'bg-blue-50 text-blue-800 border-blue-200' },
   OVERWRITE_DETECTED: { label: 'Incidente Auditado',  cls: 'bg-red-50 text-red-700 border-red-200' },
   RESTORE_SNAPSHOT:   { label: 'Restauração',         cls: 'bg-amber-50 text-amber-800 border-amber-200' },
   RESET:              { label: 'Recarga do Banco',    cls: 'bg-slate-100 text-slate-700 border-slate-200' },
@@ -221,6 +225,7 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
   const [isPdfExportModalOpen, setIsPdfExportModalOpen] = useState(false);
   const [isRepassAiModalOpen, setIsRepassAiModalOpen] = useState(false);
   const [isOmiePayableModalOpen, setIsOmiePayableModalOpen] = useState(false);
+  const [isOmieAdvancesModalOpen, setIsOmieAdvancesModalOpen] = useState(false);
   const skipNextLoadRef = useRef(false);
   const hasInitializedCompRef = useRef(false);
 
@@ -1181,6 +1186,72 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
     setTimeout(() => setSaveSuccessMessage(null), 10000);
   };
 
+  const handleApplyOmieAdvances = async (
+    imported: Array<Pick<RepassLine, 'date' | 'bank' | 'amount' | 'notes'>>,
+    meta: {
+      selectedCount: number;
+      selectedSum: number;
+      mode: OmieAdvanceMatchMode;
+      reclassifySummary: OmieAdvanceReclassifySummary | null;
+      reclassifyError: string | null;
+    }
+  ) => {
+    const { merged, addedCount, removedEmptyPlaceholder } = mergeImportedRepasses({
+      existing: repassLines,
+      imported,
+      mode: 'append',
+    });
+
+    setRepassLines(merged);
+    try {
+      localStorage.setItem(
+        `outsourcing_repasses_${competencia}${isTestMode ? '_test' : ''}`,
+        JSON.stringify(merged)
+      );
+    } catch {}
+
+    const updatedMetrics = computeOutsourcingMetrics({
+      rows,
+      repassLines: merged,
+      taxInputMode,
+      taxRate,
+      taxFixedAmount,
+      adminFeeMode,
+      adminFeeRate,
+      adminFeeFixedAmount,
+    });
+
+    const reclassNote = meta.reclassifySummary
+      ? meta.reclassifySummary.simulated
+        ? ` | Reclassificação Omie simulada (${meta.reclassifySummary.total})`
+        : ` | Omie atualizado: ${meta.reclassifySummary.updatedBoth} categ.+data, ${meta.reclassifySummary.updatedCategoryOnly} só categ., ${meta.reclassifySummary.failed} falha(s)`
+      : meta.reclassifyError
+        ? ` | Falha ao atualizar Omie: ${meta.reclassifyError}`
+        : ' | Somente leitura no Omie';
+
+    const auditEntry: OutsourcingAuditLogEntry = {
+      id: `audit-omie-adv-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      competencia: competencia.slice(0, 7),
+      action: 'IMPORT_OMIE_ADVANCES',
+      summary: `Conciliadas ${addedCount} Antecipação(ões) DZM do Omie (${fmt(meta.selectedSum)})`,
+      details: `Modo: ${meta.mode === 'lte_target' ? 'Não ultrapassar saldo (≤)' : 'Mais próximo (±)'}${removedEmptyPlaceholder ? ' | Linha vazia inicial removida' : ''}${reclassNote} (aguardando clique em "Salvar Apuração").`,
+      metrics: updatedMetrics,
+    };
+
+    try {
+      const { logs: updatedLogs } = await OutsourcingAuditService.recordAuditLog(auditEntry);
+      setAuditLogs(updatedLogs);
+    } catch {
+      // Não bloqueia a aplicação na UI se o registro de auditoria oscilar
+    }
+
+    setSaveSuccessMessage(
+      `Omie Mar Brasil: ${addedCount} Antecipação(ões) DZM (${fmt(meta.selectedSum)}) adicionadas em Repasses Efetuados. Confira e clique em "Salvar Apuração".`
+    );
+    setTimeout(() => setSaveSuccessMessage(null), 9000);
+  };
+
   // ── Cálculos financeiros ──
   const rowTotalMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -1336,10 +1407,16 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
         auditActionFilter === 'IMPORT' &&
         entry.action !== 'IMPORT_PDF' &&
         entry.action !== 'IMPORT_XLSX' &&
-        entry.action !== 'IMPORT_REPASSES_AI'
+        entry.action !== 'IMPORT_REPASSES_AI' &&
+        entry.action !== 'IMPORT_OMIE_ADVANCES'
       ) return false;
       if (auditActionFilter === 'RESTORE' && entry.action !== 'RESTORE_SNAPSHOT' && entry.action !== 'RESET') return false;
-      if (auditActionFilter === 'SYNC' && entry.action !== 'SYNC_PEOPLE' && entry.action !== 'OMIE_CONTA_PAGAR') return false;
+      if (
+        auditActionFilter === 'SYNC' &&
+        entry.action !== 'SYNC_PEOPLE' &&
+        entry.action !== 'OMIE_CONTA_PAGAR' &&
+        entry.action !== 'IMPORT_OMIE_ADVANCES'
+      ) return false;
       if (auditActionFilter === 'INCIDENT' && entry.action !== 'OVERWRITE_DETECTED') return false;
 
       if (term) {
@@ -2510,6 +2587,14 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    onClick={() => setIsOmieAdvancesModalOpen(true)}
+                    className="min-h-[44px] flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2 bg-sky-700 hover:bg-sky-800 text-white rounded-xl text-xs font-bold uppercase transition-all active:scale-95 cursor-pointer"
+                  >
+                    <Landmark size={14} />
+                    <span>Antecipações DZM (Omie)</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setIsRepassAiModalOpen(true)}
                     className="min-h-[44px] flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold uppercase transition-all active:scale-95 cursor-pointer"
                   >
@@ -2660,6 +2745,14 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
 
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsOmieAdvancesModalOpen(true)}
+                    className="min-h-[44px] flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 bg-sky-700 hover:bg-sky-800 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-xs transition-all active:scale-95 cursor-pointer"
+                  >
+                    <Landmark size={15} />
+                    <span>Antecipações DZM (Omie)</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => setIsRepassAiModalOpen(true)}
@@ -3209,6 +3302,17 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
           previousOmieLogs={currentCompOmieLogs}
           onClose={() => setIsOmiePayableModalOpen(false)}
           onSuccess={handleOmiePayableSuccess}
+        />
+      )}
+
+      {isOmieAdvancesModalOpen && (
+        <OutsourcingOmieAdvancesModal
+          competencia={competencia}
+          saldoRemanescente={saldoRemanescente}
+          existingRepassLines={repassLines}
+          isTestMode={isTestMode}
+          onClose={() => setIsOmieAdvancesModalOpen(false)}
+          onApply={handleApplyOmieAdvances}
         />
       )}
     </div>
