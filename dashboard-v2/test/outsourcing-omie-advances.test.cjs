@@ -49,7 +49,11 @@ function loadAdvancesModules() {
   vm.runInNewContext(payableCode, {
     module: payableMod,
     exports: payableMod.exports,
-    ...makeGlobals((req) => (req === '@/types/outsourcing' ? {} : require(req))),
+    ...makeGlobals((req) => {
+      if (req === '@/types/outsourcing') return {};
+      if (req === '@/services/outsourcing-repass-ai.service') return repassAiMod.exports;
+      return require(req);
+    }),
   });
 
   const advCode = transpileTsFile('src/services/outsourcing-omie-advances.service.ts');

@@ -396,8 +396,8 @@ export const OutsourcingOmiePayableModal: React.FC<OutsourcingOmiePayableModalPr
                 </div>
               </div>
 
-              <p className="text-[11px] text-slate-500">
-                A tabela <strong>Repasses Efetuados</strong> não foi alterada, pois o título entrou no Omie como <strong>Conta a Pagar em aberto</strong>.
+              <p className="text-[11px] text-slate-600">
+                Este valor <strong>já foi adicionado automaticamente em Repasses Efetuados</strong>, zerando o saldo na tela. Lembre-se de clicar em <strong>Salvar Apuração</strong> para persistir no banco.
               </p>
             </div>
           ) : (
@@ -456,7 +456,7 @@ export const OutsourcingOmiePayableModal: React.FC<OutsourcingOmiePayableModalPr
                         {formatCurrency(exactBalance)}
                       </span>
                       <span className="text-[11px] text-slate-500 block">
-                        Não altera Repasses Efetuados (entra em aberto no Contas a Pagar)
+                        Ao gerar no Omie, o valor será adicionado automaticamente em Repasses Efetuados, zerando o saldo na tela.
                       </span>
                     </div>
 

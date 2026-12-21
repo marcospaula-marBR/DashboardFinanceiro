@@ -1,7 +1,10 @@
 import type {
   OutsourcingOmiePayableInput,
   OutsourcingOmiePayablePayload,
+  OutsourcingOmiePayableReceipt,
+  RepassLine,
 } from '@/types/outsourcing';
+import { normalizeBankName } from '@/services/outsourcing-repass-ai.service';
 
 export const OUTSOURCING_OMIE_COMPANY = 'Mar Brasil';
 export const OUTSOURCING_OMIE_DEFAULT_CATEGORY_NAME = 'Terceirização de Mão de Obra';
@@ -312,4 +315,64 @@ export function buildOutsourcingOmieContaPagarPayload(
   }
 
   return payload;
+}
+
+const KNOWN_PAYABLE_ACCOUNT_TO_BANK: Record<number, string> = {
+  7654276943: 'Omie.Cash',
+  7662742215: 'Itaú',
+  7845157479: 'Itaú',
+  7845165094: 'Itaú',
+  7662736722: 'Bradesco',
+  7845159602: 'Bradesco',
+  7845166213: 'Bradesco',
+  7662738731: 'Banco do Brasil',
+  7845161677: 'Banco do Brasil',
+  7654276902: 'Pix / Caixinha',
+};
+
+/** Converte data DD/MM/YYYY ou YYYY-MM-DD para ISO YYYY-MM-DD sem risco de fuso horário. */
+export function parseOmieDateBrToIsoSafe(brOrIso: string): string {
+  const s = String(brOrIso || '').trim();
+  const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s].*)?$/);
+  if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+
+  const brMatch = s.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (brMatch) return `${brMatch[3]}-${brMatch[2]}-${brMatch[1]}`;
+
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Converte o recibo de criação de Contas a Pagar no Omie em uma linha pronta
+ * para inserção automática em "Repasses Efetuados".
+ */
+export function buildRepassLineFromOmiePayableReceipt(
+  receipt: OutsourcingOmiePayableReceipt
+): Pick<RepassLine, 'date' | 'bank' | 'amount' | 'notes'> {
+  const date = parseOmieDateBrToIsoSafe(receipt.dataVencimento);
+  const amount = Number(Number(receipt.valorDocumento || 0).toFixed(2));
+
+  const accountId = receipt.contaCorrenteId ? Number(receipt.contaCorrenteId) : 0;
+  let bank = 'Omie.Cash';
+  if (accountId && KNOWN_PAYABLE_ACCOUNT_TO_BANK[accountId]) {
+    bank = KNOWN_PAYABLE_ACCOUNT_TO_BANK[accountId];
+  } else if (receipt.contaCorrenteDescricao && receipt.contaCorrenteDescricao.trim()) {
+    const normalized = normalizeBankName(receipt.contaCorrenteDescricao);
+    bank = normalized.bank;
+  }
+
+  const tag = receipt.simulated
+    ? '[Omie SIMULADO]'
+    : `[Omie #${receipt.codigoLancamentoOmie}]`;
+
+  let notes = `${tag} Saldo Contas a Pagar — ${receipt.fornecedorNome} (${receipt.categoriaDescricao})`;
+  if (bank === 'Outro' && receipt.contaCorrenteDescricao) {
+    const desc = receipt.contaCorrenteDescricao.trim();
+    if (desc && !notes.toLowerCase().includes(desc.toLowerCase())) {
+      notes += ` (${desc})`;
+    }
+  }
+
+  return { date, bank, amount, notes };
 }

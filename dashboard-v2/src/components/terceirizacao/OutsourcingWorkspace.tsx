@@ -45,6 +45,7 @@ import {
   OUTSOURCING_BANK_OPTIONS,
   mergeImportedRepasses,
 } from '@/services/outsourcing-repass-ai.service';
+import { buildRepassLineFromOmiePayableReceipt } from '@/services/outsourcing-omie-payable.service';
 import { VersionBadge } from '@/components/layout/VersionBadge';
 
 type WorkspaceTab = 'main' | 'summary' | 'settlement' | 'audit';
@@ -1146,9 +1147,24 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
   };
 
   const handleOmiePayableSuccess = async (receipt: OutsourcingOmiePayableReceipt) => {
-    const currentMetrics = computeOutsourcingMetrics({
+    const newRepass = buildRepassLineFromOmiePayableReceipt(receipt);
+    const { merged, removedEmptyPlaceholder } = mergeImportedRepasses({
+      existing: repassLines,
+      imported: [newRepass],
+      mode: 'append',
+    });
+
+    setRepassLines(merged);
+    try {
+      localStorage.setItem(
+        `outsourcing_repasses_${competencia}${isTestMode ? '_test' : ''}`,
+        JSON.stringify(merged)
+      );
+    } catch {}
+
+    const updatedMetrics = computeOutsourcingMetrics({
       rows,
-      repassLines,
+      repassLines: merged,
       taxInputMode,
       taxRate,
       taxFixedAmount,
@@ -1161,14 +1177,16 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
       ? 'SIMULADO (Modo Teste)'
       : `Protocolo Omie #${receipt.codigoLancamentoOmie}`;
 
+    const placeholderNote = removedEmptyPlaceholder ? ' | Linha inicial vazia removida' : '';
+
     const auditEntry: OutsourcingAuditLogEntry = {
       id: `audit-omie-cp-${Date.now()}`,
       timestamp: receipt.createdAt || new Date().toISOString(),
       competencia: competencia.slice(0, 7),
       action: 'OMIE_CONTA_PAGAR',
       summary: `${protocolText} · Contas a Pagar (${receipt.empresa}) de ${fmt(receipt.valorDocumento)}`,
-      details: `Fornecedor: ${receipt.fornecedorNome} (#${receipt.fornecedorCodigo}) | Categoria: ${receipt.categoriaDescricao} (${receipt.categoriaCodigo}) | Vencimento: ${receipt.dataVencimento} | Doc: ${receipt.numeroDocumento || '-'} | Conta: ${receipt.contaCorrenteDescricao || 'Nenhuma'} | ID Integr.: ${receipt.codigoLancamentoIntegracao} | Repasses Efetuados não alterado (título em aberto).`,
-      metrics: currentMetrics,
+      details: `Fornecedor: ${receipt.fornecedorNome} (#${receipt.fornecedorCodigo}) | Categoria: ${receipt.categoriaDescricao} (${receipt.categoriaCodigo}) | Vencimento: ${receipt.dataVencimento} | Doc: ${receipt.numeroDocumento || '-'} | Conta: ${receipt.contaCorrenteDescricao || 'Nenhuma'} | ID Integr.: ${receipt.codigoLancamentoIntegracao}${placeholderNote} | Adicionado automaticamente em Repasses Efetuados (aguardando clique em "Salvar Apuração").`,
+      metrics: updatedMetrics,
     };
 
     try {
@@ -1180,8 +1198,8 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
 
     setSaveSuccessMessage(
       receipt.simulated
-        ? `Simulação Omie (${receipt.empresa}): título de ${fmt(receipt.valorDocumento)} validado (Modo Teste).`
-        : `Omie ${receipt.empresa}: Contas a Pagar #${receipt.codigoLancamentoOmie} criado no valor de ${fmt(receipt.valorDocumento)} (em aberto).`
+        ? `Simulação Omie (${receipt.empresa}): título de ${fmt(receipt.valorDocumento)} adicionado em Repasses Efetuados. Clique em "Salvar Apuração" para persistir.`
+        : `Omie ${receipt.empresa}: Contas a Pagar #${receipt.codigoLancamentoOmie} (${fmt(receipt.valorDocumento)}) criado e adicionado em Repasses Efetuados. Clique em "Salvar Apuração" para persistir.`
     );
     setTimeout(() => setSaveSuccessMessage(null), 10000);
   };
@@ -2817,21 +2835,24 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
                     {fmt(saldoRemanescente)}
                   </span>
                 </div>
-                {saldoRemanescente > 0.005 && (
-                  <button
-                    type="button"
-                    onClick={() => setIsOmiePayableModalOpen(true)}
-                    className="min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-black uppercase tracking-wider shadow-xs inline-flex flex-col items-center justify-center transition-all active:scale-95 cursor-pointer"
-                  >
-                    <span className="inline-flex items-center gap-1.5">
-                      <ArrowUpRight size={15} />
-                      <span>Lançar Saldo no Omie</span>
-                    </span>
-                    <span className="text-[9px] font-semibold normal-case tracking-normal text-blue-100 mt-0.5">
-                      Mar Brasil · Terceirização de Mão de Obra
-                    </span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={saldoRemanescente <= 0.005}
+                  onClick={() => setIsOmiePayableModalOpen(true)}
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 disabled:text-slate-600 disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs font-black uppercase tracking-wider shadow-xs inline-flex flex-col items-center justify-center transition-all active:scale-95 disabled:active:scale-100 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <ArrowUpRight size={15} />
+                    <span>Lançar Saldo no Omie</span>
+                  </span>
+                  <span className={`text-[9px] font-semibold normal-case tracking-normal mt-0.5 ${
+                    saldoRemanescente > 0.005 ? 'text-blue-100' : 'text-slate-500'
+                  }`}>
+                    {saldoRemanescente > 0.005
+                      ? 'Mar Brasil · Terceirização de Mão de Obra'
+                      : 'Sem saldo pendente para lançar'}
+                  </span>
+                </button>
               </div>
             </div>
           </div>
@@ -3312,6 +3333,10 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
           existingRepassLines={repassLines}
           isTestMode={isTestMode}
           onClose={() => setIsOmieAdvancesModalOpen(false)}
+          onLaunchResidualOmie={() => {
+            setIsOmieAdvancesModalOpen(false);
+            setIsOmiePayableModalOpen(true);
+          }}
           onApply={handleApplyOmieAdvances}
         />
       )}

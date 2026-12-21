@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpRight,
   CheckCircle2,
   Landmark,
   Loader2,
@@ -38,6 +39,7 @@ interface OutsourcingOmieAdvancesModalProps {
   existingRepassLines: RepassLine[];
   isTestMode: boolean;
   onClose: () => void;
+  onLaunchResidualOmie?: () => void;
   onApply: (
     imported: Array<Pick<RepassLine, 'date' | 'bank' | 'amount' | 'notes'>>,
     meta: {
@@ -78,6 +80,7 @@ export const OutsourcingOmieAdvancesModal: React.FC<OutsourcingOmieAdvancesModal
   existingRepassLines,
   isTestMode,
   onClose,
+  onLaunchResidualOmie,
   onApply,
 }) => {
   const cleanComp = competencia.slice(0, 7);
@@ -114,6 +117,7 @@ export const OutsourcingOmieAdvancesModal: React.FC<OutsourcingOmieAdvancesModal
   const [finalOutcome, setFinalOutcome] = useState<{
     appliedCount: number;
     appliedSum: number;
+    remainingAfter: number;
     reclassifySummary: OmieAdvanceReclassifySummary | null;
     reclassifyError: string | null;
   } | null>(null);
@@ -296,10 +300,12 @@ export const OutsourcingOmieAdvancesModal: React.FC<OutsourcingOmieAdvancesModal
 
     setSubmitting(false);
 
-    if (shouldReclassify) {
+    const remainingPositive = Math.max(0, Number((targetAmount - selectedSum).toFixed(2)));
+    if (shouldReclassify || (remainingPositive > 0.005 && Boolean(onLaunchResidualOmie))) {
       setFinalOutcome({
         appliedCount: selectedAdvances.length,
         appliedSum: selectedSum,
+        remainingAfter: remainingPositive,
         reclassifySummary,
         reclassifyError,
       });
@@ -356,6 +362,27 @@ export const OutsourcingOmieAdvancesModal: React.FC<OutsourcingOmieAdvancesModal
                   </p>
                 </div>
               </div>
+
+              {finalOutcome.remainingAfter > 0.005 && onLaunchResidualOmie && (
+                <div className="p-4 rounded-2xl bg-blue-50 border border-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <h4 className="text-xs font-black uppercase tracking-wider text-blue-900">
+                      Resíduo restante na competência
+                    </h4>
+                    <p className="text-xs text-blue-800">
+                      Ainda resta um saldo remanescente de <strong>{fmtMoney(finalOutcome.remainingAfter)}</strong> nesta competência.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onLaunchResidualOmie}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-black uppercase tracking-wider inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-all active:scale-95"
+                  >
+                    <ArrowUpRight size={15} />
+                    <span>Lançar resíduo restante ({fmtMoney(finalOutcome.remainingAfter)}) no Omie</span>
+                  </button>
+                </div>
+              )}
 
               {finalOutcome.reclassifyError && (
                 <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
@@ -786,13 +813,25 @@ export const OutsourcingOmieAdvancesModal: React.FC<OutsourcingOmieAdvancesModal
         {/* Footer */}
         <div className="px-4 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
           {finalOutcome ? (
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black uppercase tracking-wider cursor-pointer"
-            >
-              Fechar
-            </button>
+            <>
+              {finalOutcome.remainingAfter > 0.005 && onLaunchResidualOmie && (
+                <button
+                  type="button"
+                  onClick={onLaunchResidualOmie}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-black uppercase tracking-wider inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowUpRight size={15} />
+                  <span>Lançar resíduo ({fmtMoney(finalOutcome.remainingAfter)}) no Omie</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[44px] px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black uppercase tracking-wider cursor-pointer"
+              >
+                Fechar
+              </button>
+            </>
           ) : (
             <>
               <button

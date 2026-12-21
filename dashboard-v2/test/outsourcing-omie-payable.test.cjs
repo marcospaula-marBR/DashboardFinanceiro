@@ -21,6 +21,26 @@ function transpileTsFile(relPath) {
 }
 
 function loadOmiePayableModule() {
+  const repassAiCode = transpileTsFile('src/services/outsourcing-repass-ai.service.ts');
+  const repassAiMod = { exports: {} };
+  vm.runInNewContext(repassAiCode, {
+    module: repassAiMod,
+    exports: repassAiMod.exports,
+    require: (req) => {
+      if (req === '@/types/outsourcing') return {};
+      return require(req);
+    },
+    console,
+    Date,
+    Math,
+    Number,
+    String,
+    Array,
+    Set,
+    RegExp,
+    Error,
+  });
+
   const code = transpileTsFile('src/services/outsourcing-omie-payable.service.ts');
   const mod = { exports: {} };
   vm.runInNewContext(code, {
@@ -28,6 +48,7 @@ function loadOmiePayableModule() {
     exports: mod.exports,
     require: (req) => {
       if (req === '@/types/outsourcing') return {};
+      if (req === '@/services/outsourcing-repass-ai.service') return repassAiMod.exports;
       return require(req);
     },
     console,
@@ -57,6 +78,7 @@ const {
   buildDefaultOutsourcingOmieDocNumber,
   buildDefaultOutsourcingOmieObservation,
   buildOutsourcingOmieContaPagarPayload,
+  buildRepassLineFromOmiePayableReceipt,
 } = omieSvc;
 
 // 1. Caso padrão: payload IncluirContaPagar completo
@@ -250,13 +272,60 @@ const longPayload = buildOutsourcingOmieContaPagarPayload({
 assert.strictEqual(longPayload.numero_documento.length, 20);
 assert.strictEqual(longPayload.observacao.length, 500);
 
-// 10. Checagens estáticas: Purple Ban + decisão A4 (não altera repassLines)
-console.log('10. Validando Purple Ban e preservação de repassLines no handler Omie...');
+// 10. Conversão recibo -> RepassLine, auto-inserção, botão disabled e Purple Ban
+console.log('10. Validando buildRepassLineFromOmiePayableReceipt, auto-inserção, disabled e Purple Ban...');
+const realRepass = buildRepassLineFromOmiePayableReceipt({
+  simulated: false,
+  codigoLancamentoOmie: 123456,
+  codigoLancamentoIntegracao: 'TC000000000000000001',
+  valorDocumento: 4321.55,
+  dataVencimento: '28/12/2026',
+  numeroDocumento: 'TERC-11-2026',
+  empresa: 'Mar Brasil',
+  categoriaCodigo: '2.01.97',
+  categoriaDescricao: 'Terceirização de Mão de Obra',
+  fornecedorCodigo: 20,
+  fornecedorNome: 'D.Z.M LTDA',
+  contaCorrenteId: 7654276943,
+  contaCorrenteDescricao: 'Omie.CASH',
+  createdAt: '2026-12-21T14:00:00Z',
+});
+assert.strictEqual(realRepass.date, '2026-12-28');
+assert.strictEqual(realRepass.bank, 'Omie.Cash');
+assert.strictEqual(realRepass.amount, 4321.55);
+assert.ok(realRepass.notes.includes('[Omie #123456]'));
+
+const simRepass = buildRepassLineFromOmiePayableReceipt({
+  simulated: true,
+  codigoLancamentoOmie: null,
+  codigoLancamentoIntegracao: 'TC000000000000000002',
+  valorDocumento: 500,
+  dataVencimento: '21/12/2026',
+  numeroDocumento: 'TERC-11-2026',
+  empresa: 'Mar Brasil',
+  categoriaCodigo: '2.01.97',
+  categoriaDescricao: 'Terceirização de Mão de Obra',
+  fornecedorCodigo: 20,
+  fornecedorNome: 'D.Z.M LTDA',
+  contaCorrenteId: null,
+  contaCorrenteDescricao: null,
+  createdAt: '2026-12-21T14:00:00Z',
+});
+assert.ok(simRepass.notes.includes('[Omie SIMULADO]'));
+assert.strictEqual(simRepass.bank, 'Omie.Cash');
+
 const modalSrc = fs.readFileSync(
   path.resolve(__dirname, '..', 'src/components/terceirizacao/OutsourcingOmiePayableModal.tsx'),
   'utf8'
 );
 assert.ok(!/\b(purple|violet|indigo)-\d{2,3}\b/i.test(modalSrc), 'Purple Ban violado em OutsourcingOmiePayableModal.tsx!');
+
+const advancesModalSrc = fs.readFileSync(
+  path.resolve(__dirname, '..', 'src/components/terceirizacao/OutsourcingOmieAdvancesModal.tsx'),
+  'utf8'
+);
+assert.ok(advancesModalSrc.includes('onLaunchResidualOmie'), 'Atalho de resíduo ausente em OutsourcingOmieAdvancesModal.tsx!');
+assert.ok(!/\b(purple|violet|indigo)-\d{2,3}\b/i.test(advancesModalSrc), 'Purple Ban violado em OutsourcingOmieAdvancesModal.tsx!');
 
 const workspaceSrc = fs.readFileSync(
   path.resolve(__dirname, '..', 'src/components/terceirizacao/OutsourcingWorkspace.tsx'),
@@ -264,7 +333,9 @@ const workspaceSrc = fs.readFileSync(
 );
 const handlerStart = workspaceSrc.indexOf('const handleOmiePayableSuccess');
 assert.ok(handlerStart > -1, 'handleOmiePayableSuccess não encontrado em OutsourcingWorkspace.tsx');
-const handlerBlock = workspaceSrc.slice(handlerStart, handlerStart + 1600);
-assert.ok(!handlerBlock.includes('setRepassLines'), 'handleOmiePayableSuccess não deve alterar repassLines (Decisão A4)!');
+const handlerBlock = workspaceSrc.slice(handlerStart, handlerStart + 2000);
+assert.ok(handlerBlock.includes('setRepassLines'), 'handleOmiePayableSuccess deve inserir automaticamente em repassLines!');
+assert.ok(handlerBlock.includes('mergeImportedRepasses'), 'handleOmiePayableSuccess deve usar mergeImportedRepasses!');
+assert.ok(workspaceSrc.includes('disabled={saldoRemanescente <= 0.005}'), 'Botão Lançar Saldo no Omie deve ficar desabilitado quando saldo <= 0!');
 
 console.log('\n✅ TODOS OS 10 CENÁRIOS DO LANÇAMENTO OMIE (MAR BRASIL) PASSARAM COM SUCESSO!');
