@@ -154,11 +154,13 @@ export interface OutsourcingOmiePayableReceipt {
 export interface OutsourcingDzmOsInput {
   competencia: string;
   valorTotal: number;
+  dataCompetencia?: string;
   dataPrevisao: string;
   dataVencimento: string;
   codigoCliente?: number;
   codigoCategoria?: string;
   idContaCorrente?: number;
+  codigoProjeto?: number;
   codigoServico?: number;
   codigoServicoMunicipal?: string;
   codigoServicoLC116?: string;
@@ -175,6 +177,7 @@ export interface OutsourcingDzmOsReceipt {
   codigoIntegracaoOs: string;
   etapa: string;
   valorTotal: number;
+  dataCompetencia: string;
   dataPrevisao: string;
   dataVencimento: string;
   empresaEmissora: string;
@@ -182,6 +185,8 @@ export interface OutsourcingDzmOsReceipt {
   categoriaCodigo: string;
   contaCorrenteId: number;
   contaCorrenteDescricao: string;
+  projetoCodigo: number;
+  projetoNome: string;
   servicoCodigo: number;
   servicoMunicipal: string;
   createdAt: string;

@@ -6,6 +6,8 @@ import {
   DZM_DEFAULT_ACCOUNT_ID,
   DZM_DEFAULT_LC116_CODE,
   DZM_DEFAULT_MUNICIPAL_SERVICE_CODE,
+  DZM_DEFAULT_PROJECT_ID,
+  DZM_DEFAULT_PROJECT_NAME,
   DZM_DEFAULT_REVENUE_CATEGORY_CODE,
   DZM_DEFAULT_REVENUE_CATEGORY_NAME,
   DZM_DEFAULT_SERVICE_ID,
@@ -15,13 +17,20 @@ import {
   DZM_OMIE_COMPANY,
   buildDzmIncluirOsPayload,
   findDefaultDzmCaixinhaAccount,
+  findDefaultDzmProject,
 } from '@/services/outsourcing-dzm-os.service';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
   try {
-    const rawAccounts = await ClaraConfigService.getOmieAccounts(false, 'DZM').catch(() => []);
+    const settled = await Promise.allSettled([
+      ClaraConfigService.getOmieAccounts(false, 'DZM'),
+      ClaraConfigService.getOmieProjects('DZM'),
+    ]);
+    const rawAccounts = settled[0].status === 'fulfilled' ? settled[0].value : [];
+    const rawProjects = settled[1].status === 'fulfilled' ? settled[1].value : [];
+
     const fallbackAccount = {
       nCodCC: DZM_DEFAULT_ACCOUNT_ID,
       descricao: 'Caixinha',
@@ -41,12 +50,33 @@ export async function GET() {
 
     const defaultAccount = findDefaultDzmCaixinhaAccount(accounts) || fallbackAccount;
 
+    const fallbackProject = {
+      codigo: DZM_DEFAULT_PROJECT_ID,
+      descricao: DZM_DEFAULT_PROJECT_NAME,
+    };
+
+    const projects = rawProjects
+      .map(p => ({ codigo: Number(p.codigo), descricao: String(p.descricao || '').trim() }))
+      .filter(p => Number.isInteger(p.codigo) && p.codigo > 0 && p.descricao);
+    if (!projects.some(p => p.codigo === DZM_DEFAULT_PROJECT_ID)) {
+      projects.unshift(fallbackProject);
+    }
+
+    projects.sort((a, b) => {
+      if (a.codigo === DZM_DEFAULT_PROJECT_ID) return -1;
+      if (b.codigo === DZM_DEFAULT_PROJECT_ID) return 1;
+      return a.descricao.localeCompare(b.descricao, 'pt-BR');
+    });
+
+    const defaultProject = findDefaultDzmProject(projects) || fallbackProject;
+
     return NextResponse.json(
       {
         success: true,
         company: DZM_OMIE_COMPANY,
         defaults: {
           account: defaultAccount,
+          project: defaultProject,
           clientId: DZM_MARBRASIL_CLIENT_ID,
           clientName: DZM_MARBRASIL_CLIENT_NAME,
           serviceId: DZM_DEFAULT_SERVICE_ID,
@@ -57,13 +87,14 @@ export async function GET() {
           categoryName: DZM_DEFAULT_REVENUE_CATEGORY_NAME,
         },
         accounts,
+        projects,
       },
       { headers: { 'Cache-Control': 'no-store, max-age=0' } }
     );
   } catch {
-    console.error('[dzm-os] Erro ao consultar contas Omie DZM.');
+    console.error('[dzm-os] Erro ao consultar contas/projetos Omie DZM.');
     return NextResponse.json(
-      { success: false, error: 'Falha ao carregar contas da DZM no Omie.' },
+      { success: false, error: 'Falha ao carregar contas e projetos da DZM no Omie.' },
       { status: 500 }
     );
   }
@@ -72,10 +103,13 @@ export async function GET() {
 interface PostBody {
   competencia?: string;
   valorTotal?: number | string;
+  dataCompetencia?: string;
   dataPrevisao?: string;
   dataVencimento?: string;
   idContaCorrente?: number | string;
   contaCorrenteDescricao?: string;
+  codigoProjeto?: number | string;
+  projetoNome?: string;
   codigoServicoMunicipal?: string;
   etapa?: '10' | '50';
   descricaoServico?: string;
@@ -93,9 +127,11 @@ export async function POST(req: Request) {
       payload = buildDzmIncluirOsPayload({
         competencia: String(body.competencia || ''),
         valorTotal: Number(body.valorTotal),
+        dataCompetencia: body.dataCompetencia ? String(body.dataCompetencia) : undefined,
         dataPrevisao: String(body.dataPrevisao || ''),
         dataVencimento: String(body.dataVencimento || ''),
         idContaCorrente: body.idContaCorrente ? Number(body.idContaCorrente) : DZM_DEFAULT_ACCOUNT_ID,
+        codigoProjeto: body.codigoProjeto ? Number(body.codigoProjeto) : DZM_DEFAULT_PROJECT_ID,
         codigoServicoMunicipal: body.codigoServicoMunicipal
           ? String(body.codigoServicoMunicipal)
           : DZM_DEFAULT_MUNICIPAL_SERVICE_CODE,
@@ -126,6 +162,7 @@ export async function POST(req: Request) {
       codigoIntegracaoOs: String(cabecalho.cCodIntOS || ''),
       etapa: String(cabecalho.cEtapa || '50'),
       valorTotal: Number(servicos[0]?.nValUnit) || 0,
+      dataCompetencia: String(infoAdic.dDataRps || ''),
       dataPrevisao: String(cabecalho.dDtPrevisao || ''),
       dataVencimento: String(parcelas[0]?.dDtVenc || ''),
       empresaEmissora: DZM_OMIE_COMPANY,
@@ -133,6 +170,8 @@ export async function POST(req: Request) {
       categoriaCodigo: String(infoAdic.cCodCateg || DZM_DEFAULT_REVENUE_CATEGORY_CODE),
       contaCorrenteId: Number(infoAdic.nCodCC) || DZM_DEFAULT_ACCOUNT_ID,
       contaCorrenteDescricao: String(body.contaCorrenteDescricao || 'Caixinha'),
+      projetoCodigo: Number(infoAdic.nCodProj) || DZM_DEFAULT_PROJECT_ID,
+      projetoNome: String(body.projetoNome || DZM_DEFAULT_PROJECT_NAME),
       servicoCodigo: Number(servicos[0]?.nCodServico) || DZM_DEFAULT_SERVICE_ID,
       servicoMunicipal: String(servicos[0]?.cCodServMun || DZM_DEFAULT_MUNICIPAL_SERVICE_CODE),
       createdAt: new Date().toISOString(),

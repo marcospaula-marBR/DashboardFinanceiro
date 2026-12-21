@@ -75,10 +75,12 @@ const {
   DZM_DEFAULT_SERVICE_ID,
   DZM_DEFAULT_REVENUE_CATEGORY_CODE,
   DZM_DEFAULT_ACCOUNT_ID,
+  DZM_DEFAULT_PROJECT_ID,
   DZM_DEFAULT_MUNICIPAL_SERVICE_CODE,
   buildDzmOsServiceDescription,
   generateDzmOsIntegrationId,
   findDefaultDzmCaixinhaAccount,
+  findDefaultDzmProject,
   addDaysToIso,
   buildDzmIncluirOsPayload,
 } = svc;
@@ -113,6 +115,8 @@ assert.strictEqual(payload.Cabecalho.cCodIntOS.length, 20);
 assert.ok(payload.Cabecalho.cCodIntOS.startsWith('OS'));
 assert.strictEqual(payload.InformacoesAdicionais.cCodCateg, DZM_DEFAULT_REVENUE_CATEGORY_CODE);
 assert.strictEqual(payload.InformacoesAdicionais.nCodCC, DZM_DEFAULT_ACCOUNT_ID);
+assert.strictEqual(payload.InformacoesAdicionais.nCodProj, DZM_DEFAULT_PROJECT_ID);
+assert.strictEqual(payload.InformacoesAdicionais.dDataRps, '31/10/2026');
 assert.strictEqual(payload.ServicosPrestados[0].nCodServico, DZM_DEFAULT_SERVICE_ID);
 assert.strictEqual(payload.ServicosPrestados[0].cCodServMun, DZM_DEFAULT_MUNICIPAL_SERVICE_CODE);
 assert.strictEqual(payload.ServicosPrestados[0].cCodServLC116, '17.02');
@@ -210,4 +214,59 @@ const modalSrc = fs.readFileSync(
 );
 assert.ok(!/\b(purple|violet|indigo)-\d{2,3}\b/i.test(modalSrc), 'Purple Ban violado em OutsourcingDzmOsModal.tsx!');
 
-console.log('\n✅ TODOS OS 10 CENÁRIOS DA OS DZM → MAR BRASIL PASSARAM COM SUCESSO!');
+// 11. Data de Competência (dDataRps) explícita, meses < 31 dias e projeto customizado
+console.log('11. Validando dataCompetencia (dDataRps) e codigoProjeto...');
+const pExplicit = buildDzmIncluirOsPayload({
+  competencia: '2026-11',
+  valorTotal: 2500,
+  dataCompetencia: '2026-11-25',
+  dataPrevisao: '2026-12-21',
+  dataVencimento: '2026-12-26',
+  codigoProjeto: 999999,
+  descricaoServico: 'Teste explícito',
+});
+assert.strictEqual(pExplicit.InformacoesAdicionais.dDataRps, '25/11/2026');
+assert.strictEqual(pExplicit.InformacoesAdicionais.nCodProj, 999999);
+
+const pNov = buildDzmIncluirOsPayload({
+  competencia: '2026-11',
+  valorTotal: 2500,
+  dataPrevisao: '2026-12-21',
+  dataVencimento: '2026-12-26',
+  descricaoServico: 'Teste Nov 30 dias',
+});
+assert.strictEqual(pNov.InformacoesAdicionais.dDataRps, '30/11/2026');
+assert.strictEqual(pNov.InformacoesAdicionais.nCodProj, 11354705374);
+
+const pFeb = buildDzmIncluirOsPayload({
+  competencia: '2026-02',
+  valorTotal: 2500,
+  dataPrevisao: '2026-03-05',
+  dataVencimento: '2026-03-10',
+  descricaoServico: 'Teste Fev 28 dias',
+});
+assert.strictEqual(pFeb.InformacoesAdicionais.dDataRps, '28/02/2026');
+
+// 12. findDefaultDzmProject
+console.log('12. Validando localização automática de DZM - Terceirização (11354705374)...');
+assert.strictEqual(
+  findDefaultDzmProject([
+    { codigo: 11444864223, descricao: 'Ybox - Terceirização' },
+    { codigo: 11354705374, descricao: 'DZM - Terceirização' },
+  ]).codigo,
+  11354705374
+);
+assert.strictEqual(
+  findDefaultDzmProject([
+    { codigo: 11444864223, descricao: 'Ybox - Terceirização' },
+    { codigo: 777, descricao: 'DZM - Terceirização Matriz' },
+  ]).codigo,
+  777
+);
+assert.strictEqual(
+  findDefaultDzmProject([{ codigo: 11444864223, descricao: 'Ybox - Terceirização' }]),
+  null
+);
+assert.strictEqual(findDefaultDzmProject([]), null);
+
+console.log('\n✅ TODOS OS 12 CENÁRIOS DA OS DZM → MAR BRASIL PASSARAM COM SUCESSO!');

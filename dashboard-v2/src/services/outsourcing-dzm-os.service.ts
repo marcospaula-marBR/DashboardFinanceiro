@@ -4,7 +4,9 @@ import type {
 } from '@/types/outsourcing';
 import {
   formatIsoDateToOmieBr,
+  getCompetenceLastDayIso,
   type MinimalOmieAccount,
+  type MinimalOmieProject,
 } from '@/services/outsourcing-omie-payable.service';
 
 export const DZM_OMIE_COMPANY = 'D.Z.M LTDA';
@@ -17,6 +19,8 @@ export const DZM_DEFAULT_MUNICIPAL_SERVICE_CODE = '170201';
 export const DZM_DEFAULT_REVENUE_CATEGORY_CODE = '1.01.99';
 export const DZM_DEFAULT_REVENUE_CATEGORY_NAME = 'Terceirização de Mão de Obra - Receita';
 export const DZM_DEFAULT_ACCOUNT_ID = 11336184940; // Caixinha
+export const DZM_DEFAULT_PROJECT_ID = 11354705374; // DZM - Terceirização
+export const DZM_DEFAULT_PROJECT_NAME = 'DZM - Terceirização';
 
 function normalizeText(value: unknown): string {
   return String(value ?? '')
@@ -121,6 +125,22 @@ export function findDefaultDzmCaixinhaAccount<T extends MinimalOmieAccount>(
   return byName || null;
 }
 
+/** Localiza o projeto padrão "DZM - Terceirização" (11354705374) da DZM. */
+export function findDefaultDzmProject<T extends MinimalOmieProject>(
+  projects: T[]
+): T | null {
+  if (!Array.isArray(projects) || projects.length === 0) return null;
+
+  const byId = projects.find(p => Number(p.codigo) === DZM_DEFAULT_PROJECT_ID);
+  if (byId) return byId;
+
+  const byName = projects.find(p => {
+    const name = normalizeText(p.descricao);
+    return name.includes('dzm') && name.includes('terceiriza') && !name.includes('ybox');
+  });
+  return byName || null;
+}
+
 /**
  * Monta payload oficial para `IncluirOS` no Omie da DZM (somente criação da OS — sem faturar).
  */
@@ -138,6 +158,8 @@ export function buildDzmIncluirOsPayload(
     throw new Error('A descrição do serviço (cDescServ) é obrigatória.');
   }
 
+  const rawCompIso = input.dataCompetencia?.trim() || getCompetenceLastDayIso(input.competencia);
+  const dDataRps = formatIsoDateToOmieBr(rawCompIso);
   const dDtPrevisao = formatIsoDateToOmieBr(input.dataPrevisao);
   const dDtVenc = formatIsoDateToOmieBr(input.dataVencimento);
 
@@ -151,6 +173,7 @@ export function buildDzmIncluirOsPayload(
   const nCodCli = Number(input.codigoCliente) > 0 ? Number(input.codigoCliente) : DZM_MARBRASIL_CLIENT_ID;
   const cCodCateg = String(input.codigoCategoria || DZM_DEFAULT_REVENUE_CATEGORY_CODE).trim();
   const nCodCC = Number(input.idContaCorrente) > 0 ? Number(input.idContaCorrente) : DZM_DEFAULT_ACCOUNT_ID;
+  const nCodProj = Number(input.codigoProjeto) > 0 ? Number(input.codigoProjeto) : DZM_DEFAULT_PROJECT_ID;
   const nCodServico = Number(input.codigoServico) > 0 ? Number(input.codigoServico) : DZM_DEFAULT_SERVICE_ID;
   const cCodServLC116 = String(input.codigoServicoLC116 || DZM_DEFAULT_LC116_CODE).trim();
   const cCodServMun = String(input.codigoServicoMunicipal || DZM_DEFAULT_MUNICIPAL_SERVICE_CODE).trim();
@@ -167,6 +190,8 @@ export function buildDzmIncluirOsPayload(
     InformacoesAdicionais: {
       cCodCateg,
       nCodCC,
+      nCodProj,
+      dDataRps,
       cDadosAdicNF: String(input.dadosAdicionaisNf || '').trim(),
     },
     ServicosPrestados: [

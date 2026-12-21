@@ -1304,7 +1304,7 @@ export const OutsourcingWorkspace: React.FC<OutsourcingWorkspaceProps> = ({
       competencia: competencia.slice(0, 7),
       action: 'OMIE_DZM_OS',
       summary: `${osLabel} · ${receipt.empresaEmissora} → ${receipt.clienteNome} (${fmt(receipt.valorTotal)})`,
-      details: `Somente OS gerada (Etapa ${receipt.etapa}, sem emissão de NFS-e e sem baixa) | Conta: ${receipt.contaCorrenteDescricao} (${receipt.contaCorrenteId}) | Serviço: #${receipt.servicoCodigo} (${receipt.servicoMunicipal}) | Previsão: ${receipt.dataPrevisao} | Vencimento: ${receipt.dataVencimento} | ID Integr.: ${receipt.codigoIntegracaoOs}`,
+      details: `Somente OS gerada (Etapa ${receipt.etapa}, sem emissão de NFS-e e sem baixa) | Conta: ${receipt.contaCorrenteDescricao} (${receipt.contaCorrenteId}) | Projeto: ${receipt.projetoNome} (${receipt.projetoCodigo}) | Competência: ${receipt.dataCompetencia} | Serviço: #${receipt.servicoCodigo} (${receipt.servicoMunicipal}) | Previsão: ${receipt.dataPrevisao} | Vencimento: ${receipt.dataVencimento} | ID Integr.: ${receipt.codigoIntegracaoOs}`,
       metrics: currentMetrics,
     };
 
